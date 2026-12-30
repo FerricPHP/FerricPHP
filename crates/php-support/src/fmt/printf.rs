@@ -10,11 +10,339 @@
 //! Rust scalar and string types (handy for tests and internal callers).
 
 use std::borrow::Cow;
+use std::convert::Infallible;
 use std::fmt;
+use std::mem::MaybeUninit;
+
+use php_runtime::string::ZStrBuilder;
 
 use super::double::{conv_fp_fixed_stack, php_conv_fp, zend_gcvt, FIXED_BUF};
 use crate::diag::{Diagnostic, DiagnosticSink, ErrorLevel};
 use crate::numeric::{scan_numeric, NumericValue};
+
+/// Stack buffer size for [`format_fixed_float_stack`].
+pub const FIXED_FLOAT_BUF: usize = FIXED_BUF;
+
+/// Allocation-free fixed-point float formatting (`%f`/`%F` with `.` decimal
+/// point) into `buf`: returns `Some((len, is_negative))` when `num` is finite
+/// and its scaled value fits a `u64` (`precision <= 19`), else `None`.
+#[inline]
+#[must_use]
+pub fn format_fixed_float_stack(
+    num: f64,
+    precision: i32,
+    always_sign: bool,
+    buf: &mut [u8; FIXED_FLOAT_BUF],
+) -> Option<(usize, bool)> {
+    conv_fp_fixed_stack(num, precision, b'.', always_sign, buf)
+}
+
+/// Byte sink for [`php_formatted_print_into`], [`php_formatted_print_with`],
+/// and [`super::number_format_into`].
+///
+/// Implemented for `Vec<u8>`, [`ZStrBuilder`] (eliminating intermediate
+/// `Vec<u8> -> ZStr` copies), and [`StackSink`] (zero-allocation stack path
+/// for `printf` / `fprintf` outputs up to `N` bytes).
+pub trait FormatSink {
+    /// Appends a single byte.
+    fn push_byte(&mut self, b: u8);
+    /// Appends a slice of bytes.
+    fn push_bytes(&mut self, bytes: &[u8]);
+    /// Appends `count` copies of `byte`.
+    fn push_repeated(&mut self, byte: u8, count: usize);
+    /// Ensures capacity for at least `additional` more bytes.
+    fn reserve(&mut self, additional: usize);
+    /// Number of bytes written so far.
+    fn len(&self) -> usize;
+    /// Whether no bytes have been written yet.
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl FormatSink for Vec<u8> {
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        self.push(b);
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+
+    #[inline]
+    fn push_repeated(&mut self, byte: u8, count: usize) {
+        self.resize(self.len() + count, byte);
+    }
+
+    #[inline]
+    fn reserve(&mut self, additional: usize) {
+        Vec::reserve(self, additional);
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+}
+
+impl FormatSink for ZStrBuilder {
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        self.push(b);
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        ZStrBuilder::push_bytes(self, bytes);
+    }
+
+    #[inline]
+    fn push_repeated(&mut self, byte: u8, count: usize) {
+        if count == 0 {
+            return;
+        }
+        ZStrBuilder::reserve(self, count);
+        let spare = self.spare();
+        debug_assert!(spare.len() >= count);
+        // SAFETY: `ZStrBuilder::reserve(count)` guarantees `spare.len() >= count`;
+        // `write_bytes` initializes all `count` bytes in `spare` before
+        // `advance(count)` exposes them.
+        unsafe {
+            std::ptr::write_bytes(spare.as_mut_ptr().cast::<u8>(), byte, count);
+            self.advance(count);
+        }
+    }
+
+    #[inline]
+    fn reserve(&mut self, additional: usize) {
+        ZStrBuilder::reserve(self, additional);
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        ZStrBuilder::len(self)
+    }
+}
+
+/// A stack-first [`FormatSink`] storing up to `N` bytes in an uninitialized
+/// stack array before spilling seamlessly into a heap `Vec<u8>`.
+///
+/// Used by `printf`/`vprintf`/`fprintf`/`vfprintf`, which consume the
+/// formatted `&[u8]` slice immediately without constructing a `ZStr`: outputs
+/// up to `N` bytes perform zero heap allocations, are 100% re-entrant, and
+/// leave `memory_get_usage()` untouched.
+pub struct StackSink<const N: usize = 512> {
+    stack: [MaybeUninit<u8>; N],
+    len: usize,
+    heap: Option<Vec<u8>>,
+}
+
+impl<const N: usize> fmt::Debug for StackSink<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StackSink")
+            .field("len", &self.len())
+            .field("spilled", &self.heap.is_some())
+            .finish()
+    }
+}
+
+impl<const N: usize> Default for StackSink<N> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> StackSink<N> {
+    /// Creates an empty stack-backed sink without zero-initializing `stack`.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            stack: [MaybeUninit::uninit(); N],
+            len: 0,
+            heap: None,
+        }
+    }
+
+    /// Returns all bytes written so far.
+    #[inline]
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        if let Some(ref v) = self.heap {
+            v.as_slice()
+        } else {
+            // SAFETY: `self.stack[..self.len]` is initialized and `self.len <= N`.
+            unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), self.len) }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spill(&mut self, additional: usize) -> &mut Vec<u8> {
+        let cap = self.len.saturating_add(additional).max(N.saturating_mul(2));
+        let mut v = Vec::with_capacity(cap);
+        // SAFETY: `self.stack[..self.len]` is initialized and `self.len <= N`.
+        let init =
+            unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), self.len) };
+        v.extend_from_slice(init);
+        self.heap.insert(v)
+    }
+}
+
+impl<const N: usize> FormatSink for StackSink<N> {
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        if let Some(ref mut v) = self.heap {
+            v.push(b);
+            return;
+        }
+        if self.len < N {
+            self.stack[self.len].write(b);
+            self.len += 1;
+        } else {
+            self.spill(1).push(b);
+        }
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        if let Some(ref mut v) = self.heap {
+            v.extend_from_slice(bytes);
+            return;
+        }
+        let Some(new_len) = self.len.checked_add(bytes.len()) else {
+            self.spill(bytes.len()).extend_from_slice(bytes);
+            return;
+        };
+        if new_len <= N {
+            // SAFETY: `self.len + bytes.len() <= N`, so destination lies inside
+            // `self.stack` and does not overlap `bytes`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    self.stack.as_mut_ptr().add(self.len).cast::<u8>(),
+                    bytes.len(),
+                );
+            }
+            self.len = new_len;
+        } else {
+            self.spill(bytes.len()).extend_from_slice(bytes);
+        }
+    }
+
+    #[inline]
+    fn push_repeated(&mut self, byte: u8, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if let Some(ref mut v) = self.heap {
+            v.resize(v.len() + count, byte);
+            return;
+        }
+        let Some(new_len) = self.len.checked_add(count) else {
+            let v = self.spill(count);
+            v.resize(v.len() + count, byte);
+            return;
+        };
+        if new_len <= N {
+            // SAFETY: `self.len + count <= N`, so destination lies inside
+            // `self.stack` and is writable.
+            unsafe {
+                std::ptr::write_bytes(
+                    self.stack.as_mut_ptr().add(self.len).cast::<u8>(),
+                    byte,
+                    count,
+                );
+            }
+            self.len = new_len;
+        } else {
+            let v = self.spill(count);
+            v.resize(v.len() + count, byte);
+        }
+    }
+
+    #[inline]
+    fn reserve(&mut self, additional: usize) {
+        if let Some(ref mut v) = self.heap {
+            v.reserve(additional);
+        } else if additional > N - self.len {
+            let _ = self.spill(additional);
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.heap.as_ref().map_or(self.len, Vec::len)
+    }
+}
+
+/// `memchr()`: offset of the first `needle` byte in `hay`, matching C's
+/// `memchr(format, '%', format_len)` in `ext/standard/formatted_print.c`.
+#[inline]
+fn find_byte(hay: &[u8], needle: u8) -> Option<usize> {
+    if hay.is_empty() {
+        return None;
+    }
+    // SAFETY: `hay` is a valid slice of `hay.len()` readable bytes; `memchr`
+    // reads at most `hay.len()` bytes and returns null or a pointer inside `hay`.
+    let p = unsafe { libc::memchr(hay.as_ptr().cast(), libc::c_int::from(needle), hay.len()) };
+    if p.is_null() {
+        None
+    } else {
+        Some(p as usize - hay.as_ptr() as usize)
+    }
+}
+
+/// Error returned by [`php_formatted_print_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatPrintError<E> {
+    /// A format-string, argument-count, or field-width error from the engine.
+    Format(FormatError),
+    /// An error raised while converting an argument or reporting a diagnostic
+    /// (e.g. a PHP exception thrown by `__toString()` or a custom error handler).
+    Arg(E),
+}
+
+/// On-demand argument provider for [`php_formatted_print_with`].
+///
+/// Unlike `&[&dyn FormatArg]`, methods take `&mut self` and return `Result`,
+/// allowing the VM to convert each argument lazily only to the type required
+/// by the active format specifier, in exact PHP format-string order, without
+/// pre-allocating conversion tables or copying `ZStr` bytes.
+pub trait FormatArgs {
+    /// Error type produced by argument conversions or diagnostics.
+    type Error;
+
+    /// Total number of arguments.
+    fn len(&self) -> usize;
+
+    /// Whether no arguments were provided.
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `IS_LONG` after dereferencing, used for `*` width/precision (never coerced).
+    fn exact_int(&mut self, index: usize) -> Result<Option<i64>, Self::Error>;
+
+    /// `zval_get_long()` for argument `index`.
+    fn get_int(&mut self, index: usize) -> Result<i64, Self::Error>;
+
+    /// `zval_get_double()` for argument `index`.
+    fn get_float(&mut self, index: usize) -> Result<f64, Self::Error>;
+
+    /// `zval_get_tmp_string()` for argument `index`, passing the bytes to `f`
+    /// without copying `ZStr` payloads or heap-allocating integer digits.
+    fn with_str<R>(&mut self, index: usize, f: impl FnOnce(&[u8]) -> R) -> Result<R, Self::Error>;
+
+    /// Reports a printf diagnostic (e.g. precision truncation notice) in exact
+    /// format-string order.
+    fn report_diagnostic(&mut self, diag: Diagnostic) -> Result<(), Self::Error>;
+}
 
 const FLOAT_PRECISION: i32 = 6;
 const MAX_FLOAT_PRECISION: i32 = 53;
@@ -305,11 +633,11 @@ fn write_u64_rev(buf: &mut [u8; 21], mut n: u64) -> usize {
     }
 }
 
-struct Out<'a> {
-    buf: &'a mut Vec<u8>,
+struct Out<'a, S: FormatSink + ?Sized> {
+    buf: &'a mut S,
 }
 
-impl Out<'_> {
+impl<S: FormatSink + ?Sized> Out<'_, S> {
     /// `php_sprintf_appendstring()`.
     #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     fn append_string(
@@ -325,7 +653,7 @@ impl Out<'_> {
     ) -> Result<(), FormatError> {
         let len = add.len();
         let mut copy_len = if expprec { max_width.min(len) } else { len };
-        let mut npad = min_width.saturating_sub(copy_len);
+        let npad = min_width.saturating_sub(copy_len);
         let m_width = min_width.max(copy_len);
         let limit = usize::try_from(INT_MAX).unwrap_or(usize::MAX);
         if m_width > limit.saturating_sub(self.buf.len()).saturating_sub(1) {
@@ -337,18 +665,15 @@ impl Out<'_> {
         let mut add = add;
         if alignment == Align::Right {
             if (neg || always_sign) && padding == b'0' {
-                self.buf.push(if neg { b'-' } else { b'+' });
+                self.buf.push_byte(if neg { b'-' } else { b'+' });
                 add = add.get(1..).unwrap_or_default();
                 copy_len = copy_len.saturating_sub(1);
             }
-            while npad > 0 {
-                self.buf.push(padding);
-                npad -= 1;
-            }
+            self.buf.push_repeated(padding, npad);
         }
-        self.buf.extend_from_slice(&add[..copy_len.min(add.len())]);
+        self.buf.push_bytes(&add[..copy_len.min(add.len())]);
         if alignment == Align::Left {
-            self.buf.resize(self.buf.len() + npad, padding);
+            self.buf.push_repeated(padding, npad);
         }
         Ok(())
     }
@@ -606,6 +931,49 @@ fn get_argnum(format: &[u8], pos: &mut usize) -> Result<ArgNum, FormatError> {
     ))
 }
 
+/// Adapts `&[&dyn FormatArg]` + `&mut dyn DiagnosticSink` to [`FormatArgs`].
+struct SliceArgs<'a, 'b> {
+    args: &'a [&'a dyn FormatArg],
+    diag: &'b mut dyn DiagnosticSink,
+}
+
+impl FormatArgs for SliceArgs<'_, '_> {
+    type Error = Infallible;
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.args.len()
+    }
+
+    #[inline]
+    fn exact_int(&mut self, index: usize) -> Result<Option<i64>, Self::Error> {
+        Ok(self.args[index].exact_int())
+    }
+
+    #[inline]
+    fn get_int(&mut self, index: usize) -> Result<i64, Self::Error> {
+        Ok(self.args[index].as_int())
+    }
+
+    #[inline]
+    fn get_float(&mut self, index: usize) -> Result<f64, Self::Error> {
+        Ok(self.args[index].as_float())
+    }
+
+    #[inline]
+    fn with_str<R>(&mut self, index: usize, f: impl FnOnce(&[u8]) -> R) -> Result<R, Self::Error> {
+        let mut scratch = [0u8; 21];
+        let s = self.args[index].as_str_in(&mut scratch);
+        Ok(f(&s))
+    }
+
+    #[inline]
+    fn report_diagnostic(&mut self, diag: Diagnostic) -> Result<(), Self::Error> {
+        self.diag.report(diag);
+        Ok(())
+    }
+}
+
 /// `php_formatted_print()`: formats `format` with `args`.
 ///
 /// Notices (precision truncation) are sent to `diag` as docref
@@ -621,16 +989,45 @@ pub fn php_formatted_print(
     Ok(buf)
 }
 
-/// [`php_formatted_print`] appending to `buf` (which a caller can reuse
-/// across calls); `buf` holds partial output after an error.
-#[allow(clippy::too_many_lines)]
-pub fn php_formatted_print_into(
-    buf: &mut Vec<u8>,
+/// [`php_formatted_print`] appending directly into any [`FormatSink`]
+/// (`Vec<u8>`, [`ZStrBuilder`], or [`StackSink`]); `buf` holds partial output
+/// after an error.
+pub fn php_formatted_print_into<S: FormatSink + ?Sized>(
+    buf: &mut S,
     format: &[u8],
     args: &[&dyn FormatArg],
     options: FormatOptions,
     diag: &mut dyn DiagnosticSink,
 ) -> Result<(), FormatError> {
+    let mut provider = SliceArgs { args, diag };
+    match php_formatted_print_with(buf, format, &mut provider, options) {
+        Ok(()) => Ok(()),
+        Err(FormatPrintError::Format(e)) => Err(e),
+        Err(FormatPrintError::Arg(never)) => match never {},
+    }
+}
+
+/// Core `php_formatted_print()` engine writing directly into any [`FormatSink`]
+/// and evaluating arguments lazily on demand via [`FormatArgs`] in exact PHP
+/// format-string order.
+///
+/// # Observability invariant
+/// - Arguments are converted strictly when consumed by a specifier (`%s` calls
+///   `with_str`, `%d`/`%u`/`%c`/`%o`/`%x`/`%X`/`%b` call `get_int`, float
+///   specifiers call `get_float`, and `*` width/precision call `exact_int`).
+/// - Unused arguments are never touched; repeated positional references
+///   (`%1$s %1$s`) re-evaluate the argument each time, matching C PHP.
+/// - For float specifiers, `get_float` runs before emitting the precision
+///   truncation `E_NOTICE` (`> 53`), matching C's call-argument evaluation
+///   order in `php_sprintf_appenddouble(..., zval_get_double(tmp), ...)`.
+/// - Literal runs are scanned with `libc::memchr(b'%')` and appended in bulk.
+#[allow(clippy::too_many_lines)]
+pub fn php_formatted_print_with<S: FormatSink + ?Sized, A: FormatArgs>(
+    buf: &mut S,
+    format: &[u8],
+    args: &mut A,
+    options: FormatOptions,
+) -> Result<(), FormatPrintError<A::Error>> {
     let at = |i: usize| format.get(i).copied().unwrap_or(0);
     let n_args = args.len();
     let mut out = Out { buf };
@@ -640,15 +1037,17 @@ pub fn php_formatted_print_into(
     let missing = |m: &mut Option<usize>, n: usize| *m = Some(m.map_or(n, |x| x.max(n)));
 
     while pos < format.len() {
-        let Some(off) = format[pos..].iter().position(|&c| c == b'%') else {
-            out.buf.extend_from_slice(&format[pos..]);
+        let Some(off) = find_byte(&format[pos..], b'%') else {
+            out.buf.push_bytes(&format[pos..]);
             break;
         };
-        out.buf.extend_from_slice(&format[pos..pos + off]);
+        if off > 0 {
+            out.buf.push_bytes(&format[pos..pos + off]);
+        }
         pos += off + 1; // skip '%'
 
         if at(pos) == b'%' {
-            out.buf.push(b'%');
+            out.buf.push_byte(b'%');
             pos += 1;
             continue;
         }
@@ -665,7 +1064,7 @@ pub fn php_formatted_print_into(
         if at(pos).is_ascii_alphabetic() {
             argnum = ArgNum::Next;
         } else {
-            argnum = get_argnum(format, &mut pos)?;
+            argnum = get_argnum(format, &mut pos).map_err(FormatPrintError::Format)?;
             // Modifiers.
             loop {
                 match at(pos) {
@@ -677,9 +1076,9 @@ pub fn php_formatted_print_into(
                             pos += 1;
                             padding = at(pos);
                         } else {
-                            return Err(FormatError::ValueError(
+                            return Err(FormatPrintError::Format(FormatError::ValueError(
                                 "Missing padding character".into(),
-                            ));
+                            )));
                         }
                     }
                     _ => break,
@@ -689,32 +1088,38 @@ pub fn php_formatted_print_into(
             // Width.
             if at(pos) == b'*' {
                 pos += 1;
-                let width_argnum = match get_argnum(format, &mut pos)? {
-                    ArgNum::Next => {
-                        currarg += 1;
-                        currarg - 1
-                    }
-                    ArgNum::Index(i) => i,
-                };
+                let width_argnum =
+                    match get_argnum(format, &mut pos).map_err(FormatPrintError::Format)? {
+                        ArgNum::Next => {
+                            currarg += 1;
+                            currarg - 1
+                        }
+                        ArgNum::Index(i) => i,
+                    };
                 if width_argnum >= n_args {
                     missing(&mut max_missing, width_argnum);
                     continue;
                 }
-                let Some(w) = args[width_argnum].exact_int() else {
-                    return Err(FormatError::ValueError("Width must be an integer".into()));
+                let Some(w) = args
+                    .exact_int(width_argnum)
+                    .map_err(FormatPrintError::Arg)?
+                else {
+                    return Err(FormatPrintError::Format(FormatError::ValueError(
+                        "Width must be an integer".into(),
+                    )));
                 };
                 if !(0..=INT_MAX).contains(&w) {
-                    return Err(FormatError::ValueError(format!(
+                    return Err(FormatPrintError::Format(FormatError::ValueError(format!(
                         "Width must be between 0 and {INT_MAX}"
-                    )));
+                    ))));
                 }
                 width = w;
             } else if at(pos).is_ascii_digit() {
                 width = get_number(format, &mut pos);
                 if width < 0 {
-                    return Err(FormatError::ValueError(format!(
+                    return Err(FormatPrintError::Format(FormatError::ValueError(format!(
                         "Width must be between 0 and {INT_MAX}"
-                    )));
+                    ))));
                 }
             }
             // Precision.
@@ -723,35 +1128,37 @@ pub fn php_formatted_print_into(
                 adjust_precision = true;
                 if at(pos) == b'*' {
                     pos += 1;
-                    let prec_argnum = match get_argnum(format, &mut pos)? {
-                        ArgNum::Next => {
-                            currarg += 1;
-                            currarg - 1
-                        }
-                        ArgNum::Index(i) => i,
-                    };
+                    let prec_argnum =
+                        match get_argnum(format, &mut pos).map_err(FormatPrintError::Format)? {
+                            ArgNum::Next => {
+                                currarg += 1;
+                                currarg - 1
+                            }
+                            ArgNum::Index(i) => i,
+                        };
                     if prec_argnum >= n_args {
                         missing(&mut max_missing, prec_argnum);
                         continue;
                     }
-                    let Some(p) = args[prec_argnum].exact_int() else {
-                        return Err(FormatError::ValueError(
+                    let Some(p) = args.exact_int(prec_argnum).map_err(FormatPrintError::Arg)?
+                    else {
+                        return Err(FormatPrintError::Format(FormatError::ValueError(
                             "Precision must be an integer".into(),
-                        ));
+                        )));
                     };
                     if !(-1..=INT_MAX).contains(&p) {
-                        return Err(FormatError::ValueError(format!(
+                        return Err(FormatPrintError::Format(FormatError::ValueError(format!(
                             "Precision must be between -1 and {INT_MAX}"
-                        )));
+                        ))));
                     }
                     precision = p;
                     expprec = true;
                 } else if at(pos).is_ascii_digit() {
                     precision = get_number(format, &mut pos);
                     if precision < 0 {
-                        return Err(FormatError::ValueError(format!(
+                        return Err(FormatPrintError::Format(FormatError::ValueError(format!(
                             "Precision must be between 0 and {INT_MAX}"
-                        )));
+                        ))));
                     }
                     expprec = true;
                 }
@@ -776,49 +1183,53 @@ pub fn php_formatted_print_into(
 
         let spec = at(pos);
         if expprec && precision == -1 && !matches!(spec, b'g' | b'G' | b'h' | b'H') {
-            return Err(FormatError::ValueError(
+            return Err(FormatPrintError::Format(FormatError::ValueError(
                 "Precision -1 is only supported for %g, %G, %h and %H".into(),
-            ));
+            )));
         }
 
-        let arg = args[argnum];
         let width_u = usize::try_from(width).unwrap_or(0);
         let prec_u = usize::try_from(precision).unwrap_or(0);
         match spec {
             b's' => {
-                let mut scratch = [0u8; 21];
-                let s = arg.as_str_in(&mut scratch);
-                out.append_string(
-                    &s, width_u, prec_u, padding, alignment, false, expprec, false,
-                )?;
+                args.with_str(argnum, |s| {
+                    out.append_string(
+                        s, width_u, prec_u, padding, alignment, false, expprec, false,
+                    )
+                })
+                .map_err(FormatPrintError::Arg)?
+                .map_err(FormatPrintError::Format)?;
             }
-            b'd' => out.append_int(arg.as_int(), width_u, padding, alignment, always_sign)?,
-            b'u' => out.append_uint(
-                {
-                    #[allow(clippy::cast_sign_loss)]
-                    let u = arg.as_int() as u64;
-                    u
-                },
-                width_u,
-                padding,
-                alignment,
-            )?,
+            b'd' => {
+                let n = args.get_int(argnum).map_err(FormatPrintError::Arg)?;
+                out.append_int(n, width_u, padding, alignment, always_sign)
+                    .map_err(FormatPrintError::Format)?;
+            }
+            b'u' => {
+                let n = args.get_int(argnum).map_err(FormatPrintError::Arg)?;
+                #[allow(clippy::cast_sign_loss)]
+                let u = n as u64;
+                out.append_uint(u, width_u, padding, alignment)
+                    .map_err(FormatPrintError::Format)?;
+            }
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'h' | b'H' => {
+                let number = args.get_float(argnum).map_err(FormatPrintError::Arg)?;
                 #[allow(clippy::cast_possible_truncation)]
                 let mut p = precision as i32;
                 if !adjust_precision {
                     p = FLOAT_PRECISION;
                 } else if p > MAX_FLOAT_PRECISION {
-                    diag.report(Diagnostic::docref(
+                    args.report_diagnostic(Diagnostic::docref(
                         ErrorLevel::NOTICE,
                         format!(
                             "Requested precision of {p} digits was truncated to PHP maximum of {MAX_FLOAT_PRECISION} digits"
                         ),
-                    ));
+                    ))
+                    .map_err(FormatPrintError::Arg)?;
                     p = MAX_FLOAT_PRECISION;
                 }
                 out.append_double(
-                    arg.as_float(),
+                    number,
                     width_u,
                     padding,
                     alignment,
@@ -826,34 +1237,52 @@ pub fn php_formatted_print_into(
                     spec,
                     always_sign,
                     options.decimal_point,
-                )?;
+                )
+                .map_err(FormatPrintError::Format)?;
             }
             b'c' => {
+                let n = args.get_int(argnum).map_err(FormatPrintError::Arg)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                out.buf.push(arg.as_int() as u8);
+                out.buf.push_byte(n as u8);
             }
-            b'o' => out.append_2n(arg.as_int(), width_u, padding, alignment, 3, false, expprec)?,
-            b'x' => out.append_2n(arg.as_int(), width_u, padding, alignment, 4, false, expprec)?,
-            b'X' => out.append_2n(arg.as_int(), width_u, padding, alignment, 4, true, expprec)?,
-            b'b' => out.append_2n(arg.as_int(), width_u, padding, alignment, 1, false, expprec)?,
-            b'%' => out.buf.push(b'%'),
+            b'o' => {
+                let n = args.get_int(argnum).map_err(FormatPrintError::Arg)?;
+                out.append_2n(n, width_u, padding, alignment, 3, false, expprec)
+                    .map_err(FormatPrintError::Format)?;
+            }
+            b'x' => {
+                let n = args.get_int(argnum).map_err(FormatPrintError::Arg)?;
+                out.append_2n(n, width_u, padding, alignment, 4, false, expprec)
+                    .map_err(FormatPrintError::Format)?;
+            }
+            b'X' => {
+                let n = args.get_int(argnum).map_err(FormatPrintError::Arg)?;
+                out.append_2n(n, width_u, padding, alignment, 4, true, expprec)
+                    .map_err(FormatPrintError::Format)?;
+            }
+            b'b' => {
+                let n = args.get_int(argnum).map_err(FormatPrintError::Arg)?;
+                out.append_2n(n, width_u, padding, alignment, 1, false, expprec)
+                    .map_err(FormatPrintError::Format)?;
+            }
+            b'%' => out.buf.push_byte(b'%'),
             0 if pos >= format.len() => {
-                return Err(FormatError::ValueError(
+                return Err(FormatPrintError::Format(FormatError::ValueError(
                     "Missing format specifier at end of string".into(),
-                ));
+                )));
             }
             c => {
-                return Err(FormatError::ValueError(format!(
+                return Err(FormatPrintError::Format(FormatError::ValueError(format!(
                     "Unknown format specifier \"{}\"",
                     php_runtime::message::text(&[c])
-                )));
+                ))));
             }
         }
         pos += 1;
     }
 
     if let Some(m) = max_missing {
-        return Err(match options.source {
+        return Err(FormatPrintError::Format(match options.source {
             ArgSource::Array => FormatError::ValueError(format!(
                 "The arguments array must contain {} items, {n_args} given",
                 m + 1
@@ -863,7 +1292,7 @@ pub fn php_formatted_print_into(
                 m + extra + 1,
                 n_args + extra
             )),
-        });
+        }));
     }
     Ok(())
 }
@@ -1187,5 +1616,295 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r, b"1,50 1.50 1,5 1.500000e+0 1.5");
+    }
+
+    #[test]
+    fn zstr_builder_format_sink() {
+        let checked: &[(&[u8], &[&dyn FormatArg], &[u8])] = &[
+            (b"", &[], b""),
+            (b"%d", &[&42], b"42"),
+            (b"hello", &[], b"hello"),
+            (b"100%% ok", &[], b"100% ok"),
+            (
+                b"%2$s: %1$+08d | %-6.3s | %3$10.2f | %3$10.2F",
+                &[&42, &"label", &3.14158],
+                b"label: +0000042 | 42     |       3.14 |       3.14",
+            ),
+            (
+                b"%2$s: %-6.3s | %2$.3s",
+                &[&"abcdef", &"world"],
+                b"world: abc    | wor",
+            ),
+            (
+                b"[%'#12s][%-8s][%06d]",
+                &[&"abc", &"xy", &-7],
+                b"[#########abc][xy      ][-00007]",
+            ),
+        ];
+        for &(fmt, args, expected) in checked {
+            let mut d = Vec::new();
+            let mut zb = ZStrBuilder::new();
+            php_formatted_print_into(&mut zb, fmt, args, FormatOptions::default(), &mut d).unwrap();
+            assert!(d.is_empty());
+            let z = zb.finish();
+            assert_eq!(z.as_bytes(), expected);
+
+            let mut v = Vec::new();
+            php_formatted_print_into(&mut v, fmt, args, FormatOptions::default(), &mut d).unwrap();
+            assert_eq!(z.as_bytes(), v.as_slice());
+        }
+
+        // >512B literal + repeated specifiers via ZStrBuilder and memchr.
+        let prefix = "A".repeat(600);
+        let suffix = "Z".repeat(700);
+        let fmt = format!("{prefix}%1$s-%2$05d-%.4s{suffix}");
+        let mut d = Vec::new();
+        let mut zb = ZStrBuilder::with_capacity(fmt.len());
+        php_formatted_print_into(
+            &mut zb,
+            fmt.as_bytes(),
+            &[&"hello", &7],
+            FormatOptions::default(),
+            &mut d,
+        )
+        .unwrap();
+        let z = zb.finish();
+        assert_eq!(
+            z.as_bytes(),
+            format!("{prefix}hello-00007-hell{suffix}").as_bytes()
+        );
+    }
+
+    #[test]
+    fn stack_sink_inline_and_spill() {
+        // Exactly N bytes stays on stack.
+        let mut s = StackSink::<16>::new();
+        assert!(s.is_empty());
+        s.push_bytes(b"0123456789");
+        s.push_repeated(b'x', 5);
+        s.push_byte(b'!');
+        assert_eq!(s.len(), 16);
+        assert!(s.heap.is_none());
+        assert_eq!(s.as_bytes(), b"0123456789xxxxx!");
+
+        // One more byte spills seamlessly preserving content.
+        s.push_byte(b'?');
+        assert_eq!(s.len(), 17);
+        assert!(s.heap.is_some());
+        assert_eq!(s.as_bytes(), b"0123456789xxxxx!?");
+
+        // Spill via push_repeated and via reserve.
+        let mut s2 = StackSink::<8>::new();
+        s2.push_bytes(b"ab");
+        s2.push_repeated(b'0', 10);
+        assert!(s2.heap.is_some());
+        assert_eq!(s2.as_bytes(), b"ab0000000000");
+
+        let mut s3 = StackSink::<8>::new();
+        s3.push_bytes(b"hi");
+        s3.reserve(32);
+        assert!(s3.heap.is_some());
+        s3.push_bytes(b" there");
+        assert_eq!(s3.as_bytes(), b"hi there");
+
+        // Formatting >512B through StackSink<512>.
+        let big = "x".repeat(600);
+        let mut out = StackSink::<512>::new();
+        let mut d = Vec::new();
+        php_formatted_print_into(
+            &mut out,
+            b"[%s|%010d]",
+            &[&big, &42],
+            FormatOptions::default(),
+            &mut d,
+        )
+        .unwrap();
+        assert!(out.heap.is_some());
+        assert_eq!(out.as_bytes(), format!("[{big}|0000000042]").as_bytes());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn lazy_format_args_order_and_precedence() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Ev {
+            Int(usize),
+            Float(usize),
+            Str(usize),
+            Exact(usize),
+            Diag(String),
+        }
+
+        struct SpyArgs {
+            len: usize,
+            calls: Vec<Ev>,
+            str_counter: usize,
+            fail_on: Option<usize>,
+        }
+
+        impl FormatArgs for SpyArgs {
+            type Error = &'static str;
+
+            fn len(&self) -> usize {
+                self.len
+            }
+
+            fn exact_int(&mut self, index: usize) -> Result<Option<i64>, Self::Error> {
+                self.calls.push(Ev::Exact(index));
+                Ok(Some(5))
+            }
+
+            fn get_int(&mut self, index: usize) -> Result<i64, Self::Error> {
+                self.calls.push(Ev::Int(index));
+                if self.fail_on == Some(index) {
+                    return Err("int_fail");
+                }
+                Ok(i64::try_from(index + 10).unwrap())
+            }
+
+            fn get_float(&mut self, index: usize) -> Result<f64, Self::Error> {
+                self.calls.push(Ev::Float(index));
+                if self.fail_on == Some(index) {
+                    return Err("float_fail");
+                }
+                Ok(1.5)
+            }
+
+            fn with_str<R>(
+                &mut self,
+                index: usize,
+                f: impl FnOnce(&[u8]) -> R,
+            ) -> Result<R, Self::Error> {
+                self.calls.push(Ev::Str(index));
+                if self.fail_on == Some(index) {
+                    return Err("str_fail");
+                }
+                self.str_counter += 1;
+                let s = format!("v{index}_{}", self.str_counter);
+                Ok(f(s.as_bytes()))
+            }
+
+            fn report_diagnostic(&mut self, diag: Diagnostic) -> Result<(), Self::Error> {
+                self.calls.push(Ev::Diag(diag.message));
+                Ok(())
+            }
+        }
+
+        // 1. Unused arg 2 is never touched; %2$s %1$d %1$s evaluates strictly in format order;
+        //    repeated %2$s re-evaluates!
+        let mut spy = SpyArgs {
+            len: 3,
+            calls: Vec::new(),
+            str_counter: 0,
+            fail_on: None,
+        };
+        let mut zb = ZStrBuilder::new();
+        php_formatted_print_with(
+            &mut zb,
+            b"%2$s %1$d %2$s",
+            &mut spy,
+            FormatOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(zb.finish().as_bytes(), b"v1_1 10 v1_2");
+        assert_eq!(spy.calls, vec![Ev::Str(1), Ev::Int(0), Ev::Str(1)]);
+
+        // 2. Float conversion runs BEFORE precision > 53 notice (matching C PHP).
+        let mut spy2 = SpyArgs {
+            len: 2,
+            calls: Vec::new(),
+            str_counter: 0,
+            fail_on: None,
+        };
+        let mut out2 = Vec::new();
+        php_formatted_print_with(&mut out2, b"%.60f %s", &mut spy2, FormatOptions::default())
+            .unwrap();
+        assert_eq!(spy2.calls.len(), 3);
+        assert_eq!(spy2.calls[0], Ev::Float(0));
+        assert!(matches!(spy2.calls[1], Ev::Diag(_)));
+        assert_eq!(spy2.calls[2], Ev::Str(1));
+
+        // 3. Conversion error aborts immediately and does NOT touch later args.
+        let mut spy3 = SpyArgs {
+            len: 2,
+            calls: Vec::new(),
+            str_counter: 0,
+            fail_on: Some(0),
+        };
+        let mut out3 = Vec::new();
+        let err3 =
+            php_formatted_print_with(&mut out3, b"%s %s", &mut spy3, FormatOptions::default())
+                .unwrap_err();
+        assert_eq!(err3, FormatPrintError::Arg("str_fail"));
+        assert_eq!(spy3.calls, vec![Ev::Str(0)]);
+
+        // 4. First specifier converts before later missing arg raises ArgumentCountError.
+        let mut spy4 = SpyArgs {
+            len: 1,
+            calls: Vec::new(),
+            str_counter: 0,
+            fail_on: None,
+        };
+        let mut out4 = Vec::new();
+        let err4 =
+            php_formatted_print_with(&mut out4, b"%s %99$d", &mut spy4, FormatOptions::default())
+                .unwrap_err();
+        assert_eq!(spy4.calls, vec![Ev::Str(0)]);
+        assert_eq!(
+            err4,
+            FormatPrintError::Format(FormatError::ArgumentCountError(
+                "100 arguments are required, 2 given".into()
+            ))
+        );
+
+        // 5. Invalid %0$d fails before touching any arg.
+        let mut spy5 = SpyArgs {
+            len: 1,
+            calls: Vec::new(),
+            str_counter: 0,
+            fail_on: Some(0),
+        };
+        let mut out5 = Vec::new();
+        let err5 =
+            php_formatted_print_with(&mut out5, b"%0$d", &mut spy5, FormatOptions::default())
+                .unwrap_err();
+        assert!(spy5.calls.is_empty());
+        assert!(matches!(
+            err5,
+            FormatPrintError::Format(FormatError::ValueError(_))
+        ));
+
+        // 6. Star width evaluates exact_int before formatting the value.
+        let mut spy6 = SpyArgs {
+            len: 2,
+            calls: Vec::new(),
+            str_counter: 0,
+            fail_on: None,
+        };
+        let mut out6 = Vec::new();
+        php_formatted_print_with(&mut out6, b"%*d", &mut spy6, FormatOptions::default()).unwrap();
+        assert_eq!(out6, b"   11");
+        assert_eq!(spy6.calls, vec![Ev::Exact(0), Ev::Int(1)]);
+    }
+
+    #[test]
+    fn format_fixed_float_stack_cases() {
+        let mut buf = [0u8; FIXED_FLOAT_BUF];
+        let (n, neg) = format_fixed_float_stack(3.14158, 2, false, &mut buf).unwrap();
+        assert_eq!((&buf[..n], neg), (&b"3.14"[..], false));
+
+        let (n, neg) = format_fixed_float_stack(-0.0, 2, false, &mut buf).unwrap();
+        assert_eq!((&buf[..n], neg), (&b"0.00"[..], false));
+
+        let (n, neg) = format_fixed_float_stack(-0.0, 2, true, &mut buf).unwrap();
+        assert_eq!((&buf[..n], neg), (&b"+0.00"[..], false));
+
+        let (n, neg) = format_fixed_float_stack(-0.001, 2, false, &mut buf).unwrap();
+        assert_eq!((&buf[..n], neg), (&b"-0.00"[..], true));
+
+        assert!(format_fixed_float_stack(f64::NAN, 2, false, &mut buf).is_none());
+        assert!(format_fixed_float_stack(f64::INFINITY, 2, false, &mut buf).is_none());
+        assert!(format_fixed_float_stack(1.5, 20, false, &mut buf).is_none());
+        assert!(format_fixed_float_stack(1e25, 2, false, &mut buf).is_none());
     }
 }

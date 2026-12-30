@@ -13,7 +13,10 @@
 // Exact float comparisons are intentional: they mirror the C code.
 #![allow(clippy::float_cmp)]
 
+use php_runtime::string::{ZStr, ZStrBuilder};
+
 use super::double::{conv_fp_fixed_stack, php_conv_fp, FIXED_BUF};
+use super::printf::FormatSink;
 
 /// PHP rounding modes (`PHP_ROUND_*` and the `RoundingMode` enum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,25 +202,27 @@ fn php_round_dp(value: f64, places: i32, mode: RoundingMode, dec_point: u8) -> f
     }
 }
 
-/// Inserts `thousand_sep` every three digits of `int_digits`.
-fn group(int_digits: &[u8], thousand_sep: &[u8], out: &mut Vec<u8>) {
+/// Inserts `thousand_sep` every three digits of `int_digits` into `out`.
+fn group_into<S: FormatSink + ?Sized>(int_digits: &[u8], thousand_sep: &[u8], out: &mut S) {
     let first = match int_digits.len() % 3 {
         0 => 3.min(int_digits.len()),
         r => r,
     };
-    out.extend_from_slice(&int_digits[..first]);
+    out.push_bytes(&int_digits[..first]);
     for chunk in int_digits[first..].chunks(3) {
-        out.extend_from_slice(thousand_sep);
-        out.extend_from_slice(chunk);
+        out.push_bytes(thousand_sep);
+        out.push_bytes(chunk);
     }
 }
 
-/// `_php_math_number_format_ex()` — `number_format()` for a float.
-///
-/// Note that `number_format()` itself dispatches large integral floats
-/// (|d| ≥ 2^52 that fit in an int) to [`number_format_long`];
-/// [`number_format`] handles that dispatch.
-pub fn number_format_double(d: f64, dec: i32, dec_point: &[u8], thousand_sep: &[u8]) -> Vec<u8> {
+/// `_php_math_number_format_ex()` writing directly into any [`FormatSink`].
+pub fn number_format_double_into<S: FormatSink + ?Sized>(
+    out: &mut S,
+    d: f64,
+    dec: i32,
+    dec_point: &[u8],
+    thousand_sep: &[u8],
+) {
     let mut is_negative = d < 0.0;
     let d = php_round(d.abs(), dec, RoundingMode::HalfUp);
     let dec = dec.max(0);
@@ -235,7 +240,8 @@ pub fn number_format_double(d: f64, dec: i32, dec_point: &[u8], thousand_sep: &[
         &heap
     };
     if !tmp.first().is_some_and(u8::is_ascii_digit) {
-        return tmp.to_vec();
+        out.push_bytes(tmp);
+        return;
     }
     if is_negative && d == 0.0 {
         is_negative = false;
@@ -244,26 +250,47 @@ pub fn number_format_double(d: f64, dec: i32, dec_point: &[u8], thousand_sep: &[
         Some(p) if dec > 0 => (&tmp[..p], &tmp[p + 1..]),
         _ => (tmp, &[][..]),
     };
-    let mut out = Vec::with_capacity(
-        tmp.len() + (int_part.len() / 3 + 1) * thousand_sep.len() + dec_point.len() + 1,
-    );
+    let want = usize::try_from(dec).unwrap_or(0);
+    let extra_zeros = want.saturating_sub(frac_part.len());
+    let reserve = tmp
+        .len()
+        .saturating_add((int_part.len() / 3 + 1).saturating_mul(thousand_sep.len()))
+        .saturating_add(dec_point.len())
+        .saturating_add(extra_zeros)
+        .saturating_add(1);
+    out.reserve(reserve);
     if is_negative {
-        out.push(b'-');
+        out.push_byte(b'-');
     }
-    group(int_part, thousand_sep, &mut out);
+    group_into(int_part, thousand_sep, out);
     if dec > 0 {
-        out.extend_from_slice(dec_point);
-        out.extend_from_slice(frac_part);
-        let want = usize::try_from(dec).unwrap_or(0);
-        if frac_part.len() < want {
-            out.resize(out.len() + want - frac_part.len(), b'0');
+        out.push_bytes(dec_point);
+        out.push_bytes(frac_part);
+        if extra_zeros > 0 {
+            out.push_repeated(b'0', extra_zeros);
         }
     }
+}
+
+/// `_php_math_number_format_ex()` — `number_format()` for a float.
+///
+/// Note that `number_format()` itself dispatches large integral floats
+/// (|d| ≥ 2^52 that fit in an int) to [`number_format_long`];
+/// [`number_format`] handles that dispatch.
+pub fn number_format_double(d: f64, dec: i32, dec_point: &[u8], thousand_sep: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    number_format_double_into(&mut out, d, dec, dec_point, thousand_sep);
     out
 }
 
-/// `_php_math_number_format_long()` — `number_format()` for an integer.
-pub fn number_format_long(num: i64, dec: i64, dec_point: &[u8], thousand_sep: &[u8]) -> Vec<u8> {
+/// `_php_math_number_format_long()` writing directly into any [`FormatSink`].
+pub fn number_format_long_into<S: FormatSink + ?Sized>(
+    out: &mut S,
+    num: i64,
+    dec: i64,
+    dec_point: &[u8],
+    thousand_sep: &[u8],
+) {
     let mut is_negative = num < 0;
     let mut tmpnum = num.unsigned_abs();
     if dec < 0 {
@@ -297,17 +324,27 @@ pub fn number_format_long(num: i64, dec: i64, dec_point: &[u8], thousand_sep: &[
     }
     let digits = &digits[start..];
     let places = usize::try_from(dec).unwrap_or(0);
-    let mut out = Vec::with_capacity(
-        digits.len() + (digits.len() / 3 + 1) * thousand_sep.len() + dec_point.len() + places + 1,
-    );
+    let reserve = digits
+        .len()
+        .saturating_add((digits.len() / 3 + 1).saturating_mul(thousand_sep.len()))
+        .saturating_add(dec_point.len())
+        .saturating_add(places)
+        .saturating_add(1);
+    out.reserve(reserve);
     if is_negative {
-        out.push(b'-');
+        out.push_byte(b'-');
     }
-    group(digits, thousand_sep, &mut out);
+    group_into(digits, thousand_sep, out);
     if dec > 0 {
-        out.extend_from_slice(dec_point);
-        out.resize(out.len() + places, b'0');
+        out.push_bytes(dec_point);
+        out.push_repeated(b'0', places);
     }
+}
+
+/// `_php_math_number_format_long()` — `number_format()` for an integer.
+pub fn number_format_long(num: i64, dec: i64, dec_point: &[u8], thousand_sep: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    number_format_long_into(&mut out, num, dec, dec_point, thousand_sep);
     out
 }
 
@@ -321,22 +358,226 @@ pub enum Number {
 }
 
 /// `number_format(num, decimals, decimal_separator, thousands_separator)`
-/// after argument parsing (`decimals` must already be checked to fit in an
-/// `int`; PHP throws "must be between" otherwise).
+/// writing directly into any [`FormatSink`] (`Vec<u8>`, [`ZStrBuilder`], or
+/// [`super::StackSink`]).
 #[allow(clippy::cast_possible_truncation)]
-pub fn number_format(num: Number, dec: i32, dec_point: &[u8], thousand_sep: &[u8]) -> Vec<u8> {
+pub fn number_format_into<S: FormatSink + ?Sized>(
+    out: &mut S,
+    num: Number,
+    dec: i32,
+    dec_point: &[u8],
+    thousand_sep: &[u8],
+) {
     match num {
-        Number::Int(n) => number_format_long(n, i64::from(dec), dec_point, thousand_sep),
+        Number::Int(n) => number_format_long_into(out, n, i64::from(dec), dec_point, thousand_sep),
         Number::Float(d) => {
             let fits_long =
                 (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&d);
             if (d >= 4_503_599_627_370_496.0 || d <= -4_503_599_627_370_496.0) && fits_long {
-                number_format_long(d as i64, i64::from(dec), dec_point, thousand_sep)
+                number_format_long_into(out, d as i64, i64::from(dec), dec_point, thousand_sep);
             } else {
-                number_format_double(d, dec, dec_point, thousand_sep)
+                number_format_double_into(out, d, dec, dec_point, thousand_sep);
             }
         }
     }
+}
+
+/// Writes a formatted number into a 64-byte stack buffer; caller must ensure
+/// the computed output length is `<= 64`.
+fn write_grouped_stack(
+    buf: &mut [u8; 64],
+    is_negative: bool,
+    int_digits: &[u8],
+    frac_digits: &[u8],
+    places: usize,
+    dec_point: &[u8],
+    thousand_sep: &[u8],
+) -> usize {
+    let mut pos = 0usize;
+    if is_negative {
+        buf[pos] = b'-';
+        pos += 1;
+    }
+    let first = match int_digits.len() % 3 {
+        0 => 3.min(int_digits.len()),
+        r => r,
+    };
+    buf[pos..pos + first].copy_from_slice(&int_digits[..first]);
+    pos += first;
+    for chunk in int_digits[first..].chunks(3) {
+        if !thousand_sep.is_empty() {
+            buf[pos..pos + thousand_sep.len()].copy_from_slice(thousand_sep);
+            pos += thousand_sep.len();
+        }
+        buf[pos..pos + chunk.len()].copy_from_slice(chunk);
+        pos += chunk.len();
+    }
+    if places > 0 {
+        if !dec_point.is_empty() {
+            buf[pos..pos + dec_point.len()].copy_from_slice(dec_point);
+            pos += dec_point.len();
+        }
+        let copy = frac_digits.len().min(places);
+        if copy > 0 {
+            buf[pos..pos + copy].copy_from_slice(&frac_digits[..copy]);
+            pos += copy;
+        }
+        if copy < places {
+            let pad = places - copy;
+            buf[pos..pos + pad].fill(b'0');
+            pos += pad;
+        }
+    }
+    pos
+}
+
+/// Stack `[u8; 64]` fast path of [`number_format_into_zstr`] for an integer.
+fn number_format_int_stack(
+    n: i64,
+    places: usize,
+    dec_point: &[u8],
+    thousand_sep: &[u8],
+) -> Option<ZStr> {
+    let is_negative = n < 0;
+    let mut tmpnum = n.unsigned_abs();
+    let mut digits = [0u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        #[allow(clippy::cast_possible_truncation)]
+        let digit = (tmpnum % 10) as u8;
+        digits[start] = b'0' + digit;
+        tmpnum /= 10;
+        if tmpnum == 0 {
+            break;
+        }
+    }
+    let int_digits = &digits[start..];
+    let n_seps = int_digits.len().saturating_sub(1) / 3;
+    let total = usize::from(is_negative)
+        + int_digits.len()
+        + n_seps * thousand_sep.len()
+        + if places > 0 {
+            dec_point.len() + places
+        } else {
+            0
+        };
+    if total > 64 {
+        return None;
+    }
+    let mut buf = [0u8; 64];
+    let written = write_grouped_stack(
+        &mut buf,
+        is_negative,
+        int_digits,
+        &[],
+        places,
+        dec_point,
+        thousand_sep,
+    );
+    debug_assert_eq!(written, total);
+    Some(ZStr::new(&buf[..written]))
+}
+
+/// Stack `[u8; 64]` fast path of [`number_format_into_zstr`] for a common
+/// finite float (`|d| < 2^52`, non-`-0.0`, `0 <= dec <= 20`).
+fn number_format_float_stack(
+    d: f64,
+    dec: i32,
+    places: usize,
+    dec_point: &[u8],
+    thousand_sep: &[u8],
+) -> Option<ZStr> {
+    if !d.is_finite() || (d.is_sign_negative() && d == 0.0) || d.abs() >= 4_503_599_627_370_496.0 {
+        return None;
+    }
+    let mut is_negative = d < 0.0;
+    let rounded = php_round(d.abs(), dec, RoundingMode::HalfUp);
+    if is_negative && rounded == 0.0 {
+        is_negative = false;
+    }
+    let mut fp = [0u8; FIXED_BUF];
+    let (len, _) = conv_fp_fixed_stack(rounded, dec, b'.', false, &mut fp)?;
+    let tmp = &fp[..len];
+    let (int_part, frac_part) = if places > 0 {
+        if let Some(p) = len.checked_sub(1 + places) {
+            debug_assert_eq!(tmp[p], b'.');
+            (&tmp[..p], &tmp[p + 1..])
+        } else {
+            (tmp, &[][..])
+        }
+    } else {
+        (tmp, &[][..])
+    };
+    let n_seps = int_part.len().saturating_sub(1) / 3;
+    let total = usize::from(is_negative)
+        + int_part.len()
+        + n_seps * thousand_sep.len()
+        + if places > 0 {
+            dec_point.len() + places
+        } else {
+            0
+        };
+    if total > 64 {
+        return None;
+    }
+    let mut buf = [0u8; 64];
+    let written = write_grouped_stack(
+        &mut buf,
+        is_negative,
+        int_part,
+        frac_part,
+        places,
+        dec_point,
+        thousand_sep,
+    );
+    debug_assert_eq!(written, total);
+    Some(ZStr::new(&buf[..written]))
+}
+
+/// `number_format()` directly into a [`ZStr`], avoiding intermediate `Vec<u8>`
+/// allocation and copy.
+///
+/// # Observability invariant
+/// - **Return refcount (`debug_zval_dump()`):** Always produces a fresh
+///   `ZStr::new` (inline when `<= 7` bytes, counted `rc == 1` otherwise) or
+///   `ZStrBuilder::finish` (`rc == 1`), matching C's `zend_string_alloc`.
+/// - **Fast-path guard (`[u8; 64]` stack buffer):** Taken only when
+///   `0 <= dec <= 20`, `dec_point.len() <= 4`, `thousand_sep.len() <= 4`, the
+///   exact total byte length fits in `64` bytes, and for floats `d` is finite,
+///   not `-0.0`, `|d| < 2^52`, and `conv_fp_fixed_stack` succeeds. All other
+///   inputs (`NaN`, `Inf`, `-0.0`, `|d| >= 2^52`, negative decimals, long
+///   separators, >64B output) fall back to [`number_format_into`] over
+///   [`ZStrBuilder`], producing byte-for-byte identical output.
+#[must_use]
+pub fn number_format_into_zstr(
+    num: Number,
+    dec: i32,
+    dec_point: &[u8],
+    thousand_sep: &[u8],
+) -> ZStr {
+    if (0..=20).contains(&dec) && dec_point.len() <= 4 && thousand_sep.len() <= 4 {
+        let places = usize::try_from(dec).unwrap_or(0);
+        let fast = match num {
+            Number::Int(n) => number_format_int_stack(n, places, dec_point, thousand_sep),
+            Number::Float(d) => number_format_float_stack(d, dec, places, dec_point, thousand_sep),
+        };
+        if let Some(z) = fast {
+            return z;
+        }
+    }
+    let mut out = ZStrBuilder::new();
+    number_format_into(&mut out, num, dec, dec_point, thousand_sep);
+    out.finish()
+}
+
+/// `number_format(num, decimals, decimal_separator, thousands_separator)`
+/// after argument parsing (`decimals` must already be checked to fit in an
+/// `int`; PHP throws "must be between" otherwise).
+pub fn number_format(num: Number, dec: i32, dec_point: &[u8], thousand_sep: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    number_format_into(&mut out, num, dec, dec_point, thousand_sep);
+    out
 }
 
 #[cfg(test)]
@@ -449,5 +690,63 @@ mod tests {
         assert_eq!(nl(0, 0), "0");
         assert_eq!(nl(999, 0), "999");
         assert_eq!(nl(1000, 0), "1,000");
+    }
+
+    #[test]
+    fn number_format_into_zstr_and_sinks_match_vec() {
+        let nums = [
+            Number::Int(0),
+            Number::Int(1),
+            Number::Int(-1),
+            Number::Int(999),
+            Number::Int(1_000),
+            Number::Int(1_234_567),
+            Number::Int(-1_234_567),
+            Number::Int(i64::MAX),
+            Number::Int(i64::MIN),
+            Number::Float(0.0),
+            Number::Float(-0.0),
+            Number::Float(-0.4),
+            Number::Float(-0.5),
+            Number::Float(-1.15e-15),
+            Number::Float(-0.01),
+            Number::Float(1.005),
+            Number::Float(1234.567),
+            Number::Float(-1234.567),
+            Number::Float(4_503_599_627_370_495.5),
+            Number::Float(4_503_599_627_370_496.0),
+            Number::Float(-4_503_599_627_370_496.0),
+            Number::Float(1e15),
+            Number::Float(-1e16),
+            Number::Float(1e80),
+            Number::Float(f64::NAN),
+            Number::Float(f64::INFINITY),
+            Number::Float(f64::NEG_INFINITY),
+        ];
+        let decs = [-20, -3, -1, 0, 1, 2, 6, 19, 20, 25];
+        let seps: &[(&[u8], &[u8])] = &[
+            (b".", b","),
+            (b",", b"."),
+            (b"", b""),
+            (b".", "\u{00a0}".as_bytes()),
+            (b"....", b",,,,"),
+            (b" dec ", b" sep "),
+        ];
+        for &num in &nums {
+            for &dec in &decs {
+                for &(dp, ts) in seps {
+                    let expected = number_format(num, dec, dp, ts);
+                    let zstr = number_format_into_zstr(num, dec, dp, ts);
+                    assert_eq!(
+                        zstr.as_bytes(),
+                        expected.as_slice(),
+                        "number_format_into_zstr mismatch for {num:?} dec={dec}"
+                    );
+                    let mut zb = ZStrBuilder::new();
+                    number_format_into(&mut zb, num, dec, dp, ts);
+                    assert_eq!(zb.finish().as_bytes(), expected.as_slice());
+                }
+            }
+        }
     }
 }

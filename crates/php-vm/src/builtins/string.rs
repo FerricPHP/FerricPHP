@@ -797,8 +797,8 @@ fn crc32(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn number_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let n = a.at(0);
     let dec = i(a, 1);
-    let dp = if a.has(2) { s(a, 2) } else { ZStr::from(".") };
-    let ts = if a.has(3) { s(a, 3) } else { ZStr::from(",") };
+    let dp = a.opt_ref(2).map(|_| a.zstr(2));
+    let ts = a.opt_ref(3).map(|_| a.zstr(3));
     let num = match n.into_owned() {
         Owned::Int(x) => php_support::fmt::Number::Int(x),
         other => {
@@ -807,11 +807,10 @@ fn number_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     };
     let dec = i32::try_from(dec.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0);
-    Ok(bytes(php_support::fmt::number_format(
-        num,
-        dec,
-        dp.as_bytes(),
-        ts.as_bytes(),
+    let dp_bytes = dp.as_deref().map_or(&b"."[..], ZStr::as_bytes);
+    let ts_bytes = ts.as_deref().map_or(&b","[..], ZStr::as_bytes);
+    Ok(Value::Str(php_support::fmt::number_format_into_zstr(
+        num, dec, dp_bytes, ts_bytes,
     )))
 }
 

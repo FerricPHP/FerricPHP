@@ -13,7 +13,7 @@ use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::error::Notices;
 use php_stdstr::math;
-use php_support::fmt::{number_format as number_format_bytes, Number as PfmtNumber};
+use php_support::fmt::{number_format_into_zstr, Number as PfmtNumber};
 
 /// `pi()` (ref: `ext/standard/math.c` `PHP_FUNCTION(pi)`).
 fn pi(_vm: &Vm, args: &[&Value]) -> Option<Value> {
@@ -406,7 +406,7 @@ fn number_format(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     let dec_point = separator(args.get(2), b".")?;
     let thousands = separator(args.get(3), b",")?;
-    Some(str_value(number_format_bytes(
+    Some(Value::Str(number_format_into_zstr(
         num, dec, dec_point, thousands,
     )))
 }

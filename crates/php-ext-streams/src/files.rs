@@ -1019,7 +1019,8 @@ fn fscanf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
 }
 
-/// A pre-converted printf argument.
+/// A pre-converted printf argument (retained for unit test coverage).
+#[cfg(test)]
 struct PArg {
     int: i64,
     float: f64,
@@ -1027,6 +1028,7 @@ struct PArg {
     exact: Option<i64>,
 }
 
+#[cfg(test)]
 impl php_support::fmt::printf::FormatArg for PArg {
     fn as_int(&self) -> i64 {
         self.int
@@ -1042,27 +1044,146 @@ impl php_support::fmt::printf::FormatArg for PArg {
     }
 }
 
-fn format(vm: &mut Vm, fmt: &[u8], vals: &[Value], variadic: bool) -> VmResult<Vec<u8>> {
-    use php_support::fmt::printf::{php_formatted_print, ArgSource, FormatError, FormatOptions};
-    let mut args = Vec::with_capacity(vals.len());
-    for v in vals {
-        let v = v.deref();
-        let s = match &v.kind() {
-            Kind::Array(_) => b"Array".to_vec(),
-            _ => vm.value_to_string(&v)?.as_bytes().to_vec(),
-        };
-        args.push(PArg {
-            int: vm.value_to_int(&v)?,
-            float: vm.value_to_float(&v)?,
-            s,
-            exact: v.as_int(),
-        });
+/// Borrowed argument view for `fprintf` (slice of `Args::values`) or `vfprintf`
+/// (stack-collected references into a `ZArray`).
+enum PrintfValues<'a> {
+    Slice(&'a [Value]),
+    Refs(&'a [&'a Value]),
+}
+
+impl<'a> PrintfValues<'a> {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Slice(s) => s.len(),
+            Self::Refs(r) => r.len(),
+        }
     }
-    let refs: Vec<&dyn php_support::fmt::printf::FormatArg> = args
-        .iter()
-        .map(|a| a as &dyn php_support::fmt::printf::FormatArg)
-        .collect();
-    let mut diags: Vec<php_support::Diagnostic> = Vec::new();
+
+    #[inline]
+    fn get(&self, index: usize) -> &'a Value {
+        match self {
+            Self::Slice(s) => &s[index],
+            Self::Refs(r) => r[index],
+        }
+    }
+}
+
+fn with_printf_refs<'v, R>(
+    len: usize,
+    mut values: impl Iterator<Item = &'v Value>,
+    f: impl FnOnce(&[&'v Value]) -> R,
+) -> R {
+    const INLINE: usize = 16;
+    let Some(first) = values.next() else {
+        return f(&[]);
+    };
+    if len <= INLINE {
+        let mut buf = [first; INLINE];
+        let mut n = 1;
+        for (slot, v) in buf[1..].iter_mut().zip(values) {
+            *slot = v;
+            n += 1;
+        }
+        f(&buf[..n])
+    } else {
+        let all: Vec<&Value> = std::iter::once(first).chain(values).collect();
+        f(&all)
+    }
+}
+
+/// Lazy [`php_support::fmt::printf::FormatArgs`] adapter for `fprintf`/`vfprintf`:
+/// converts each argument on demand only to the type demanded by its specifier,
+/// preserving PHP's exact evaluation order, warnings, and `__toString()` hooks.
+struct StreamFormatArgs<'a, 'v> {
+    vm: &'a mut Vm,
+    vals: PrintfValues<'v>,
+}
+
+impl php_support::fmt::printf::FormatArgs for StreamFormatArgs<'_, '_> {
+    type Error = Throw;
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.vals.len()
+    }
+
+    #[inline]
+    fn exact_int(&mut self, index: usize) -> Result<Option<i64>, Self::Error> {
+        let v = self.vals.get(index);
+        Ok(match v.kind() {
+            Kind::Int(n) => Some(*n),
+            Kind::Reference(r) => r.get().as_int(),
+            _ => None,
+        })
+    }
+
+    #[inline]
+    fn get_int(&mut self, index: usize) -> Result<i64, Self::Error> {
+        let v = self.vals.get(index);
+        match v.kind() {
+            Kind::Int(n) => Ok(*n),
+            Kind::Bool(b) => Ok(i64::from(*b)),
+            Kind::Undef | Kind::Null => Ok(0),
+            _ => self.vm.value_to_int(v),
+        }
+    }
+
+    #[inline]
+    fn get_float(&mut self, index: usize) -> Result<f64, Self::Error> {
+        let v = self.vals.get(index);
+        match v.kind() {
+            Kind::Float(f) => Ok(*f),
+            #[allow(clippy::cast_precision_loss)]
+            Kind::Int(n) => Ok(*n as f64),
+            Kind::Bool(b) => Ok(f64::from(u8::from(*b))),
+            Kind::Undef | Kind::Null => Ok(0.0),
+            _ => self.vm.value_to_float(v),
+        }
+    }
+
+    #[inline]
+    fn with_str<R>(&mut self, index: usize, f: impl FnOnce(&[u8]) -> R) -> Result<R, Self::Error> {
+        let v = self.vals.get(index);
+        match v.kind() {
+            Kind::Str(s) => Ok(f(s.as_bytes())),
+            Kind::Int(n) => {
+                let mut buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+                Ok(f(php_runtime::string::format_long(*n, &mut buf)))
+            }
+            Kind::Bool(&true) => Ok(f(b"1")),
+            Kind::Bool(&false) | Kind::Undef | Kind::Null => Ok(f(b"")),
+            _ => {
+                let z = self.vm.value_to_string(v)?;
+                Ok(f(z.as_bytes()))
+            }
+        }
+    }
+
+    fn report_diagnostic(&mut self, d: php_support::Diagnostic) -> Result<(), Self::Error> {
+        let lvl = i64::from(d.level.0);
+        if d.docref {
+            match lvl {
+                2 => self.vm.php_warning(&d.message),
+                8 => self.vm.php_notice(&d.message),
+                _ => self.vm.php_deprecated(&d.message),
+            }
+        } else {
+            self.vm.raise(lvl, &d.message)
+        }
+    }
+}
+
+fn format(
+    vm: &mut Vm,
+    out: &mut php_support::fmt::StackSink<512>,
+    fmt: &[u8],
+    vals: PrintfValues<'_>,
+    variadic: bool,
+) -> VmResult<()> {
+    use php_support::fmt::printf::{
+        php_formatted_print_with, ArgSource, FormatError, FormatOptions, FormatPrintError,
+    };
     let opts = FormatOptions {
         source: if variadic {
             ArgSource::Variadic(2)
@@ -1071,44 +1192,38 @@ fn format(vm: &mut Vm, fmt: &[u8], vals: &[Value], variadic: bool) -> VmResult<V
         },
         decimal_point: php_support::fmt::locale::decimal_point(),
     };
-    let r = php_formatted_print(fmt, &refs, opts, &mut diags);
-    for d in diags {
-        let lvl = i64::from(d.level.0);
-        if d.docref {
-            match lvl {
-                2 => vm.php_warning(&d.message)?,
-                8 => vm.php_notice(&d.message)?,
-                _ => vm.php_deprecated(&d.message)?,
-            }
-        } else {
-            vm.raise(lvl, &d.message)?;
+    let mut provider = StreamFormatArgs { vm, vals };
+    match php_formatted_print_with(out, fmt, &mut provider, opts) {
+        Ok(()) => Ok(()),
+        Err(FormatPrintError::Arg(t)) => Err(t),
+        Err(FormatPrintError::Format(FormatError::ValueError(m))) => {
+            Err(provider.vm.throw("ValueError", &m))
         }
-    }
-    match r {
-        Ok(v) => Ok(v),
-        Err(FormatError::ValueError(m)) => Err(vm.throw("ValueError", &m)),
-        Err(FormatError::ArgumentCountError(m)) => Err(vm.throw("ArgumentCountError", &m)),
-        Err(FormatError::Fatal(m)) => {
-            vm.raise(1, &m)?;
-            Ok(Vec::new())
+        Err(FormatPrintError::Format(FormatError::ArgumentCountError(m))) => {
+            Err(provider.vm.throw("ArgumentCountError", &m))
         }
+        Err(FormatPrintError::Format(FormatError::Fatal(m))) => Err(provider.vm.fatal(&m)),
     }
 }
 
 fn fprintf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let f = str_arg(a, 1);
-    let vals: Vec<Value> = a.values.get(2..).map(<[Value]>::to_vec).unwrap_or_default();
-    let out = format(vm, &f, &vals, true)?;
-    write_formatted(vm, &cell, &out)
+    let f = a.zstr(1);
+    let vals = a.values.get(2..).unwrap_or(&[]);
+    let mut out = php_support::fmt::StackSink::<512>::new();
+    format(vm, &mut out, f.as_bytes(), PrintfValues::Slice(vals), true)?;
+    write_formatted(vm, &cell, out.as_bytes())
 }
 
 fn vfprintf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let f = str_arg(a, 1);
-    let vals: Vec<Value> = a.array(2).values().cloned().collect();
-    let out = format(vm, &f, &vals, false)?;
-    write_formatted(vm, &cell, &out)
+    let f = a.zstr(1);
+    let arr = a.array_ref(2);
+    let mut out = php_support::fmt::StackSink::<512>::new();
+    with_printf_refs(arr.len(), arr.values(), |refs| {
+        format(vm, &mut out, f.as_bytes(), PrintfValues::Refs(refs), false)
+    })?;
+    write_formatted(vm, &cell, out.as_bytes())
 }
 
 fn write_formatted(vm: &mut Vm, cell: &Rc<StreamCell>, out: &[u8]) -> VmResult<Value> {

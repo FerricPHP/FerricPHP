@@ -15,11 +15,14 @@ pub mod printf;
 
 pub use double::{format_double, php_conv_fp, zend_gcvt, DoubleMode};
 pub use number::{
-    number_format, number_format_double, number_format_long, php_round, Number, RoundingMode,
+    number_format, number_format_double, number_format_double_into, number_format_into,
+    number_format_into_zstr, number_format_long, number_format_long_into, php_round, Number,
+    RoundingMode,
 };
 pub use printf::{
-    i64_digits, php_formatted_print, php_formatted_print_into, sprintf, vsprintf, ArgSource,
-    FormatArg, FormatError, FormatOptions,
+    format_fixed_float_stack, i64_digits, php_formatted_print, php_formatted_print_into,
+    php_formatted_print_with, sprintf, vsprintf, ArgSource, FormatArg, FormatArgs, FormatError,
+    FormatOptions, FormatPrintError, FormatSink, StackSink, FIXED_FLOAT_BUF,
 };
 
 #[cfg(test)]
@@ -110,6 +113,54 @@ mod oracle_tests {
                     "{format} {args:?}: expected {expected} got {got}",
                     args = args.len()
                 ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn sprintf_zstr_builder_matches_php() {
+        let mut failures = Vec::new();
+        for &(format, args, expected) in super::tests_sprintf_cases::CASES {
+            let args: Vec<Arg> = args
+                .iter()
+                .map(|&(t, v)| match t {
+                    "integer" => Arg::I(v.parse().unwrap()),
+                    "double" => Arg::D(if v == "-0neg" {
+                        -0.0
+                    } else {
+                        v.parse().unwrap()
+                    }),
+                    _ => Arg::S(v.to_string()),
+                })
+                .collect();
+            let refs: Vec<&dyn FormatArg> = args.iter().map(|a| a as &dyn FormatArg).collect();
+            let mut d: Vec<Diagnostic> = Vec::new();
+            let mut zb = php_runtime::string::ZStrBuilder::with_capacity(format.len());
+            let got = match php_formatted_print_into(
+                &mut zb,
+                format.as_bytes(),
+                &refs,
+                FormatOptions::default(),
+                &mut d,
+            ) {
+                Ok(()) => format!("OK:{}", hex(zb.finish().as_bytes())),
+                Err(e) => {
+                    let class = match e {
+                        FormatError::ValueError(_) => "ValueError",
+                        FormatError::ArgumentCountError(_) => "ArgumentCountError",
+                        FormatError::Fatal(_) => "Fatal",
+                    };
+                    format!("E:{class}:{}", e.message())
+                }
+            };
+            if got != expected {
+                failures.push(format!("{format}: expected {expected} got {got}"));
             }
         }
         assert!(
@@ -315,6 +366,34 @@ mod number_oracle_tests {
                     .map_or(*e, |&(_, _, o)| o);
                 if g != e {
                     failures.push(format!("{} col {i}: expected {e} got {g}", row[0]));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn number_format_zstr_matches_oracle() {
+        let mut failures = Vec::new();
+        for row in super::tests_num_cases::CASES {
+            let v: f64 = if row[0] == "-0neg" {
+                -0.0
+            } else {
+                row[0].parse().unwrap()
+            };
+            for d in [0, 2, 3, -2] {
+                let expected = number_format(Number::Float(v), d, b".", b",");
+                let got = number_format_into_zstr(Number::Float(v), d, b".", b",");
+                if got.as_bytes() != expected.as_slice() {
+                    failures.push(format!(
+                        "{} dec={d}: expected {expected:?} got {got:?}",
+                        row[0]
+                    ));
                 }
             }
         }

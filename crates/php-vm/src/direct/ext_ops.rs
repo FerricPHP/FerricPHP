@@ -275,146 +275,522 @@ fn http_get_last_response_headers(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     http_last_headers()
 }
 
-/// Formats a simple `sprintf`/`vsprintf` format string into a 256-byte
-/// stack buffer: literal text, `%%`, and `%s`, `%d`, `%x`, `%X`, `%o`, `%b`
-/// and non-negative `%u` with an optional `-` or `0` flag and width
-/// (ref: `ext/standard/formatted_print.c`).
-fn format_plain<'a>(fmt: &ZStr, mut vals: impl Iterator<Item = &'a Value>) -> Option<Value> {
-    let fb = fmt.as_bytes();
-    if !fb.contains(&b'%') {
-        // `php_formatted_print` writes a new string even with nothing to
-        // format.
-        return Some(Value::Str(php_runtime::ZStr::new(fb)));
+/// Maximum formatted output length handled inline by [`format_plain`]; larger
+/// outputs bail to the framed handler so `memory_limit` fatals keep an exact
+/// call stack.
+const PLAIN_MAX_LEN: usize = 64 * 1024;
+const PLAIN_STACK_LEN: usize = 512;
+
+/// Stack-first `[MaybeUninit<u8>; 512]` sink spilling seamlessly into a
+/// [`php_runtime::string::ZStrBuilder`] up to [`PLAIN_MAX_LEN`].
+struct PlainSink {
+    stack: [std::mem::MaybeUninit<u8>; PLAIN_STACK_LEN],
+    len: usize,
+    heap: Option<php_runtime::string::ZStrBuilder>,
+}
+
+impl PlainSink {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            stack: [std::mem::MaybeUninit::uninit(); PLAIN_STACK_LEN],
+            len: 0,
+            heap: None,
+        }
     }
-    let mut buf = [0u8; 256];
-    let mut pos = 0usize;
-    let mut i = 0usize;
-    let len = fb.len();
-    while i < len {
-        let b = fb[i];
-        if b != b'%' {
-            if pos >= buf.len() {
-                return None;
-            }
-            buf[pos] = b;
-            pos += 1;
-            i += 1;
-            continue;
-        }
-        i += 1;
-        // `php_formatted_print`'s flags this path takes: `-` (left
-        // alignment) or `0` (zero padding), then a width. Anything else
-        // (both flags, `+`, a custom pad, a precision, an argument
-        // number) is the handler's.
-        let (mut left, mut zero) = (false, false);
-        while let Some(&f @ (b'-' | b'0')) = fb.get(i) {
-            if f == b'-' {
-                left = true;
-            } else {
-                zero = true;
-            }
-            i += 1;
-        }
-        if left && zero {
+
+    #[inline]
+    fn ensure_heap_room(b: &php_runtime::string::ZStrBuilder, extra: usize) -> Option<()> {
+        let new_len = b.len().checked_add(extra)?;
+        if new_len > PLAIN_MAX_LEN {
             return None;
         }
-        let mut width = 0usize;
-        while let Some(&d @ b'0'..=b'9') = fb.get(i) {
-            width = width * 10 + usize::from(d - b'0');
-            if width > buf.len() {
+        if extra > b.capacity() - b.len() {
+            let old = b.capacity() + 32;
+            let want = (new_len + 32).max(old + old / 2);
+            if !super::strings::fits(want.saturating_mul(2)) {
                 return None;
             }
-            i += 1;
         }
-        let spec = *fb.get(i)?;
-        i += 1;
-        let mut digits = [0u8; 64];
-        let mut long = [0u8; php_runtime::string::LONG_MAX_LEN];
-        // The text, and whether a zero padding goes after its sign.
-        let (piece, signed): (&[u8], bool) = match spec {
-            b'%' if width == 0 && !left && !zero => (b"%", false),
-            b's' => match vals.next()?.kind() {
-                Kind::Str(s) => (s.as_bytes(), false),
-                Kind::Int(n) => (php_runtime::string::format_long(*n, &mut long), false),
-                Kind::Null => (&[][..], false),
-                _ => return None,
-            },
-            b'd' => {
-                let Kind::Int(n) = vals.next()?.kind() else {
-                    return None;
-                };
-                (php_runtime::string::format_long(*n, &mut long), *n < 0)
-            }
-            b'u' => {
-                let Kind::Int(n) = vals.next()?.kind() else {
-                    return None;
-                };
-                if *n < 0 {
-                    return None;
-                }
-                (php_runtime::string::format_long(*n, &mut long), false)
-            }
-            b'x' | b'X' | b'o' | b'b' => {
-                let Kind::Int(n) = vals.next()?.kind() else {
-                    return None;
-                };
-                // `php_sprintf_append2n`: the bits of the unsigned value.
-                let (shift, alpha) = match spec {
-                    b'x' => (4, b"0123456789abcdef"),
-                    b'X' => (4, b"0123456789ABCDEF"),
-                    b'o' => (3, b"0123456789abcdef"),
-                    _ => (1, b"0123456789abcdef"),
-                };
-                let mask = (1u64 << shift) - 1;
-                #[allow(clippy::cast_sign_loss)]
-                let mut u = *n as u64;
-                let mut at = digits.len();
-                loop {
-                    at -= 1;
-                    #[allow(clippy::cast_possible_truncation)]
-                    {
-                        digits[at] = alpha[(u & mask) as usize];
-                    }
-                    u >>= shift;
-                    if u == 0 {
-                        break;
-                    }
-                }
-                (&digits[at..], false)
-            }
-            _ => return None,
-        };
-        let pad = width.saturating_sub(piece.len());
-        if pos + pad + piece.len() > buf.len() {
+        Some(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spill(&mut self, needed: usize) -> Option<&mut php_runtime::string::ZStrBuilder> {
+        if needed > PLAIN_MAX_LEN {
             return None;
         }
-        if left {
-            buf[pos..pos + piece.len()].copy_from_slice(piece);
-            pos += piece.len();
-            buf[pos..pos + pad].fill(b' ');
-            pos += pad;
-        } else if zero && signed {
-            // `-0007`: the sign, then the zeros.
-            buf[pos] = b'-';
-            buf[pos + 1..pos + 1 + pad].fill(b'0');
-            buf[pos + 1 + pad..pos + pad + piece.len()].copy_from_slice(&piece[1..]);
-            pos += pad + piece.len();
+        let cap = needed.clamp(PLAIN_STACK_LEN * 2, PLAIN_MAX_LEN);
+        if !super::strings::fits(super::strings::zstr_size(cap).saturating_add(64)) {
+            return None;
+        }
+        let mut b = php_runtime::string::ZStrBuilder::with_capacity(cap);
+        // SAFETY: `self.stack[..self.len]` is initialized and `self.len <= PLAIN_STACK_LEN`.
+        let init =
+            unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), self.len) };
+        b.push_bytes(init);
+        Some(self.heap.insert(b))
+    }
+
+    #[inline]
+    fn push_byte(&mut self, c: u8) -> Option<()> {
+        if let Some(ref mut b) = self.heap {
+            Self::ensure_heap_room(b, 1)?;
+            b.push(c);
+            return Some(());
+        }
+        if self.len < PLAIN_STACK_LEN {
+            self.stack[self.len].write(c);
+            self.len += 1;
+            Some(())
         } else {
-            buf[pos..pos + pad].fill(if zero { b'0' } else { b' ' });
-            pos += pad;
-            buf[pos..pos + piece.len()].copy_from_slice(piece);
-            pos += piece.len();
+            self.spill(self.len + 1)?.push(c);
+            Some(())
         }
     }
-    Some(Value::Str(php_runtime::ZStr::from(&buf[..pos])))
+
+    #[inline]
+    fn push_bytes(&mut self, bytes: &[u8]) -> Option<()> {
+        if bytes.is_empty() {
+            return Some(());
+        }
+        if let Some(ref mut b) = self.heap {
+            Self::ensure_heap_room(b, bytes.len())?;
+            b.push_bytes(bytes);
+            return Some(());
+        }
+        let new_len = self.len.checked_add(bytes.len())?;
+        if new_len <= PLAIN_STACK_LEN {
+            // SAFETY: `self.len + bytes.len() <= PLAIN_STACK_LEN`, so destination
+            // lies inside `self.stack` and does not overlap `bytes`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    self.stack.as_mut_ptr().add(self.len).cast::<u8>(),
+                    bytes.len(),
+                );
+            }
+            self.len = new_len;
+            Some(())
+        } else {
+            self.spill(new_len)?.push_bytes(bytes);
+            Some(())
+        }
+    }
+
+    #[inline]
+    fn push_repeated(&mut self, byte: u8, count: usize) -> Option<()> {
+        if count == 0 {
+            return Some(());
+        }
+        if let Some(ref mut b) = self.heap {
+            Self::ensure_heap_room(b, count)?;
+            php_support::fmt::FormatSink::push_repeated(b, byte, count);
+            return Some(());
+        }
+        let new_len = self.len.checked_add(count)?;
+        if new_len <= PLAIN_STACK_LEN {
+            // SAFETY: `self.len + count <= PLAIN_STACK_LEN`, so destination
+            // lies inside `self.stack` and is writable.
+            unsafe {
+                std::ptr::write_bytes(
+                    self.stack.as_mut_ptr().add(self.len).cast::<u8>(),
+                    byte,
+                    count,
+                );
+            }
+            self.len = new_len;
+            Some(())
+        } else {
+            let b = self.spill(new_len)?;
+            php_support::fmt::FormatSink::push_repeated(b, byte, count);
+            Some(())
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> Option<ZStr> {
+        if let Some(b) = self.heap {
+            Some(b.finish())
+        } else {
+            // SAFETY: `self.stack[..self.len]` is initialized and `self.len <= PLAIN_STACK_LEN`.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), self.len) };
+            if bytes.len() > php_runtime::string::INLINE_MAX
+                && !super::strings::fits(super::strings::zstr_size(bytes.len()))
+            {
+                return None;
+            }
+            Some(ZStr::new(bytes))
+        }
+    }
+}
+
+/// Formats unsigned `n` in decimal into `buf`.
+#[inline]
+fn format_u64(buf: &mut [u8; 20], mut n: u64) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            buf[i] = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 {
+            return &buf[i..];
+        }
+    }
+}
+
+/// Clean `zval_get_long()` for values that never emit warnings, deprecations,
+/// or call object hooks.
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+fn plain_int(val: &Value) -> Option<i64> {
+    match val.kind() {
+        Kind::Int(n) => Some(*n),
+        Kind::Bool(b) => Some(i64::from(*b)),
+        Kind::Null => Some(0),
+        Kind::Float(f) if f.is_finite() && php_runtime::convert::double_fits_long(*f) => {
+            Some(*f as i64)
+        }
+        _ => None,
+    }
+}
+
+/// Appends `piece` into `out` applying `width`, `pad_ch`, left/right alignment,
+/// and sign-before-zero-padding when `has_sign` is true.
+#[inline]
+fn append_padded(
+    out: &mut PlainSink,
+    piece: &[u8],
+    width: usize,
+    pad_ch: u8,
+    left: bool,
+    has_sign: bool,
+) -> Option<()> {
+    let pad = width.saturating_sub(piece.len());
+    if pad == 0 {
+        return out.push_bytes(piece);
+    }
+    if left {
+        out.push_bytes(piece)?;
+        out.push_repeated(pad_ch, pad)
+    } else if pad_ch == b'0' && has_sign {
+        let (&sign, rest) = piece.split_first()?;
+        out.push_byte(sign)?;
+        out.push_repeated(b'0', pad)?;
+        out.push_bytes(rest)
+    } else {
+        out.push_repeated(pad_ch, pad)?;
+        out.push_bytes(piece)
+    }
+}
+
+/// Frameless `sprintf`/`vsprintf` fast path (ref: `ext/standard/formatted_print.c`):
+/// scans literals with `memchr(b'%')` and formats into a 512-byte stack buffer
+/// spilling seamlessly into `ZStrBuilder` (up to 64 KiB) for `%%`, positional
+/// `%N$`, flags (`-`, `0`, `+`, `' '`), width, `%.Ns`, `%f`/`%F`/`%.Nf`, `%s`,
+/// `%d`, `%u`, `%x`, `%X`, `%o`, and `%b` over clean scalar values.
+///
+/// # Observability invariant
+/// - **Return refcount (`debug_zval_dump()`):** Always produces a fresh `ZStr`
+///   (`ZStr::new` / `ZStrBuilder::finish`), never cloning an input string even
+///   when `fmt` contains no `%`.
+/// - **`memory_limit` & stack traces:** Caps output at 64 KiB and checks
+///   `fits()` before every heap allocation/growth; larger or tight-limit calls
+///   bail (`None`) so the framed handler reports the exact stack frame.
+/// - **Locale & precision notices:** `%f` bails if `LC_NUMERIC` decimal point
+///   is not `.`; `%f`/`%F` bail if `precision > 53` (emits `E_NOTICE`) or if
+///   the float is non-finite / out of `conv_fp_fixed_stack` range.
+/// - **Coercions, warnings, exceptions, references:** Bails (`None`) on any
+///   missing argument, `%0$`/`%$`, `*` width/precision, custom `'` padding,
+///   `%.Nx` precision quirk, `%l`, unknown specifier, non-scalar/reference/
+///   object/array argument, float argument to `%s` (INI `precision` / `NaN`
+///   warning), non-finite or out-of-`i64`-range float to integer specifier, or
+///   string argument to numeric specifier.
+#[allow(clippy::too_many_lines)]
+fn format_plain(fmt: &ZStr, vals: &[&Value]) -> Option<Value> {
+    let fb = fmt.as_bytes();
+    let Some(first_pct) = php_stdstr::search::find_byte(fb, b'%') else {
+        if fb.len() > PLAIN_MAX_LEN
+            || (fb.len() > php_runtime::string::INLINE_MAX
+                && !super::strings::fits(super::strings::zstr_size(fb.len())))
+        {
+            return None;
+        }
+        // `php_formatted_print` allocates a new string even with nothing to format.
+        return Some(Value::Str(ZStr::new(fb)));
+    };
+
+    let int_max = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
+    let mut out = PlainSink::new();
+    if first_pct > 0 {
+        out.push_bytes(&fb[..first_pct])?;
+    }
+    let mut i = first_pct + 1;
+    let mut currarg = 0usize;
+
+    loop {
+        let first = *fb.get(i)?;
+        if first == b'%' {
+            out.push_byte(b'%')?;
+            i += 1;
+        } else {
+            let mut left = false;
+            let mut padding = b' ';
+            let mut always_sign = false;
+            let mut width = 0usize;
+            let mut adjust_precision = false;
+            let mut expprec = false;
+            let mut precision = 0usize;
+            let argnum: usize;
+
+            if first.is_ascii_alphabetic() {
+                argnum = currarg;
+                currarg += 1;
+            } else {
+                // Optional positional argument specifier `%N$`.
+                let mut t = i;
+                while fb.get(t).is_some_and(u8::is_ascii_digit) {
+                    t += 1;
+                }
+                if fb.get(t) == Some(&b'$') {
+                    if t == i {
+                        return None;
+                    }
+                    let mut n = 0usize;
+                    for &d in &fb[i..t] {
+                        n = n.checked_mul(10)?.checked_add(usize::from(d - b'0'))?;
+                        if n >= int_max {
+                            return None;
+                        }
+                    }
+                    if n == 0 {
+                        return None;
+                    }
+                    argnum = n - 1;
+                    i = t + 1;
+                } else {
+                    argnum = currarg;
+                    currarg += 1;
+                }
+
+                // Flags (` `, `0`, `-`, `+`; custom `'` bails).
+                while let Some(&f) = fb.get(i) {
+                    match f {
+                        b' ' | b'0' => padding = f,
+                        b'-' => left = true,
+                        b'+' => always_sign = true,
+                        b'\'' => return None,
+                        _ => break,
+                    }
+                    i += 1;
+                }
+
+                // Width (`*` bails).
+                if fb.get(i) == Some(&b'*') {
+                    return None;
+                }
+                while let Some(&d @ b'0'..=b'9') = fb.get(i) {
+                    width = width.checked_mul(10)?.checked_add(usize::from(d - b'0'))?;
+                    if width > PLAIN_MAX_LEN {
+                        return None;
+                    }
+                    i += 1;
+                }
+
+                // Precision (`.*` bails; bare `.` sets precision=0, expprec=false).
+                if fb.get(i) == Some(&b'.') {
+                    i += 1;
+                    adjust_precision = true;
+                    if fb.get(i) == Some(&b'*') {
+                        return None;
+                    }
+                    if fb.get(i).is_some_and(u8::is_ascii_digit) {
+                        expprec = true;
+                        while let Some(&d @ b'0'..=b'9') = fb.get(i) {
+                            precision = precision
+                                .checked_mul(10)?
+                                .checked_add(usize::from(d - b'0'))?;
+                            if precision > PLAIN_MAX_LEN {
+                                return None;
+                            }
+                            i += 1;
+                        }
+                    }
+                }
+            }
+
+            let spec = *fb.get(i)?;
+            i += 1;
+            let val = *vals.get(argnum)?;
+
+            let mut digits = [0u8; 64];
+            let mut long = [0u8; php_runtime::string::LONG_MAX_LEN];
+            let mut signed_long = [0u8; php_runtime::string::LONG_MAX_LEN + 1];
+            let mut ubuf = [0u8; 20];
+            let mut fp_buf = [0u8; php_support::fmt::FIXED_FLOAT_BUF];
+
+            match spec {
+                b's' => {
+                    let raw: &[u8] = match val.kind() {
+                        Kind::Str(s) => s.as_bytes(),
+                        Kind::Int(n) => php_runtime::string::format_long(*n, &mut long),
+                        Kind::Bool(&true) => b"1",
+                        Kind::Bool(&false) | Kind::Null => &[],
+                        _ => return None,
+                    };
+                    let piece = if expprec {
+                        &raw[..precision.min(raw.len())]
+                    } else {
+                        raw
+                    };
+                    append_padded(&mut out, piece, width, padding, left, false)?;
+                }
+                b'd' => {
+                    let n = plain_int(val)?;
+                    let neg = n < 0;
+                    let piece = if !neg && always_sign {
+                        let d = php_runtime::string::format_long(n, &mut long);
+                        signed_long[0] = b'+';
+                        signed_long[1..=d.len()].copy_from_slice(d);
+                        &signed_long[..=d.len()]
+                    } else {
+                        php_runtime::string::format_long(n, &mut long)
+                    };
+                    let pad_ch = if left && padding == b'0' {
+                        b' '
+                    } else {
+                        padding
+                    };
+                    append_padded(&mut out, piece, width, pad_ch, left, neg || always_sign)?;
+                }
+                b'u' => {
+                    let n = plain_int(val)?;
+                    #[allow(clippy::cast_sign_loss)]
+                    let piece = format_u64(&mut ubuf, n as u64);
+                    let pad_ch = if left && padding == b'0' {
+                        b' '
+                    } else {
+                        padding
+                    };
+                    append_padded(&mut out, piece, width, pad_ch, left, false)?;
+                }
+                b'f' | b'F' => {
+                    if spec == b'f' && php_support::fmt::locale::decimal_point() != b'.' {
+                        return None;
+                    }
+                    let prec: i32 = if adjust_precision {
+                        if precision > 53 {
+                            return None;
+                        }
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            precision as i32
+                        }
+                    } else {
+                        6
+                    };
+                    let d: f64 = match val.kind() {
+                        Kind::Float(f) => *f,
+                        #[allow(clippy::cast_precision_loss)]
+                        Kind::Int(n) => *n as f64,
+                        Kind::Bool(b) => f64::from(u8::from(*b)),
+                        Kind::Null => 0.0,
+                        _ => return None,
+                    };
+                    if !d.is_finite() {
+                        return None;
+                    }
+                    let (n, neg) = php_support::fmt::format_fixed_float_stack(
+                        d,
+                        prec,
+                        always_sign,
+                        &mut fp_buf,
+                    )?;
+                    append_padded(
+                        &mut out,
+                        &fp_buf[..n],
+                        width,
+                        padding,
+                        left,
+                        neg || always_sign,
+                    )?;
+                }
+                b'x' | b'X' | b'o' | b'b' => {
+                    if expprec {
+                        return None;
+                    }
+                    let n = plain_int(val)?;
+                    let (shift, alpha) = match spec {
+                        b'x' => (4, b"0123456789abcdef"),
+                        b'X' => (4, b"0123456789ABCDEF"),
+                        b'o' => (3, b"0123456789abcdef"),
+                        _ => (1, b"0123456789abcdef"),
+                    };
+                    let mask = (1u64 << shift) - 1;
+                    #[allow(clippy::cast_sign_loss)]
+                    let mut u = n as u64;
+                    let mut at = digits.len();
+                    loop {
+                        at -= 1;
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            digits[at] = alpha[(u & mask) as usize];
+                        }
+                        u >>= shift;
+                        if u == 0 {
+                            break;
+                        }
+                    }
+                    append_padded(&mut out, &digits[at..], width, padding, left, false)?;
+                }
+                _ => return None,
+            }
+        }
+
+        if i >= fb.len() {
+            break;
+        }
+        let Some(off) = php_stdstr::search::find_byte(&fb[i..], b'%') else {
+            out.push_bytes(&fb[i..])?;
+            break;
+        };
+        if off > 0 {
+            out.push_bytes(&fb[i..i + off])?;
+        }
+        i += off + 1;
+    }
+
+    out.finish().map(Value::Str)
 }
 
 /// `vsprintf(string $format, array $values)`.
 fn vsprintf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    const INLINE: usize = 32;
     let &[Kind::Str(fmt), Kind::Array(vals)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
-    format_plain(fmt, vals.values())
+    let mut iter = vals.values();
+    let Some(first) = iter.next() else {
+        return format_plain(fmt, &[]);
+    };
+    if vals.len() > INLINE {
+        return None;
+    }
+    let mut refs = [first; INLINE];
+    let mut n = 1usize;
+    for v in iter {
+        if n >= INLINE {
+            return None;
+        }
+        refs[n] = v;
+        n += 1;
+    }
+    format_plain(fmt, &refs[..n])
 }
 
 /// Dynamic `sprintf(string $format, mixed ...$values)`.
@@ -423,7 +799,7 @@ fn sprintf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let Kind::Str(fmt) = first.kind() else {
         return None;
     };
-    format_plain(fmt, rest.iter().copied())
+    format_plain(fmt, rest)
 }
 
 /// `get_object_vars(object $object)` for non-lazy, non-hooked objects whose
