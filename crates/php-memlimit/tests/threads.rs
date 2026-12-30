@@ -252,8 +252,9 @@ fn owner_fast_paths_count_exactly() {
         // the general path (and a heap block to the remote lists), still
         // counted exactly.
         let layout = layouts[3];
+        // (The optimizer leaves out a block nothing else sees.)
         // SAFETY: a non-zero size.
-        let p = unsafe { alloc(layout) };
+        let p = std::hint::black_box(unsafe { alloc(layout) });
         a.unbind_current_thread();
         assert!(!a.is_bound_to_current_thread());
         let s = a.stats();
