@@ -322,7 +322,13 @@ pub fn collect_at_request_end() {
         }
         n == 1
     });
-    if settled && current().settle() || current().collect_at_request_end() {
+    let collect = if settled {
+        current().settle();
+        true
+    } else {
+        current().collect_at_request_end()
+    };
+    if collect {
         current().inner().collect();
     }
 }
