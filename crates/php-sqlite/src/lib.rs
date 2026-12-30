@@ -18,6 +18,8 @@
 //!   `pdo_stmt_methods` tables plus the `Pdo\Sqlite` methods), the PDO SQL
 //!   placeholder parser ([`pdo::parser`]) and the SQLSTATE table
 //!   ([`pdo::sqlstate`]) the PDO core in the VM reuses.
+//! * [`row_template`] — the array of a fetched row, built once for a result
+//!   set; the PDO core uses it too.
 //! * [`blob`] — `openBlob()` streams as a `php-streams` [`StreamOps`]
 //!   implementation.
 //! * [`host`] — the [`Host`] trait the VM implements (calling user
@@ -57,6 +59,7 @@ mod pragmas;
 mod rawtext;
 mod reading;
 mod rewrite;
+pub mod row_template;
 mod sorter;
 pub mod sqlite3;
 mod texts;

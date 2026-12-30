@@ -9,10 +9,10 @@ use std::rc::Rc;
 
 use php_mysqlnd::consts::{FETCH_ASSOC, FETCH_NUM};
 use php_mysqlnd::{Field, ResultSet};
-use php_runtime::{ArrayKey, Obj, Value, ZArray, ZStr};
+use php_runtime::{HashTable, Obj, Value, ZArray, ZStr};
 use php_vm::class::cflags;
 use php_vm::ext::{Args, NativeIterator};
-use php_vm::object::{internal, set_internal};
+use php_vm::object::{data, internal, new_object_from_defaults_fast, set_internal};
 use php_vm::{Vm, VmResult};
 
 use crate::globals::{self, REPORT_ERROR, REPORT_INDEX};
@@ -38,16 +38,16 @@ fn mysqlnd_flags(mode: i64) -> u32 {
         | (if mode & ASSOC != 0 { FETCH_ASSOC } else { 0 })
 }
 
-/// `php_mysqli_fetch_into_hash_aux`: the next row as an array, `null` at
-/// the end, `false` on error (reported per the report mode).
-pub fn fetch_into(vm: &mut Vm, rs: &Rc<RefCell<ResultSet>>, mode: i64) -> VmResult<Value> {
-    let r = rs.borrow_mut().fetch_array(mysqlnd_flags(mode));
+/// `php_mysqli_fetch_into_hash_aux`: the next row as `fetch` gives it,
+/// `Err(null)` at the end, `Err(false)` on an error (reported per the report
+/// mode).
+fn fetch_next<T>(
+    vm: &mut Vm,
+    rs: &Rc<RefCell<ResultSet>>,
+    fetch: impl FnOnce(&mut ResultSet) -> php_mysqlnd::Result<Option<T>>,
+) -> VmResult<Result<T, Value>> {
+    let r = fetch(&mut rs.borrow_mut());
     flush_diag(vm)?;
-    let v = match r {
-        Ok(Some(arr)) => Value::Array(arr),
-        Ok(None) => Value::Null,
-        Err(_) => Value::Bool(false),
-    };
     if globals::report_mode() & REPORT_ERROR != 0 {
         let conn = rs.borrow().connection().cloned();
         if let Some(c) = conn {
@@ -57,7 +57,21 @@ pub fn fetch_into(vm: &mut Vm, rs: &Rc<RefCell<ResultSet>>, mode: i64) -> VmResu
             }
         }
     }
-    Ok(v)
+    Ok(match r {
+        Ok(Some(row)) => Ok(row),
+        Ok(None) => Err(Value::Null),
+        Err(_) => Err(Value::Bool(false)),
+    })
+}
+
+/// [`fetch_next`] of an array: the row, `null` or `false`.
+pub fn fetch_into(vm: &mut Vm, rs: &Rc<RefCell<ResultSet>>, mode: i64) -> VmResult<Value> {
+    Ok(
+        match fetch_next(vm, rs, |r| r.fetch_array(mysqlnd_flags(mode)))? {
+            Ok(row) => Value::Array(row),
+            Err(end) => end,
+        },
+    )
 }
 
 /// `mysqli_result::__construct()`
@@ -138,11 +152,9 @@ pub fn fetch_column(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             "must be less than the number of fields for this result set",
         ));
     }
-    let row = fetch_into(vm, &rs, NUM)?;
-    match row.into_owned() {
-        Owned::Array(arr) => Ok(arr.get(&ArrayKey::Int(col)).cloned().unwrap_or(Value::Null)),
-        _ => Ok(Value::Bool(false)),
-    }
+    let col = usize::try_from(col).unwrap_or(usize::MAX);
+    let value = fetch_next(vm, &rs, |r| r.fetch_column(col))?;
+    Ok(value.unwrap_or(Value::Bool(false)))
 }
 
 /// `mysqli_fetch_all()`
@@ -156,15 +168,17 @@ pub fn fetch_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             "must be one of MYSQLI_NUM, MYSQLI_ASSOC, or MYSQLI_BOTH",
         ));
     }
-    let mut rows = Vec::new();
+    // `array_init_size(return_value, mysql_num_rows(result))`
+    let expected = usize::try_from(rs.borrow().num_rows()).unwrap_or(0);
+    let mut rows = HashTable::with_capacity(expected);
     loop {
         let v = fetch_into(vm, &rs, mode)?;
         if !v.is_array() {
             break;
         }
-        rows.push(v);
+        let _ = rows.push(v);
     }
-    Ok(Value::Array(ZArray::from_values(rows)))
+    Ok(Value::Array(ZArray::from_table(rows)))
 }
 
 /// `mysqli_fetch_object()`
@@ -194,7 +208,7 @@ pub fn fetch_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         c
     } else {
-        match vm.find_class(b"stdClass") {
+        match vm.classes.get(b"stdclass".as_slice()).cloned() {
             Some(c) => c,
             None => return Err(vm.throw("Error", "stdClass missing")),
         }
@@ -232,30 +246,31 @@ pub fn fetch_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Err(a.value_error(vm, pos(a, 3), &msg));
     }
     let rs = fetch_result(vm, &o, Status::Valid)?;
-    let row = fetch_into(vm, &rs, ASSOC)?;
-    let row = match row.try_into_array() {
-        Ok(row) => row,
-        Err(row) => return Ok(row),
+    let props = match fetch_next(vm, &rs, ResultSet::fetch_object_table)? {
+        Ok(props) => props,
+        Err(end) => return Ok(end),
     };
-    let obj = vm.new_object(&class)?;
+    let obj = if a.has(b) {
+        vm.new_object(&class)?
+    } else {
+        // `stdClass`: no properties of its own, nothing to evaluate.
+        new_object_from_defaults_fast(Rc::clone(&class), &[], true)
+    };
+    // `!ce->default_properties_count && !ce->__set`: static and virtual
+    // properties have no default of the object's.
     let direct = class
         .props
         .iter()
-        .all(|p| p.flags & php_vm::func::flags::STATIC != 0)
+        .all(|p| p.flags & php_vm::func::flags::STATIC != 0 || p.is_virtual())
         && class.magic.set.is_none();
     if direct {
-        vm.set_property_table(&obj, &row);
-        drop(row);
+        *data(&obj).dynamic.borrow_mut() = Some(ZArray::from_table(props));
     } else {
         // `zend_merge_properties`: written as the class itself would, its
         // private, protected and readonly properties too.
-        for (k, v) in &row {
-            match k.kind() {
-                KeyRef::Int(i) => {
-                    let name = ZStr::from(i.to_string());
-                    vm.update_property(&obj, &name, v.clone(), Some(&class))?;
-                }
-                KeyRef::Str(name) => vm.update_property(&obj, name, v.clone(), Some(&class))?,
+        for (k, v) in &props {
+            if let KeyRef::Str(name) = k.kind() {
+                vm.update_property(&obj, name, v.clone(), Some(&class))?;
             }
         }
     }

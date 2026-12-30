@@ -13,21 +13,20 @@
 //! methods here start after `zend_parse_parameters()` succeeded.
 
 use crate::blob::{BlobFlavor, BlobStream};
-use crate::constants::{SQLITE3_ASSOC, SQLITE3_NUM, SQLITE3_OPEN_READWRITE};
+use crate::constants::{SQLITE3_ASSOC, SQLITE3_BOTH, SQLITE3_NUM, SQLITE3_OPEN_READWRITE};
 use crate::conv::{
-    arg_to_value, failed_to_invoke, nullable_str, set_slot, sqlite3_column_value, value_to_result,
-    ColumnValue,
+    arg_to_value, failed_to_invoke, nullable_str, set_slot, stringl, value_to_result,
 };
 use crate::error::{ExceptionClass, PhpError};
 use crate::ffi::{
     self, AggregateFunction, AggregateState, ArgValue, AuthorizerFunction, CollationFunction,
     Connection, FnResult, RawStatement, ScalarFunction, UserFunction, SQLITE_ATTACH, SQLITE_BLOB,
     SQLITE_BUSY, SQLITE_DENY, SQLITE_DONE, SQLITE_ERROR, SQLITE_FLOAT, SQLITE_IGNORE,
-    SQLITE_INTEGER, SQLITE_LOCKED, SQLITE_NOMEM, SQLITE_NULL, SQLITE_OK, SQLITE_ROW, SQLITE_TEXT,
-    SQLITE_UTF8,
+    SQLITE_INTEGER, SQLITE_LOCKED, SQLITE_NULL, SQLITE_OK, SQLITE_ROW, SQLITE_TEXT, SQLITE_UTF8,
 };
 use crate::host::{Cx, Host};
-use php_runtime::{ArrayKey, ErrorLevel, Value, ZArray, ZStr};
+use crate::row_template::RowTemplate;
+use php_runtime::{ArrayKey, ErrorLevel, HashTable, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -769,13 +768,13 @@ impl Sqlite3 {
                 if entire_row {
                     let mut arr = ZArray::new();
                     for i in 0..stmt.data_count() {
-                        let v = column_value(&mut cx, shared, &stmt, i);
+                        let v = stmt.column_zval(i, stringl);
                         let name = stmt.column_name(i).unwrap_or_default();
                         arr.make_mut().insert(ArrayKey::from_bytes(&name), v);
                     }
                     Value::Array(arr)
                 } else {
-                    column_value(&mut cx, shared, &stmt, 0)
+                    stmt.column_zval(0, stringl)
                 }
             }
             SQLITE_DONE => {
@@ -923,22 +922,6 @@ impl Sqlite3 {
         };
         sqlite_error(&mut cx, shared, rc, &msg);
         cx.finish(false)
-    }
-}
-
-/// `sqlite_value_to_zval()` with the out-of-memory error reported.
-fn column_value(cx: &mut Cx<'_>, db: Option<&DbShared>, stmt: &RawStatement, col: i32) -> Value {
-    match sqlite3_column_value(stmt, col) {
-        ColumnValue::Value(v) => v,
-        ColumnValue::OutOfMemory => {
-            sqlite_error(
-                cx,
-                db,
-                SQLITE_NOMEM,
-                "Failed to retrieve column value due to out of memory",
-            );
-            Value::Null
-        }
     }
 }
 
@@ -1331,6 +1314,9 @@ pub struct Sqlite3Result {
     is_prepared_statement: bool,
     column_count: Cell<i32>,
     column_names: RefCell<Option<Vec<ZStr>>>,
+    /// The array of a row for the mode and the number of columns of the last
+    /// fetch. It holds the names of `column_names`, and goes with them.
+    row: RefCell<Option<(i64, i32, RowTemplate)>>,
 }
 
 impl Sqlite3Result {
@@ -1340,6 +1326,7 @@ impl Sqlite3Result {
             is_prepared_statement,
             column_count: Cell::new(-1),
             column_names: RefCell::new(None),
+            row: RefCell::new(None),
         }
     }
 
@@ -1387,28 +1374,46 @@ impl Sqlite3Result {
 
     fn clear_column_names(&self) {
         *self.column_names.borrow_mut() = None;
+        *self.row.borrow_mut() = None;
         self.column_count.set(-1);
     }
 
-    /// `php_sqlite3_fetch_one()`.
-    fn fetch_one(&self, cx: &mut Cx<'_>, stmt: &RawStatement, n_cols: i32, mode: i64) -> ZArray {
-        let mut row = ZArray::new();
-        let names = self.column_names.borrow().clone();
-        for i in 0..n_cols {
-            let data = column_value(cx, Some(self.shared()), stmt, i);
+    /// The array of a row in `mode`: for each column its number, then its
+    /// name, each replacing what has that key already.
+    fn row_template(&self, n_cols: i32, mode: i64) -> RowTemplate {
+        let names = self.column_names.borrow();
+        let names = names.as_deref().unwrap_or_default();
+        let columns = usize::try_from(n_cols).unwrap_or(0);
+        let mut row = HashTable::new();
+        for (i, number) in (0..columns).zip(0i64..) {
             if mode & SQLITE3_NUM != 0 {
-                row.make_mut()
-                    .insert(ArrayKey::Int(i64::from(i)), data.clone());
+                row.insert(ArrayKey::Int(number), RowTemplate::column(i));
             }
             if mode & SQLITE3_ASSOC != 0 {
-                let name = names
-                    .as_ref()
-                    .and_then(|n| n.get(usize::try_from(i).unwrap_or(usize::MAX)).cloned())
-                    .unwrap_or_else(ZStr::empty);
-                row.make_mut().insert(ArrayKey::from_zstr(&name), data);
+                let name = names.get(i).map_or_else(ZStr::empty, ZStr::clone);
+                row.insert(ArrayKey::from_zstr(&name), RowTemplate::column(i));
             }
         }
-        row
+        RowTemplate::new(row, columns)
+    }
+
+    /// `php_sqlite3_fetch_one()`.
+    fn fetch_one(&self, stmt: &RawStatement, n_cols: i32, mode: i64) -> Value {
+        let mode = mode & SQLITE3_BOTH;
+        let mut cached = self.row.borrow_mut();
+        if cached
+            .as_ref()
+            .is_some_and(|(m, n, _)| (*m, *n) != (mode, n_cols))
+        {
+            *cached = None;
+        }
+        let (_, _, template) =
+            cached.get_or_insert_with(|| (mode, n_cols, self.row_template(n_cols, mode)));
+        let row = template.row(|i| {
+            let col = i32::try_from(i).unwrap_or(i32::MAX);
+            stmt.column_zval(col, stringl)
+        });
+        Value::Array(ZArray::from_table(row))
     }
 
     /// `SQLite3Result::fetchArray()`: the next row, or `false`.
@@ -1426,8 +1431,7 @@ impl Sqlite3Result {
                 if mode & SQLITE3_ASSOC != 0 && self.column_names.borrow().is_none() {
                     self.fill_column_names(&stmt, n_cols);
                 }
-                let row = self.fetch_one(&mut cx, &stmt, n_cols, mode);
-                cx.finish(Value::Array(row))
+                cx.finish(self.fetch_one(&stmt, n_cols, mode))
             }
             SQLITE_DONE => cx.finish(Value::Bool(false)),
             _ => {
@@ -1448,13 +1452,12 @@ impl Sqlite3Result {
         }
         self.column_count.set(nb_cols);
         let mut cx = Cx::new(host);
-        let mut all = ZArray::new();
+        let mut all = HashTable::new();
         loop {
             let rc = ffi::enter(&mut cx, || stmt.step());
             match rc {
                 SQLITE_ROW => {
-                    let row = self.fetch_one(&mut cx, &stmt, nb_cols, mode);
-                    let _ = all.make_mut().push(Value::Array(row));
+                    let _ = all.push(self.fetch_one(&stmt, nb_cols, mode));
                 }
                 SQLITE_DONE => break,
                 _ => {
@@ -1467,7 +1470,7 @@ impl Sqlite3Result {
                 }
             }
         }
-        cx.finish(Value::Array(all))
+        cx.finish(Value::Array(ZArray::from_table(all)))
     }
 
     /// `SQLite3Result::reset()`.

@@ -6,8 +6,8 @@
 //! error accessors.
 
 use crate::consts::{
-    param_type, ATTR_EMULATE_PREPARES, CASE_LOWER, CASE_NATURAL, CASE_UPPER, FETCH_ORI_NEXT,
-    PARAM_BOOL, PARAM_INT, PARAM_STR,
+    param_type, ATTR_EMULATE_PREPARES, CASE_LOWER, CASE_NATURAL, CASE_UPPER, FETCH_ASSOC,
+    FETCH_BOTH, FETCH_DEFAULT, FETCH_OBJ, FETCH_ORI_NEXT, PARAM_BOOL, PARAM_INT, PARAM_STR,
 };
 use crate::dbh::{fill_error_info, Dbh};
 use crate::driver::{
@@ -24,6 +24,7 @@ use php_runtime::{KeyRef, Kind};
 use php_sqlite::pdo::parser::{
     parse_params, ParamMapKey, ParseContext, ParseError, Parsed, ParserParam, PLACEHOLDER_NONE,
 };
+use php_sqlite::row_template::RowTemplate;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -102,6 +103,9 @@ pub(crate) struct Stmt {
     pub bound_param_map: RefCell<Option<ParamMap>>,
     pub bound_columns: RefCell<Option<ParamTable>>,
     pub columns: RefCell<Option<Vec<ColumnData>>>,
+    /// The rows of `columns` that [`Stmt::row_template`] has made, with the
+    /// fetch mode of each; they go when the columns do.
+    row_templates: RefCell<Vec<(i64, Rc<RowTemplate>)>>,
     pub column_count: Cell<i64>,
     pub default_fetch_type: Cell<i64>,
     pub fetch: RefCell<FetchUnion>,
@@ -132,6 +136,7 @@ impl Stmt {
             bound_param_map: RefCell::new(None),
             bound_columns: RefCell::new(None),
             columns: RefCell::new(None),
+            row_templates: RefCell::default(),
             column_count: Cell::new(0),
             default_fetch_type: Cell::new(0),
             fetch: RefCell::new(FetchUnion::None),
@@ -258,7 +263,43 @@ impl Stmt {
     /// `pdo_stmt_reset_columns()`.
     pub fn reset_columns(&self) {
         self.columns.borrow_mut().take();
+        self.row_templates.borrow_mut().clear();
         self.column_count.set(0);
+    }
+
+    /// The table of a row in mode `how`: `PDO::FETCH_ASSOC`, `FETCH_BOTH`
+    /// (`FETCH_DEFAULT`) or `FETCH_OBJ`, whose keys are never numbers. `None`
+    /// for another mode, and when not every column could be described.
+    ///
+    /// The names are the described ones: `PDO::ATTR_CASE` counts when the
+    /// columns are described, not when a row is fetched.
+    pub fn row_template(&self, how: i64) -> Option<Rc<RowTemplate>> {
+        if !matches!(how, FETCH_DEFAULT | FETCH_ASSOC | FETCH_BOTH | FETCH_OBJ) {
+            return None;
+        }
+        let mut templates = self.row_templates.borrow_mut();
+        if let Some((_, template)) = templates.iter().find(|(mode, _)| *mode == how) {
+            return Some(Rc::clone(template));
+        }
+        let columns = self.columns.borrow();
+        let columns = columns.as_deref()?;
+        if i64::try_from(columns.len()) != Ok(self.column_count.get()) {
+            return None;
+        }
+        let mut row = HashTable::new();
+        for ((i, column), number) in columns.iter().enumerate().zip(0i64..) {
+            if how == FETCH_OBJ {
+                row.insert_str_raw(column.name.clone(), RowTemplate::column(i));
+                continue;
+            }
+            row.insert(ArrayKey::from_zstr(&column.name), RowTemplate::column(i));
+            if how != FETCH_ASSOC {
+                let _ = row.add(ArrayKey::Int(number), RowTemplate::column(i));
+            }
+        }
+        let template = Rc::new(RowTemplate::new(row, columns.len()));
+        templates.push((how, Rc::clone(&template)));
+        Some(template)
     }
 
     /// The name of column `i` (empty if undescribed).
@@ -279,6 +320,7 @@ impl Stmt {
             return false;
         };
         *self.columns.borrow_mut() = Some(Vec::new());
+        self.row_templates.borrow_mut().clear();
         let native = dbh.flags.get().native_case;
         let desired = dbh.desired_case.get();
         for col in 0..self.column_count.get() {

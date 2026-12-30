@@ -39,14 +39,16 @@ use crate::constants::{
     PDO_SQLITE_TRANSACTION_MODE_DEFERRED, PDO_SQLITE_TRANSACTION_MODE_EXCLUSIVE,
     PDO_SQLITE_TRANSACTION_MODE_IMMEDIATE, SQLITE3_OPEN_CREATE, SQLITE3_OPEN_READWRITE,
 };
-use crate::conv::{arg_to_value, failed_to_invoke, nullable_str, set_slot, value_to_result};
+use crate::conv::{
+    arg_to_value, failed_to_invoke, nullable_str, set_slot, stringl_fast, value_to_result,
+};
 use crate::error::{ExceptionClass, PhpError};
 use crate::ffi::{
     self, AggregateFunction, AggregateState, ArgValue, AuthorizerFunction, CollationFunction,
     Connection, FnResult, RawStatement, ScalarFunction, UserFunction, SQLITE_ATTACH, SQLITE_BLOB,
     SQLITE_CONSTRAINT, SQLITE_DENY, SQLITE_DONE, SQLITE_ERROR, SQLITE_FLOAT, SQLITE_IGNORE,
-    SQLITE_INTEGER, SQLITE_INTERRUPT, SQLITE_NOLFS, SQLITE_NOTFOUND, SQLITE_NULL, SQLITE_OK,
-    SQLITE_OPEN_URI, SQLITE_ROW, SQLITE_TEXT, SQLITE_TOOBIG, SQLITE_UTF8,
+    SQLITE_INTERRUPT, SQLITE_NOLFS, SQLITE_NOTFOUND, SQLITE_NULL, SQLITE_OK, SQLITE_OPEN_URI,
+    SQLITE_ROW, SQLITE_TEXT, SQLITE_TOOBIG, SQLITE_UTF8,
 };
 use crate::host::Cx;
 use php_runtime::numeric::{is_numeric_string, Number};
@@ -1034,17 +1036,7 @@ impl PdoSqliteStmt {
             return Err(self.h.error());
         }
         #[allow(clippy::cast_possible_truncation)]
-        let col = colno as i32;
-        Ok(match self.stmt.column_type(col) {
-            SQLITE_NULL => Value::Null,
-            SQLITE_INTEGER => Value::Int(self.stmt.column_int64(col)),
-            SQLITE_FLOAT => Value::Float(self.stmt.column_double(col)),
-            SQLITE_BLOB => Value::Str(ZStr::from(self.stmt.column_blob(col).unwrap_or_default())),
-            _ => match self.stmt.column_text(col) {
-                Some(t) => Value::Str(ZStr::from(t)),
-                None => return Err(self.h.error()),
-            },
-        })
+        Ok(self.stmt.column_zval(colno as i32, stringl_fast))
     }
 
     /// `pdo_sqlite_stmt_param_hook()`. `executed` is `stmt->executed`.
@@ -1317,5 +1309,46 @@ mod tests {
         );
         assert_eq!(get_long_param(&mut cx, &Value::Float(1.0)), None);
         assert!(cx.take_exception().is_some());
+    }
+
+    #[test]
+    fn get_col_direct_zval_types() {
+        let mut h = H(CollectingContext::new());
+        let mut cx = Cx::new(&mut h);
+        let dbh = PdoSqliteDbh::connect(&mut cx, b":memory:", None).unwrap();
+        let stmt = dbh
+            .prepare(
+                &mut cx,
+                b"SELECT NULL, 7, 1.25, '', 'x', 'caf\xc3\xa9', X'', X'DEADBEEF'",
+            )
+            .unwrap();
+        let info = stmt.execute(&mut cx).unwrap();
+        assert_eq!(info.column_count, 8);
+        assert!(stmt.fetch(&mut cx).unwrap());
+
+        assert!(stmt.get_col(0).unwrap().is_null());
+        assert_eq!(stmt.get_col(1).unwrap().as_int(), Some(7));
+        assert!((stmt.get_col(2).unwrap().as_float().unwrap() - 1.25).abs() < f64::EPSILON);
+        assert_eq!(
+            stmt.get_col(3).unwrap().as_str().map(ZStr::as_bytes),
+            Some(&b""[..])
+        );
+        assert_eq!(
+            stmt.get_col(4).unwrap().as_str().map(ZStr::as_bytes),
+            Some(&b"x"[..])
+        );
+        assert_eq!(
+            stmt.get_col(5).unwrap().as_str().map(ZStr::as_bytes),
+            Some("café".as_bytes())
+        );
+        assert_eq!(
+            stmt.get_col(6).unwrap().as_str().map(ZStr::as_bytes),
+            Some(&b""[..])
+        );
+        assert_eq!(
+            stmt.get_col(7).unwrap().as_str().map(ZStr::as_bytes),
+            Some(&[0xDE, 0xAD, 0xBE, 0xEF][..])
+        );
+        assert!(stmt.get_col(8).is_err());
     }
 }

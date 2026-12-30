@@ -446,6 +446,16 @@ pub fn inc_conn(conn: &mut Stats, s: Stat, v: u64) {
     }
 }
 
+/// Like [`inc_conn`], when the connection's `Stats` may be absent (detached
+/// result sets) and the caller has already checked [`ini::collect_statistics`].
+#[inline]
+pub(crate) fn inc_opt_unchecked(conn: Option<&mut Stats>, s: Stat, v: u64) {
+    let _ = GLOBAL.try_with(|g| g.borrow_mut().add(s, v));
+    if let Some(c) = conn {
+        c.add(s, v);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

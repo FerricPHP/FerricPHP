@@ -17,12 +17,13 @@ use crate::consts::{
     FIRST_INVALID_FLAG, NULL_EMPTY_STRING, NULL_TO_STRING, PARAM_BOOL, PARAM_INT, PARAM_LOB,
     PARAM_NULL, PARAM_STR,
 };
-use crate::driver::ParamEvent;
+use crate::dbh::Dbh;
+use crate::driver::{ParamEvent, StmtDriver};
 use crate::error::{Func, STMT_FETCH, STMT_FETCH_ALL, STMT_FETCH_OBJECT, STMT_SET_FETCH_MODE};
 use crate::host::{Ctx, PdoHost};
 use crate::row::PdoRow;
 use crate::stmt::{PdoStatement, Stmt};
-use php_runtime::{ArrayKey, ErrorLevel, RtResult, Value, ZArray, ZStr};
+use php_runtime::{ArrayKey, ErrorLevel, HashTable, RtResult, Value, ZArray, ZStr};
 use php_runtime::{Kind, KindMut, Owned};
 use std::rc::Rc;
 
@@ -110,7 +111,21 @@ pub(crate) fn fetch_value(
     let Some(dbh) = st.dbh() else {
         return Value::Null;
     };
-    let mut dest = match st.driver() {
+    let driver = st.driver();
+    column_value(cx, st, &dbh, driver.as_deref(), colno, type_override)
+}
+
+/// [`fetch_value`] of a column known to be there, over the statement's `dbh`
+/// and `driver`.
+fn column_value(
+    cx: &mut Ctx<'_>,
+    st: &Stmt,
+    dbh: &Dbh,
+    driver: Option<&dyn StmtDriver>,
+    colno: i64,
+    type_override: Option<i64>,
+) -> Value {
+    let mut dest = match driver {
         Some(d) => match cx.with_driver(|dcx| d.get_col(dcx, colno)) {
             Ok(v) => v,
             Err(e) => {
@@ -332,6 +347,29 @@ pub(crate) fn do_fetch(
     r
 }
 
+/// The table of a `PDO::FETCH_ASSOC`, `FETCH_BOTH`, `FETCH_NUM` or
+/// `FETCH_OBJ` row; `None` leaves the row to the rest of [`do_fetch_row`].
+///
+/// Every row is a table of its own: a script that keeps one, or a reference
+/// into it, does not see the next one.
+fn plain_row(cx: &mut Ctx<'_>, st: &Stmt, how: i64, count: i64) -> Option<HashTable> {
+    let template = st.row_template(how);
+    if template.is_none() && how != FETCH_NUM {
+        return None;
+    }
+    let dbh = st.dbh()?;
+    let driver = st.driver();
+    let mut value = |colno: i64| column_value(cx, st, &dbh, driver.as_deref(), colno, None);
+    if let Some(template) = template {
+        return Some(template.row(|i| value(i64::try_from(i).unwrap_or(i64::MAX))));
+    }
+    let mut row = HashTable::with_capacity(usize::try_from(count).unwrap_or(0));
+    for colno in 0..count {
+        let _ = row.push(value(colno));
+    }
+    Some(row)
+}
+
 /// The part of `do_fetch()` running with `in_fetch` set.
 #[allow(clippy::too_many_lines)]
 fn do_fetch_row(
@@ -342,6 +380,16 @@ fn do_fetch_row(
     count: i64,
     group_key: Option<&mut Value>,
 ) -> Option<Value> {
+    if group_key.is_none() {
+        if let Some(row) = plain_row(cx, st, how, count) {
+            let row = ZArray::from_table(row);
+            if how != FETCH_OBJ {
+                return Some(Value::Array(row));
+            }
+            let object = cx.host().create_std_object(row);
+            return cx.check(object);
+        }
+    }
     let mut column_index = 0;
     // the scope of property writes (`ce`)
     let mut scope: Option<ZStr> = None;
@@ -352,7 +400,7 @@ fn do_fetch_row(
 
     match how {
         FETCH_DEFAULT | FETCH_ASSOC | FETCH_BOTH | FETCH_NUM | FETCH_NAMED => {
-            ret = Value::Array(ZArray::new());
+            ret = Value::Array(ZArray::init());
         }
         FETCH_OBJ => {
             let std = ZStr::from("stdClass");
@@ -757,7 +805,7 @@ impl PdoStatement {
             return Value::Null;
         }
         if mode_of(how) == FETCH_KEY_PAIR {
-            let mut out = ZArray::new();
+            let mut out = ZArray::init();
             if !key_pair_fetch(cx, st, ori, off, &mut out) {
                 st.handle_err(cx);
                 return Value::Bool(false);
@@ -809,6 +857,12 @@ impl PdoStatement {
         }
         let st = &self.0;
         st.clear_err();
+        // A `stdClass` of the columns is what `PDO::FETCH_OBJ` makes.
+        let how = if info.is_some() {
+            FETCH_CLASS
+        } else {
+            FETCH_OBJ
+        };
         let (ce, has_ctor) = match info {
             Some(i) => (i.name, i.has_constructor),
             None => (ZStr::from("stdClass"), false),
@@ -827,7 +881,7 @@ impl PdoStatement {
                 ctor_args: ctor_args.cloned(),
             },
         );
-        let r = if let Some(v) = do_fetch(cx, st, FETCH_CLASS, FETCH_ORI_NEXT, 0, None) {
+        let r = if let Some(v) = do_fetch(cx, st, how, FETCH_ORI_NEXT, 0, None) {
             v
         } else {
             st.handle_err(cx);
@@ -996,7 +1050,7 @@ impl PdoStatement {
             how = fetch_mode | flags;
         }
         st.clear_err();
-        let mut out = ZArray::new();
+        let mut out = ZArray::init();
 
         if fetch_mode == FETCH_KEY_PAIR {
             while key_pair_fetch(cx, st, FETCH_ORI_NEXT, 0, &mut out) {}

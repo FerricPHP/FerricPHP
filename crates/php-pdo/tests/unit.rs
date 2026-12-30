@@ -660,3 +660,191 @@ fn constructor_turns_warnings_into_exceptions() {
     // nothing was printed
     assert_eq!(h.output(), "");
 }
+
+/// `var_export()` of `v` on one line.
+fn flat(h: &mut TestHost, v: &Value) -> String {
+    let text = h.export(v);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `var_dump()` of an object on one line, from its property count on.
+fn flat_object(h: &mut TestHost, v: &Value) -> String {
+    let text = dump_str(h, v);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start = text.find(" (").map_or(0, |at| at + 1);
+    text[start..].to_string()
+}
+
+/// Two columns of one name, names that are numbers, and a cell of every sort.
+const CELLS: &str = "SELECT 1 AS a, 2 AS a, 3 AS \"0\", 4 AS \"42\", 'x' AS s, '' AS e, \
+     NULL AS n, 1.5 AS f";
+
+// Every expectation here and below is the output of PHP 8.5.
+#[test]
+fn rows_of_the_plain_modes() {
+    let mut h = TestHost::new();
+    let db = h.new_pdo("PDO", "sqlite::memory:", None).unwrap();
+    let assoc = "array ( 'a' => 2, 0 => 3, 42 => 4, 's' => 'x', 'e' => '', 'n' => NULL, \
+         'f' => 1.5, )";
+    let num = "array ( 0 => 1, 1 => 2, 2 => 3, 3 => 4, 4 => 'x', 5 => '', 6 => NULL, 7 => 1.5, )";
+    let both = "array ( 'a' => 2, 0 => 3, 1 => 2, 2 => 3, 42 => 4, 3 => 4, 's' => 'x', \
+         4 => 'x', 'e' => '', 5 => '', 'n' => NULL, 6 => NULL, 'f' => 1.5, 7 => 1.5, )";
+    for (mode, expected) in [(FETCH_ASSOC, assoc), (FETCH_NUM, num), (FETCH_BOTH, both)] {
+        let q = h.query(&db, CELLS).unwrap();
+        let row = h.fetch(&q, mode).unwrap();
+        assert_eq!(flat(&mut h, &row), expected);
+        // The default mode of the statement gives the same row.
+        let q = h.query_mode(&db, CELLS, Some(mode), &[]).unwrap();
+        let row = h.fetch(&q, FETCH_DEFAULT).unwrap();
+        assert_eq!(flat(&mut h, &row), expected);
+    }
+    let object = "(7) { [\"a\"]=> int(2) [\"0\"]=> int(3) [\"42\"]=> int(4) \
+         [\"s\"]=> string(1) \"x\" [\"e\"]=> string(0) \"\" [\"n\"]=> NULL [\"f\"]=> float(1.5) }";
+    let q = h.query(&db, CELLS).unwrap();
+    let row = h.fetch(&q, FETCH_OBJ).unwrap();
+    assert_eq!(flat_object(&mut h, &row), object);
+    let q = h.query(&db, CELLS).unwrap();
+    let row = h.fetch_object(&q, None, None).unwrap();
+    assert_eq!(flat_object(&mut h, &row), object);
+
+    // A name that is the number of another column.
+    let q = h
+        .query(&db, "SELECT 1 AS \"1\", 2 AS \"0\", 3 AS \"3\"")
+        .unwrap();
+    let row = h.fetch(&q, FETCH_BOTH).unwrap();
+    assert_eq!(
+        flat(&mut h, &row),
+        "array ( 1 => 1, 0 => 2, 3 => 3, 2 => 3, )"
+    );
+}
+
+#[test]
+fn grouped_rows_leave_the_key_out() {
+    let mut h = TestHost::new();
+    let db = h.new_pdo("PDO", "sqlite::memory:", None).unwrap();
+    for (mode, expected) in [
+        (
+            FETCH_ASSOC,
+            "array ( 1 => array ( 0 => array ( 'a' => 3, 0 => 4, ), \
+             1 => array ( 'a' => 6, 0 => 7, ), ), )",
+        ),
+        (
+            FETCH_NUM,
+            "array ( 1 => array ( 0 => array ( 0 => 2, 1 => 3, 2 => 4, ), \
+             1 => array ( 0 => 5, 1 => 6, 2 => 7, ), ), )",
+        ),
+        (
+            FETCH_BOTH,
+            "array ( 1 => array ( 0 => array ( 'a' => 3, 1 => 2, 2 => 3, 0 => 4, 3 => 4, ), \
+             1 => array ( 'a' => 6, 1 => 5, 2 => 6, 0 => 7, 3 => 7, ), ), )",
+        ),
+    ] {
+        let q = h
+            .query(
+                &db,
+                "SELECT 1 AS k, 2 AS a, 3 AS a, 4 AS \"0\" UNION ALL SELECT 1, 5, 6, 7",
+            )
+            .unwrap();
+        let rows = h.fetch_all(&q, Some(mode | FETCH_GROUP), &[]).unwrap();
+        assert_eq!(flat(&mut h, &rows), expected);
+    }
+}
+
+#[test]
+fn conversions_apply_to_both_elements_of_a_column() {
+    let mut h = TestHost::new();
+    let db = h.new_pdo("PDO", "sqlite::memory:", None).unwrap();
+    for (attr, value, expected) in [
+        (
+            ATTR_STRINGIFY_FETCHES,
+            Value::Bool(true),
+            "array ( 'a' => '2', 0 => '3', 1 => '2', 2 => '3', 42 => '4', 3 => '4', 's' => 'x', \
+             4 => 'x', 'e' => '', 5 => '', 'n' => NULL, 6 => NULL, 'f' => '1.5', 7 => '1.5', )",
+        ),
+        (
+            ATTR_ORACLE_NULLS,
+            i(NULL_TO_STRING),
+            "array ( 'a' => '2', 0 => '3', 1 => '2', 2 => '3', 42 => '4', 3 => '4', 's' => 'x', \
+             4 => 'x', 'e' => '', 5 => '', 'n' => '', 6 => '', 'f' => '1.5', 7 => '1.5', )",
+        ),
+        (
+            ATTR_ORACLE_NULLS,
+            i(NULL_EMPTY_STRING),
+            "array ( 'a' => '2', 0 => '3', 1 => '2', 2 => '3', 42 => '4', 3 => '4', 's' => 'x', \
+             4 => 'x', 'e' => NULL, 5 => NULL, 'n' => NULL, 6 => NULL, 'f' => '1.5', \
+             7 => '1.5', )",
+        ),
+    ] {
+        h.set_attr(&db, attr, value).unwrap();
+        let q = h.query(&db, CELLS).unwrap();
+        let row = h.fetch(&q, FETCH_BOTH).unwrap();
+        assert_eq!(flat(&mut h, &row), expected);
+    }
+}
+
+#[test]
+fn attr_case_counts_when_the_columns_are_described() {
+    let mut h = TestHost::new();
+    let db = h.new_pdo("PDO", "sqlite::memory:", None).unwrap();
+    for (case, assoc, both, object) in [
+        (
+            CASE_NATURAL,
+            "array ( 'Ab' => 1, 'aB' => 2, )",
+            "array ( 'Ab' => 3, 0 => 3, 'aB' => 4, 1 => 4, )",
+            "(2) { [\"Ab\"]=> int(5) [\"aB\"]=> int(6) }",
+        ),
+        (
+            CASE_LOWER,
+            "array ( 'ab' => 2, )",
+            "array ( 'ab' => 4, 0 => 3, 1 => 4, )",
+            "(1) { [\"ab\"]=> int(6) }",
+        ),
+        (
+            CASE_UPPER,
+            "array ( 'AB' => 2, )",
+            "array ( 'AB' => 4, 0 => 3, 1 => 4, )",
+            "(1) { [\"AB\"]=> int(6) }",
+        ),
+    ] {
+        h.set_attr(&db, ATTR_CASE, i(case)).unwrap();
+        let q = h
+            .query(
+                &db,
+                "SELECT 1 AS Ab, 2 AS aB UNION ALL SELECT 3, 4 UNION ALL SELECT 5, 6",
+            )
+            .unwrap();
+        // Too late for this statement.
+        h.set_attr(&db, ATTR_CASE, i(CASE_LOWER)).unwrap();
+        let row = h.fetch(&q, FETCH_ASSOC).unwrap();
+        assert_eq!(flat(&mut h, &row), assoc);
+        let row = h.fetch(&q, FETCH_BOTH).unwrap();
+        assert_eq!(flat(&mut h, &row), both);
+        let row = h.fetch(&q, FETCH_OBJ).unwrap();
+        assert_eq!(flat_object(&mut h, &row), object);
+    }
+    // Nor does executing it again describe the columns again.
+    h.set_attr(&db, ATTR_CASE, i(CASE_NATURAL)).unwrap();
+    let st = h.prepare(&db, "SELECT 1 AS MixedCol").unwrap();
+    for case in [CASE_UPPER, CASE_LOWER] {
+        h.execute(&st, None).unwrap();
+        let row = h.fetch(&st, FETCH_ASSOC).unwrap();
+        assert_eq!(flat(&mut h, &row), "array ( 'MixedCol' => 1, )");
+        h.set_attr(&db, ATTR_CASE, i(case)).unwrap();
+    }
+}
+
+#[test]
+fn an_earlier_row_does_not_see_the_next() {
+    let mut h = TestHost::new();
+    let db = h.new_pdo("PDO", "sqlite::memory:", None).unwrap();
+    let q = h.query(&db, "SELECT 1 AS a UNION ALL SELECT 2").unwrap();
+    let mut first = h.fetch(&q, FETCH_ASSOC).unwrap();
+    let reference = PhpRef::new(Value::Int(1));
+    if let Some(row) = first.as_array_mut() {
+        row.insert(ArrayKey::from("a"), Value::Reference(reference.clone()));
+    }
+    let second = h.fetch(&q, FETCH_ASSOC).unwrap();
+    reference.set(Value::Int(9));
+    assert_eq!(flat(&mut h, &first), "array ( 'a' => 9, )");
+    assert_eq!(flat(&mut h, &second), "array ( 'a' => 2, )");
+}

@@ -1909,3 +1909,77 @@ fn busy_timeout_and_unused_query() {
         "Error: The SQLite3 object has not been correctly initialised or is already closed"
     );
 }
+
+/// `var_dump()` of `v` on one line.
+fn flat(v: &Value) -> String {
+    dump(v).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// The expectations are the output of PHP 8.5.
+#[test]
+fn rows_of_each_mode() {
+    let mut h = TestHost::new();
+    let db = mem(&mut h);
+    let sql =
+        b"SELECT 1 AS a, 2 AS a, 3 AS \"0\", 4 AS \"42\", 'x' AS s, '' AS e, NULL AS n, 1.5 AS f";
+    let assoc = "array(7) { [\"a\"]=> int(2) [0]=> int(3) [42]=> int(4) [\"s\"]=> string(1) \"x\" \
+         [\"e\"]=> string(0) \"\" [\"n\"]=> NULL [\"f\"]=> float(1.5) }";
+    let num = "array(8) { [0]=> int(1) [1]=> int(2) [2]=> int(3) [3]=> int(4) \
+         [4]=> string(1) \"x\" [5]=> string(0) \"\" [6]=> NULL [7]=> float(1.5) }";
+    let both = "array(14) { [0]=> int(3) [\"a\"]=> int(2) [1]=> int(2) [2]=> int(3) \
+         [3]=> int(4) [42]=> int(4) [4]=> string(1) \"x\" [\"s\"]=> string(1) \"x\" \
+         [5]=> string(0) \"\" [\"e\"]=> string(0) \"\" [6]=> NULL [\"n\"]=> NULL \
+         [7]=> float(1.5) [\"f\"]=> float(1.5) }";
+    let r = db.query(&mut h, sql, true).unwrap().unwrap();
+    // One result set, its mode changing from row to row.
+    for (mode, expected) in [
+        (SQLITE3_ASSOC, assoc),
+        (SQLITE3_NUM, num),
+        (SQLITE3_BOTH, both),
+        (0, "array(0) { }"),
+        (SQLITE3_ASSOC, assoc),
+    ] {
+        assert_eq!(flat(&r.fetch_array(&mut h, mode).unwrap()), expected);
+        r.reset(&mut h).unwrap();
+        let all = r.fetch_all(&mut h, mode).unwrap();
+        assert_eq!(flat(&all), format!("array(1) {{ [0]=> {expected} }}"));
+        r.reset(&mut h).unwrap();
+    }
+    // A name that is the number of another column.
+    let r = db
+        .query(&mut h, b"SELECT 1 AS \"1\", 2 AS \"0\", 3 AS \"3\"", true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        flat(&r.fetch_array(&mut h, SQLITE3_BOTH).unwrap()),
+        "array(4) { [0]=> int(2) [1]=> int(2) [2]=> int(3) [3]=> int(3) }"
+    );
+}
+
+#[test]
+fn modes_of_successive_rows_and_earlier_rows() {
+    let mut h = TestHost::new();
+    let db = mem(&mut h);
+    let r = db
+        .query(
+            &mut h,
+            b"SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3",
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    let mut first = r.fetch_array(&mut h, SQLITE3_ASSOC).unwrap();
+    let reference = PhpRef::new(Value::Int(1));
+    if let Some(row) = first.as_array_mut() {
+        row.insert(
+            php_runtime::ArrayKey::from("a"),
+            Value::Reference(reference.clone()),
+        );
+    }
+    let second = r.fetch_array(&mut h, SQLITE3_ASSOC).unwrap();
+    let third = r.fetch_array(&mut h, SQLITE3_BOTH).unwrap();
+    reference.set(Value::Int(9));
+    assert!(flat(&first).contains("int(9)"));
+    assert_eq!(flat(&second), "array(1) { [\"a\"]=> int(2) }");
+    assert_eq!(flat(&third), "array(2) { [0]=> int(3) [\"a\"]=> int(3) }");
+}

@@ -3,7 +3,7 @@
 //! Conversions between `SQLite` values and PHP values shared by both
 //! extensions.
 
-use crate::ffi::{ArgValue, FnResult, RawStatement, SQLITE_FLOAT, SQLITE_INTEGER, SQLITE_NULL};
+use crate::ffi::{ArgValue, FnResult};
 use crate::host::Cx;
 use php_runtime::{KindMut, Owned};
 use php_runtime::{Value, ZStr};
@@ -48,31 +48,18 @@ pub(crate) fn nullable_str(s: Option<&[u8]>) -> Value {
     s.map_or(Value::Null, |b| Value::Str(ZStr::from(b)))
 }
 
-/// The outcome of reading one column the `ext/sqlite3` way
-/// (`sqlite_value_to_zval`).
-pub(crate) enum ColumnValue {
-    /// The value.
-    Value(Value),
-    /// `SQLITE_NOMEM` while reading: the caller reports "Failed to retrieve
-    /// column value due to out of memory" and uses `NULL`.
-    OutOfMemory,
+/// `ZVAL_STRINGL()`: a string of its own, whatever its length.
+pub(crate) fn stringl(bytes: &[u8]) -> ZStr {
+    ZStr::from(bytes)
 }
 
-/// `sqlite_value_to_zval()`.
-pub(crate) fn sqlite3_column_value(stmt: &RawStatement, col: i32) -> ColumnValue {
-    match stmt.column_type(col) {
-        SQLITE_INTEGER => ColumnValue::Value(Value::Int(stmt.column_int64(col))),
-        SQLITE_FLOAT => ColumnValue::Value(Value::Float(stmt.column_double(col))),
-        SQLITE_NULL => ColumnValue::Value(Value::Null),
-        crate::ffi::SQLITE_TEXT => match stmt.column_text(col) {
-            Some(t) => ColumnValue::Value(Value::Str(ZStr::from(t))),
-            None => ColumnValue::OutOfMemory,
-        },
-        _ => match stmt.column_blob(col) {
-            Some(b) => ColumnValue::Value(Value::Str(ZStr::from(b))),
-            None if stmt.db_errcode() == crate::ffi::SQLITE_NOMEM => ColumnValue::OutOfMemory,
-            None => ColumnValue::Value(Value::Str(ZStr::empty())),
-        },
+/// `ZVAL_STRINGL_FAST()`: a string of no or one byte is the engine's
+/// (`debug_zval_dump()` shows it `interned`).
+pub(crate) fn stringl_fast(bytes: &[u8]) -> ZStr {
+    match bytes {
+        [] => ZStr::empty(),
+        [byte] => ZStr::from_byte(*byte),
+        _ => ZStr::from(bytes),
     }
 }
 

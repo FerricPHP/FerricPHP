@@ -23,7 +23,7 @@ use crate::consts::{
 };
 use crate::diag;
 use crate::protocol::Field;
-use crate::stats::{inc_conn, Stat, Stats};
+use crate::stats::{inc_opt_unchecked, Stat, Stats};
 use crate::wire::{FieldLen, Reader};
 
 /// PHP type mysqlnd associates with a column type (`perm_bind.php_type`)
@@ -398,15 +398,22 @@ fn zstr_fast(b: &[u8]) -> ZStr {
     }
 }
 
-/// `php_mysqlnd_rowp_read_binary_protocol`. `None` on a malformed row
-/// (a warning has been queued).
-pub fn decode_binary_row(row: &[u8], fields: &[Field], stats: &mut Stats) -> Option<Vec<Value>> {
+/// `php_mysqlnd_rowp_read_binary_protocol`: gives `emit` the value of each
+/// column, in order. `None` on a malformed row (a warning has been queued);
+/// the statistics then have the columns before the malformed one, as in C.
+pub fn decode_binary_row_into(
+    row: &[u8],
+    fields: &[Field],
+    mut stats: Option<&mut Stats>,
+    mut emit: impl FnMut(usize, Value),
+) -> Option<()> {
     let n = fields.len();
     let null_bytes = (n + 9) / 8;
     let mut r = Reader::new(row);
     r.skip(1);
-    let nulls = r.take(null_bytes).unwrap_or_default().to_vec();
-    let mut out = Vec::with_capacity(n);
+    let nulls = r.take(null_bytes).unwrap_or_default();
+    let collect = crate::ini::collect_statistics();
+    let mut total_bytes: u64 = 0;
     for (i, f) in fields.iter().enumerate() {
         let bit = i + 2;
         let is_null = nulls
@@ -417,77 +424,145 @@ pub fn decode_binary_row(row: &[u8], fields: &[Field], stats: &mut Stats) -> Opt
             (Value::Null, Stat::BinaryTypeFetchedNull)
         } else {
             if r.remaining() == 0 {
+                if collect && total_bytes > 0 {
+                    inc_opt_unchecked(
+                        stats.as_deref_mut(),
+                        Stat::BytesReceivedPureDataPs,
+                        total_bytes,
+                    );
+                }
                 diag::warn("Malformed server packet. No packet space left for the field");
                 return None;
             }
-            (binary_value(f, &mut r)?, binary_stat(f.type_))
+            let Some(val) = binary_value(f, &mut r) else {
+                if collect && total_bytes > 0 {
+                    inc_opt_unchecked(
+                        stats.as_deref_mut(),
+                        Stat::BytesReceivedPureDataPs,
+                        total_bytes,
+                    );
+                }
+                return None;
+            };
+            (val, binary_stat(f.type_))
         };
-        let bytes = match v.kind() {
-            Kind::Str(s) => s.len() as u64,
-            _ => (r.pos() - before) as u64,
-        };
-        inc_conn(stats, stat, 1);
-        inc_conn(stats, Stat::BytesReceivedPureDataPs, bytes);
-        out.push(v);
+        if collect {
+            let bytes = match v.kind() {
+                Kind::Str(s) => s.len() as u64,
+                _ => (r.pos() - before) as u64,
+            };
+            inc_opt_unchecked(stats.as_deref_mut(), stat, 1);
+            total_bytes = total_bytes.wrapping_add(bytes);
+        }
+        emit(i, v);
     }
+    if collect && total_bytes > 0 {
+        inc_opt_unchecked(stats, Stat::BytesReceivedPureDataPs, total_bytes);
+    }
+    Some(())
+}
+
+/// `php_mysqlnd_rowp_read_binary_protocol`. `None` on a malformed row
+/// (a warning has been queued).
+pub fn decode_binary_row(row: &[u8], fields: &[Field], stats: &mut Stats) -> Option<Vec<Value>> {
+    let mut out = Vec::with_capacity(fields.len());
+    decode_binary_row_into(row, fields, Some(stats), |_, v| out.push(v))?;
     Some(out)
 }
 
-/// `php_mysqlnd_rowp_read_text_protocol`. `as_int_or_float` is
-/// `MYSQLI_OPT_INT_AND_FLOAT_NATIVE`.
-pub fn decode_text_row(
+/// Decodes one non-NULL text-protocol cell into a PHP [`Value`].
+#[inline]
+fn decode_text_cell(f: &Field, data: &[u8], as_int_or_float: bool) -> Value {
+    if f.type_ == MYSQL_TYPE_BIT {
+        return match from_1_to_8_bytes(f, data).into_owned() {
+            #[allow(clippy::cast_sign_loss)]
+            Owned::Int(i) if !as_int_or_float => {
+                Value::Str(ZStr::from((i as u64).to_string().into_bytes()))
+            }
+            v => Value::from(v),
+        };
+    }
+    if !as_int_or_float {
+        return Value::Str(zstr_fast(data));
+    }
+    let (php_type, pack_len) = perm_bind(f.type_);
+    if php_type == PhpType::Long && f.flags & ZEROFILL_FLAG == 0 {
+        if pack_len < 8 {
+            Value::Int(php_support::atol(data))
+        } else {
+            let v = strtoull(data);
+            if f.flags & UNSIGNED_FLAG != 0 && v > i64::MAX as u64 {
+                Value::Str(ZStr::from(data))
+            } else {
+                #[allow(clippy::cast_possible_wrap)]
+                Value::Int(v as i64)
+            }
+        }
+    } else if php_type == PhpType::Double {
+        Value::Float(php_runtime::numeric::strtod(data).0)
+    } else {
+        Value::Str(zstr_fast(data))
+    }
+}
+
+/// `php_mysqlnd_rowp_read_text_protocol`: gives `emit` the value of each
+/// column, in order, and `lengths` what `mysqli_fetch_lengths()` says of it:
+/// the length of a string, `0` for `NULL` and a native number.
+/// `as_int_or_float` is `MYSQLI_OPT_INT_AND_FLOAT_NATIVE`. `None` on a
+/// malformed row (a warning has been queued); the statistics then have the
+/// columns before the malformed one, as in C.
+pub fn decode_text_row_into(
     row: &[u8],
     fields: &[Field],
     as_int_or_float: bool,
-    stats: &mut Stats,
-) -> Option<Vec<Value>> {
+    mut stats: Option<&mut Stats>,
+    lengths: &mut [usize],
+    mut emit: impl FnMut(usize, Value),
+) -> Option<()> {
     let mut r = Reader::new(row);
-    let mut out = Vec::with_capacity(fields.len());
-    for f in fields {
+    let collect = crate::ini::collect_statistics();
+    let mut total_bytes: u64 = 0;
+    for (i, f) in fields.iter().enumerate() {
         let len = match r.field_len() {
             FieldLen::Null => {
-                out.push(Value::Null);
+                if let Some(length) = lengths.get_mut(i) {
+                    *length = 0;
+                }
+                emit(i, Value::Null);
                 continue;
             }
             FieldLen::Len(l) => usize::try_from(l).unwrap_or(usize::MAX),
             FieldLen::Invalid => usize::MAX,
         };
         if len > r.remaining() {
+            if collect && total_bytes > 0 {
+                inc_opt_unchecked(
+                    stats.as_deref_mut(),
+                    Stat::BytesReceivedPureDataText,
+                    total_bytes,
+                );
+            }
             diag::warn("Malformed server packet. Field length pointing after end of packet");
             return None;
         }
         let data = r.take(len)?;
-        inc_conn(stats, text_stat(f.type_), 1);
-        inc_conn(stats, Stat::BytesReceivedPureDataText, len as u64);
-        let (php_type, pack_len) = perm_bind(f.type_);
-        let v = if f.type_ == MYSQL_TYPE_BIT {
-            match from_1_to_8_bytes(f, data).into_owned() {
-                #[allow(clippy::cast_sign_loss)]
-                Owned::Int(i) if !as_int_or_float => {
-                    Value::Str(ZStr::from((i as u64).to_string().into_bytes()))
-                }
-                v => Value::from(v),
-            }
-        } else if as_int_or_float && php_type == PhpType::Long && f.flags & ZEROFILL_FLAG == 0 {
-            if pack_len < 8 {
-                Value::Int(php_support::atol(data))
-            } else {
-                let v = strtoull(data);
-                if f.flags & UNSIGNED_FLAG != 0 && v > i64::MAX as u64 {
-                    Value::Str(ZStr::from(data))
-                } else {
-                    #[allow(clippy::cast_possible_wrap)]
-                    Value::Int(v as i64)
-                }
-            }
-        } else if as_int_or_float && php_type == PhpType::Double {
-            Value::Float(php_runtime::numeric::strtod(data).0)
-        } else {
-            Value::Str(zstr_fast(data))
-        };
-        out.push(v);
+        if collect {
+            inc_opt_unchecked(stats.as_deref_mut(), text_stat(f.type_), 1);
+            total_bytes = total_bytes.wrapping_add(len as u64);
+        }
+        let v = decode_text_cell(f, data, as_int_or_float);
+        if let Some(length) = lengths.get_mut(i) {
+            *length = match v.kind() {
+                Kind::Str(s) => s.len(),
+                _ => 0,
+            };
+        }
+        emit(i, v);
     }
-    Some(out)
+    if collect && total_bytes > 0 {
+        inc_opt_unchecked(stats, Stat::BytesReceivedPureDataText, total_bytes);
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -496,6 +571,26 @@ mod tests {
     use super::*;
     #[allow(unused_imports)]
     use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
+
+    /// The values of a text row.
+    fn decode_text_row(
+        row: &[u8],
+        fields: &[Field],
+        as_int_or_float: bool,
+        stats: &mut Stats,
+    ) -> Option<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut lengths = vec![0; fields.len()];
+        decode_text_row_into(
+            row,
+            fields,
+            as_int_or_float,
+            Some(stats),
+            &mut lengths,
+            |_, v| out.push(v),
+        )?;
+        Some(out)
+    }
 
     fn field(t: u8, flags: u32) -> Field {
         Field {
@@ -668,6 +763,87 @@ mod tests {
         assert_eq!(
             crate::render(&from_1_to_8_bytes(&f, &7u32.to_le_bytes())),
             "s:00007"
+        );
+    }
+
+    #[test]
+    fn text_row_into_records_lengths_and_native_types() {
+        let mut st = Stats::default();
+        let f = [
+            field(MYSQL_TYPE_LONG, 0),
+            field(MYSQL_TYPE_DOUBLE, 0),
+            field(MYSQL_TYPE_VAR_STRING, 0),
+            field(MYSQL_TYPE_VAR_STRING, 0),
+            field(MYSQL_TYPE_VAR_STRING, 0),
+            field(MYSQL_TYPE_VAR_STRING, 0),
+        ];
+        let row = text_row(&[
+            Some(b"42"),
+            Some(b"3.25"),
+            Some(b""),
+            Some(b"z"),
+            Some("héllo".as_bytes()),
+            None,
+        ]);
+
+        let mut lens = [99usize; 6];
+        let mut vals = Vec::new();
+        decode_text_row_into(&row, &f, false, Some(&mut st), &mut lens, |i, v| {
+            assert_eq!(i, vals.len());
+            vals.push(v);
+        })
+        .unwrap();
+        assert_eq!(
+            crate::render_all(&vals),
+            ["s:42", "s:3.25", "s:", "s:z", "s:héllo", "N"]
+        );
+        assert_eq!(lens, [2, 4, 0, 1, 6, 0]);
+        assert!(matches!(vals[2].kind(), Kind::Str(s) if s.is_interned()));
+        assert!(matches!(vals[3].kind(), Kind::Str(s) if s.is_interned()));
+
+        let mut native_lens = [99usize; 6];
+        let mut native_vals = Vec::new();
+        decode_text_row_into(&row, &f, true, Some(&mut st), &mut native_lens, |_, v| {
+            native_vals.push(v)
+        })
+        .unwrap();
+        assert_eq!(
+            crate::render_all(&native_vals),
+            ["i:42", "d:3.25", "s:", "s:z", "s:héllo", "N"]
+        );
+        // Native ints/floats report 0 in mysqlnd_fetch_lengths.
+        assert_eq!(native_lens, [0, 0, 0, 1, 6, 0]);
+    }
+
+    #[test]
+    fn binary_row_into_wide_null_bitmap_and_blob() {
+        let mut st = Stats::default();
+        // 12 columns spans 2 null-bitmap bytes; verifies borrowed bitmap slice.
+        let mut fields: Vec<Field> = (0..11).map(|_| field(MYSQL_TYPE_TINY, 0)).collect();
+        fields.push(field(MYSQL_TYPE_BLOB, 0));
+        let mut row = vec![0u8];
+        // Null columns: 0 (bit 2 -> byte 0 bit 2) and 10 (bit 12 -> byte 1 bit 4).
+        row.extend_from_slice(&[1 << 2, 1 << 4]);
+        for i in 1u8..10u8 {
+            row.push(i);
+        }
+        // Binary blob payload with embedded NUL and high bytes.
+        row.extend_from_slice(&[4, 0x00, 0xFF, 0x01, 0x7F]);
+
+        let mut out = Vec::new();
+        decode_binary_row_into(&row, &fields, Some(&mut st), |i, v| {
+            assert_eq!(i, out.len());
+            out.push(v);
+        })
+        .unwrap();
+        assert_eq!(out.len(), 12);
+        assert!(out[0].is_null());
+        assert_eq!(out[1].as_int(), Some(1));
+        assert_eq!(out[9].as_int(), Some(9));
+        assert!(out[10].is_null());
+        assert_eq!(
+            out[11].as_str().map(ZStr::as_bytes),
+            Some(&[0x00, 0xFF, 0x01, 0x7F][..])
         );
     }
 }

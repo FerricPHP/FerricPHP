@@ -39,7 +39,7 @@ use crate::{
     collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts, views,
 };
 use php_runtime::fiber_local::FiberLocal;
-use php_runtime::Value;
+use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_int;
@@ -8189,6 +8189,24 @@ impl RawStatement {
         .flatten()
     }
 
+    /// The value of column `col` of the current row (`null` without a row or
+    /// out of range, whose `sqlite3_column_type()` is `SQLITE_NULL`), read in
+    /// one look at the row and without a copy between. `string` makes the
+    /// string of a `TEXT` or `BLOB`: the two extensions differ in whether a
+    /// short one is interned. An empty `BLOB` is the interned empty string in
+    /// both, as `sqlite3_column_blob()` returns `NULL` for it.
+    pub fn column_zval(&self, col: i32, string: fn(&[u8]) -> ZStr) -> Value {
+        self.with_value(col, |v| match v {
+            tc::Value::Null => Value::Null,
+            tc::Value::Numeric(Numeric::Integer(i)) => Value::Int(*i),
+            tc::Value::Numeric(n @ Numeric::Float(_)) => Value::Float(numeric_float(*n)),
+            tc::Value::Text(t) => Value::Str(string(&crate::rawtext::decode_str(t.as_str()))),
+            tc::Value::Blob(b) if b.is_empty() => Value::Str(ZStr::empty()),
+            tc::Value::Blob(b) => Value::Str(string(b)),
+        })
+        .unwrap_or(Value::Null)
+    }
+
     /// The column number `col` names, if it is in range.
     fn column_index(&self, col: i32) -> Option<usize> {
         let col = usize::try_from(col).ok()?;
@@ -9777,5 +9795,48 @@ mod tests {
         );
         drop((memory, other));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn column_zval_of_every_type() {
+        use crate::conv::{stringl, stringl_fast};
+        let db = open();
+        let s = db
+            .prepare(
+                "SELECT NULL, 42, -3.5, '', 'a', 'h\u{e9}llo', ?1, X'', X'00FF7F', X'61'"
+                    .as_bytes(),
+            )
+            .expect("prepare");
+        assert_eq!(s.bind_text(1, &[0xFF, 0xFE, b'x']), SQLITE_OK);
+        assert!(s.column_zval(1, stringl).is_null(), "no row yet");
+        assert_eq!(s.step(), SQLITE_ROW);
+
+        assert!(s.column_zval(0, stringl).is_null());
+        assert_eq!(s.column_zval(1, stringl).as_int(), Some(42));
+        let float = s.column_zval(2, stringl).as_float();
+        assert_eq!(float.map(f64::to_bits), Some((-3.5_f64).to_bits()));
+        // The bytes, and whether ext/sqlite3 and pdo_sqlite have it interned.
+        let strings: [(i32, &[u8], bool, bool); 7] = [
+            (3, b"", false, true),
+            (4, b"a", false, true),
+            (5, "h\u{e9}llo".as_bytes(), false, false),
+            (6, &[0xFF, 0xFE, b'x'], false, false),
+            (7, b"", true, true),
+            (8, &[0x00, 0xFF, 0x7F], false, false),
+            (9, b"a", false, true),
+        ];
+        for (col, bytes, own, fast) in strings {
+            for (string, interned) in [
+                (stringl as fn(&[u8]) -> ZStr, own),
+                (stringl_fast as fn(&[u8]) -> ZStr, fast),
+            ] {
+                let v = s.column_zval(col, string);
+                let v = v.as_str().expect("a string");
+                assert_eq!(v.as_bytes(), bytes, "column {col}");
+                assert_eq!(v.is_interned(), interned, "column {col}");
+            }
+        }
+        assert!(s.column_zval(99, stringl).is_null());
+        assert!(s.column_zval(-1, stringl).is_null());
     }
 }
