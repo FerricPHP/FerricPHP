@@ -22,6 +22,8 @@
 use std::borrow::Cow;
 use std::io::Write;
 
+use php_runtime::string::{ZStr, ZStrBuilder};
+
 use crate::diag::{Diagnostic, ErrorLevel};
 
 /// Handler operation and ability flags (`PHP_OUTPUT_HANDLER_*`).
@@ -111,11 +113,11 @@ enum HandlerFunc<C> {
 
 struct Handler<C> {
     id: u64,
-    name: Vec<u8>,
+    name: Cow<'static, [u8]>,
     flags: i32,
     level: i32,
     size: usize,
-    buffer: Vec<u8>,
+    buffer: ZStrBuilder,
     buffer_size: usize,
     func: HandlerFunc<C>,
 }
@@ -284,7 +286,7 @@ impl<C> OutputStack<C> {
     /// its own value from the bytes (a PHP string) copies them once, as
     /// `php_output_get_contents()` does.
     pub fn contents_with<T>(&self, make: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        self.active_handler().map(|h| make(&h.buffer))
+        self.active_handler().map(|h| make(h.buffer.as_bytes()))
     }
 
     /// `php_output_get_length()`.
@@ -297,12 +299,12 @@ impl<C> OutputStack<C> {
         if self.active.is_none() {
             return Vec::new();
         }
-        self.handlers.iter().map(|h| h.name.clone()).collect()
+        self.handlers.iter().map(|h| h.name.to_vec()).collect()
     }
 
     fn handler_status(h: &Handler<C>) -> HandlerStatus {
         HandlerStatus {
-            name: h.name.clone(),
+            name: h.name.to_vec(),
             kind: h.flags & 0xf,
             flags: h.flags,
             level: h.level,
@@ -327,7 +329,7 @@ impl<C> OutputStack<C> {
 
     /// `php_output_handler_started()`.
     pub fn handler_started(&self, name: &[u8]) -> bool {
-        self.level() > 0 && self.handlers.iter().any(|h| h.name == name)
+        self.level() > 0 && self.handlers.iter().any(|h| h.name.as_ref() == name)
     }
 
     /// `PHP_OUTPUT_HANDLER_HOOK_GET_FLAGS`.
@@ -342,9 +344,61 @@ impl<C> OutputStack<C> {
         }
     }
 
+    /// Hot-path append directly into the active top output buffer.
+    ///
+    /// # Observability invariants
+    /// Returns `true` **only** when the write is completely captured inside
+    /// the active top buffer with no observable side effects outside it:
+    /// - `status::ACTIVATED` is set and `status::IMPLICITFLUSH` is clear;
+    /// - `self.running.is_none()` (otherwise `echo` inside a user handler must
+    ///   set `flags::PRODUCED_OUTPUT` so the deprecation diagnostic fires);
+    /// - `self.active` matches the top entry of `self.handlers` (a buffer is
+    ///   active and not detached by an in-flight `ob_flush()`);
+    /// - the top handler is not `flags::DISABLED` (disabled handlers must pass
+    ///   data through to lower handlers or the SAPI);
+    /// - `h.size == 0` or `h.buffer.len() + bytes.len() < h.size` (reaching
+    ///   `chunk_size` must trigger a chunk flush).
+    ///
+    /// Under these guards, `php_output_write()` never leaves the top buffer,
+    /// never calls `send_headers()` / `header_register_callback()`,
+    /// `sapi_write()`, or `sapi_flush()`, and cannot observe
+    /// `connection::aborted()` or raise a pending throw. `h.buffer_size`
+    /// follows the exact `initbuf_size` growth formula so `ob_get_status()`
+    /// matches C PHP byte-for-byte.
+    #[inline]
+    pub fn try_append_plain(&mut self, bytes: &[u8]) -> bool {
+        if self.flags & (status::ACTIVATED | status::IMPLICITFLUSH) != status::ACTIVATED
+            || self.running.is_some()
+        {
+            return false;
+        }
+        let Some(active_id) = self.active else {
+            return false;
+        };
+        let Some(h) = self.handlers.last_mut() else {
+            return false;
+        };
+        if h.id != active_id
+            || h.flags & flags::DISABLED != 0
+            || (h.size != 0 && h.buffer.len().saturating_add(bytes.len()) >= h.size)
+        {
+            return false;
+        }
+        if bytes.is_empty() {
+            return true;
+        }
+        let free = h.buffer_size.saturating_sub(h.buffer.len());
+        if free <= bytes.len() {
+            grow_buffer_size(h, bytes.len(), free);
+        }
+        h.buffer.push_bytes(bytes);
+        self.flags |= status::WRITTEN;
+        true
+    }
+
     fn new_handler(
         &mut self,
-        name: &[u8],
+        name: Cow<'static, [u8]>,
         chunk_size: usize,
         flags: i32,
         func: HandlerFunc<C>,
@@ -353,11 +407,11 @@ impl<C> OutputStack<C> {
         self.next_id += 1;
         Handler {
             id,
-            name: name.to_vec(),
+            name,
             flags,
             level: 0,
             size: chunk_size,
-            buffer: Vec::new(),
+            buffer: ZStrBuilder::new(),
             buffer_size: initbuf_size(chunk_size),
             func,
         }
@@ -489,38 +543,93 @@ enum Status {
     NoData,
 }
 
+/// Owned output payload passed between handlers without copying a moved
+/// `ZStrBuilder` (critical during `memory_limit` OOM discard).
+enum ContextOut {
+    Vec(Vec<u8>),
+    Builder(ZStrBuilder),
+}
+
+impl ContextOut {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Vec(v) => v,
+            Self::Builder(b) => b.as_bytes(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Vec(v) => v.is_empty(),
+            Self::Builder(b) => b.is_empty(),
+        }
+    }
+}
+
+/// Input payload of [`Context`]: borrowed from the caller for the first
+/// handler, or an owned [`ContextOut`] moved from an upstream handler.
+enum ContextIn<'a> {
+    Borrowed(&'a [u8]),
+    Owned(ContextOut),
+}
+
+impl Default for ContextIn<'_> {
+    fn default() -> Self {
+        Self::Borrowed(&[])
+    }
+}
+
+impl ContextIn<'_> {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(b) => b,
+            Self::Owned(o) => o.as_bytes(),
+        }
+    }
+
+    fn into_out(self) -> ContextOut {
+        match self {
+            Self::Borrowed(b) => ContextOut::Vec(b.to_vec()),
+            Self::Owned(o) => o,
+        }
+    }
+}
+
 /// `php_output_context`.
 struct Context<'a> {
     op: i32,
     /// The caller's data for the first handler, borrowed as
     /// `php_output_op()` points `context.in` at it (the handler's buffer
     /// takes the one copy); then what a handler handed on.
-    input: Cow<'a, [u8]>,
-    output: Option<Vec<u8>>,
+    input: ContextIn<'a>,
+    output: Option<ContextOut>,
 }
 
 impl Context<'_> {
     fn new(op: i32) -> Self {
         Self {
             op,
-            input: Cow::Borrowed(&[]),
+            input: ContextIn::Borrowed(&[]),
             output: None,
         }
     }
 
     /// `php_output_context_swap()`.
     fn swap(&mut self) {
-        self.input = Cow::Owned(self.output.take().unwrap_or_default());
+        self.input = match self.output.take() {
+            Some(out) => ContextIn::Owned(out),
+            None => ContextIn::Borrowed(&[]),
+        };
     }
 
     /// `php_output_context_pass()`.
     fn pass(&mut self) {
-        self.output = Some(std::mem::take(&mut self.input).into_owned());
+        self.output = Some(std::mem::take(&mut self.input).into_out());
     }
 
     /// `php_output_context_reset()`.
     fn reset(&mut self) {
-        self.input = Cow::Borrowed(&[]);
+        self.input = ContextIn::Borrowed(&[]);
         self.output = None;
     }
 }
@@ -595,6 +704,16 @@ fn lock_error<H: OutputHost + ?Sized>(host: &mut H, op: i32) -> bool {
     false
 }
 
+/// Updates `h.buffer_size` using PHP's `php_output_handler_append()` growth
+/// formula so `ob_get_status()` matches C PHP byte-for-byte.
+#[cold]
+#[inline(never)]
+fn grow_buffer_size<C>(h: &mut Handler<C>, data_len: usize, free: usize) {
+    let grow_int = initbuf_size(h.size);
+    let grow_buf = initbuf_size(data_len - free);
+    h.buffer_size += grow_int.max(grow_buf);
+}
+
 /// `php_output_handler_append()`: returns `true` when the handler does not
 /// need to run yet.
 fn handler_append<C>(o: &mut OutputStack<C>, id: u64, data: &[u8]) -> bool {
@@ -606,11 +725,9 @@ fn handler_append<C>(o: &mut OutputStack<C>, id: u64, data: &[u8]) -> bool {
     let Some(h) = o.find_mut(id) else { return true };
     let free = h.buffer_size.saturating_sub(h.buffer.len());
     if free <= data.len() {
-        let grow_int = initbuf_size(h.size);
-        let grow_buf = initbuf_size(data.len() - free);
-        h.buffer_size += grow_int.max(grow_buf);
+        grow_buffer_size(h, data.len(), free);
     }
-    h.buffer.extend_from_slice(data);
+    h.buffer.push_bytes(data);
     if h.size != 0 && h.buffer.len() >= h.size {
         return running;
     }
@@ -641,7 +758,7 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'
         }
     }
     let input = std::mem::take(&mut ctx.input);
-    let stored = handler_append(o, id, &input);
+    let stored = handler_append(o, id, input.as_bytes());
     ctx.input = input;
     if stored && ctx.op == 0 {
         ctx.op = original_op;
@@ -669,7 +786,7 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'
         // `ob_get_contents()` while it runs); internal handlers take the
         // buffer itself below.
         let buffer = if matches!(h.func, HandlerFunc::User(_)) {
-            h.buffer.clone()
+            h.buffer.as_bytes().to_vec()
         } else {
             Vec::new()
         };
@@ -747,7 +864,7 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'
             None => Status::Failure,
             Some(v) if v.is_empty() => Status::NoData,
             Some(v) => {
-                ctx.output = Some(v);
+                ctx.output = Some(ContextOut::Vec(v));
                 Status::Success
             }
         };
@@ -760,12 +877,12 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'
             .find_mut(id)
             .map(|h| std::mem::take(&mut h.buffer))
             .unwrap_or_default();
-        ctx.input = Cow::Borrowed(&[]);
+        ctx.input = ContextIn::Borrowed(&[]);
         let result = match (passthrough, taken_internal) {
-            (Some(true), _) => Some(std::mem::take(&mut buffer)),
-            (Some(false), _) => Some(Vec::new()),
+            (Some(true), _) => Some(ContextOut::Builder(std::mem::take(&mut buffer))),
+            (Some(false), _) => Some(ContextOut::Vec(Vec::new())),
             (None, Some(mut f)) => {
-                let r = f(&buffer, ctx.op);
+                let r = f(buffer.as_bytes(), ctx.op);
                 if !host.output().is_activated() || host.has_pending_fatal() {
                     if let Some(h) = host.output().find_mut(id) {
                         h.buffer = buffer;
@@ -777,7 +894,7 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'
                         *slot = Some(f);
                     }
                 }
-                r
+                r.map(ContextOut::Vec)
             }
             (None, None) => None,
         };
@@ -815,14 +932,14 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context<'
     match status {
         Status::Failure => {
             h.flags |= flags::DISABLED;
-            ctx.output = Some(std::mem::take(&mut h.buffer));
+            ctx.output = Some(ContextOut::Builder(std::mem::take(&mut h.buffer)));
             h.buffer_size = 0;
         }
         Status::NoData | Status::Success => {
             if status == Status::NoData {
                 ctx.reset();
             }
-            h.buffer.clear();
+            h.buffer.truncate(0);
             h.flags |= flags::PROCESSED;
         }
     }
@@ -881,7 +998,7 @@ fn output_op<H: OutputHost + ?Sized>(host: &mut H, op: i32, data: &[u8]) {
     let o = host.output();
     let count = o.handlers.len();
     if o.active.is_some() && count > 0 {
-        ctx.input = Cow::Borrowed(data);
+        ctx.input = ContextIn::Borrowed(data);
         if count > 1 {
             let ids: Vec<u64> = o.handlers.iter().rev().map(|h| h.id).collect();
             for id in ids {
@@ -909,10 +1026,10 @@ fn output_op<H: OutputHost + ?Sized>(host: &mut H, op: i32, data: &[u8]) {
             ctx.pass();
         }
     } else {
-        ctx.output = Some(data.to_vec());
+        ctx.output = Some(ContextOut::Vec(data.to_vec()));
     }
     if let Some(out) = ctx.output.filter(|o| !o.is_empty()) {
-        sapi_out(host, &out);
+        sapi_out(host, out.as_bytes());
     }
 }
 
@@ -948,11 +1065,9 @@ fn append_to_top<C>(o: &mut OutputStack<C>, data: &[u8]) -> bool {
     }
     let free = h.buffer_size.saturating_sub(h.buffer.len());
     if free <= data.len() {
-        let grow_int = initbuf_size(h.size);
-        let grow_buf = initbuf_size(data.len() - free);
-        h.buffer_size += grow_int.max(grow_buf);
+        grow_buffer_size(h, data.len(), free);
     }
-    h.buffer.extend_from_slice(data);
+    h.buffer.push_bytes(data);
     o.flags |= status::WRITTEN;
     true
 }
@@ -1030,7 +1145,7 @@ pub fn flush<H: OutputHost + ?Sized>(host: &mut H) -> bool {
         let o = host.output();
         let top = o.handlers.pop();
         o.detached = top;
-        write(host, &out);
+        write(host, out.as_bytes());
         let o = host.output();
         if let Some(h) = o.detached.take() {
             o.handlers.push(h);
@@ -1070,7 +1185,7 @@ pub fn clean_all<H: OutputHost + ?Sized>(host: &mut H) {
     let ids: Vec<u64> = host.output().handlers.iter().rev().map(|h| h.id).collect();
     for id in ids {
         if let Some(h) = host.output().find_mut(id) {
-            h.buffer.clear();
+            h.buffer.truncate(0);
         } else {
             continue;
         }
@@ -1086,14 +1201,11 @@ fn stack_pop<H: OutputHost + ?Sized>(host: &mut H, pop_flags: u32) -> bool {
     } else {
         "send"
     };
-    let Some((id, hflags, name, level)) = host.output().active_handler().map(|h| {
-        (
-            h.id,
-            h.flags,
-            php_runtime::message::text(&h.name).into_owned(),
-            h.level,
-        )
-    }) else {
+    let Some((id, hflags, level)) = host
+        .output()
+        .active_handler()
+        .map(|h| (h.id, h.flags, h.level))
+    else {
         if pop_flags & POP_SILENT == 0 {
             notice(
                 host,
@@ -1104,6 +1216,11 @@ fn stack_pop<H: OutputHost + ?Sized>(host: &mut H, pop_flags: u32) -> bool {
     };
     if pop_flags & POP_FORCE == 0 && hflags & flags::REMOVABLE == 0 {
         if pop_flags & POP_SILENT == 0 {
+            let name = host
+                .output()
+                .active_handler()
+                .map(|h| php_runtime::message::text(&h.name).into_owned())
+                .unwrap_or_default();
             notice(host, format!("Failed to {what} buffer of {name} ({level})"));
         }
         return false;
@@ -1129,7 +1246,7 @@ fn stack_pop<H: OutputHost + ?Sized>(host: &mut H, pop_flags: u32) -> bool {
     o.active = o.handlers.last().map(|h| h.id);
     if pop_flags & POP_DISCARD == 0 {
         if let Some(out) = ctx.output.filter(|o| !o.is_empty()) {
-            write(host, &out);
+            write(host, out.as_bytes());
         }
     }
     if let Some(handler) = orphan {
@@ -1202,31 +1319,31 @@ pub fn start<H: OutputHost + ?Sized>(
     let o = host.output();
     let h = match handler {
         StartHandler::Default => o.new_handler(
-            DEFAULT_HANDLER_NAME.as_bytes(),
+            Cow::Borrowed(DEFAULT_HANDLER_NAME.as_bytes()),
             chunk_size,
             ability | flags::INTERNAL,
             HandlerFunc::Default,
         ),
         StartHandler::DevNull => o.new_handler(
-            DEVNULL_HANDLER_NAME.as_bytes(),
+            Cow::Borrowed(DEVNULL_HANDLER_NAME.as_bytes()),
             0x4000,
             0,
             HandlerFunc::DevNull,
         ),
         StartHandler::User { name, callback } => o.new_handler(
-            &name,
+            Cow::Owned(name),
             chunk_size,
             ability | flags::USER,
             HandlerFunc::User(Some(callback)),
         ),
         StartHandler::Alias { name, callback } => o.new_handler(
-            &name,
+            Cow::Owned(name),
             chunk_size,
             ability | flags::INTERNAL,
             HandlerFunc::User(Some(callback)),
         ),
         StartHandler::Internal { name, func } => o.new_handler(
-            &name,
+            Cow::Owned(name),
             chunk_size,
             ability | flags::INTERNAL,
             HandlerFunc::Internal(Some(func)),
@@ -1361,6 +1478,64 @@ pub fn ob_get_clean_with<H: OutputHost + ?Sized, T>(
     Some(contents)
 }
 
+/// `ob_get_clean()` returning a [`ZStr`] directly with an O(1) zero-copy fast
+/// path for default buffers.
+///
+/// # Observability invariants (zero-copy fast path)
+/// When the output layer is activated (`status::ACTIVATED`), no handler is
+/// running (`o.running.is_none()`), and the active handler is the stack's top
+/// entry (`o.active == Some(h.id)`, so not detached by an in-flight
+/// `ob_flush()`) with `HandlerFunc::Default`, `flags::REMOVABLE` set, and
+/// `flags::DISABLED` clear:
+/// - `stack_pop(POP_DISCARD)` + `handler_op(FINAL | CLEAN [| START])` cannot
+///   hit `lock_error` (`o.running.is_none()`), cannot emit any notice
+///   (`flags::REMOVABLE != 0`), cannot invoke a user callback or internal
+///   hook (`HandlerFunc::Default`), cannot modify `o.flags` (empty input does
+///   not set `status::WRITTEN`, and `POP_DISCARD` suppresses `sapi_out` /
+///   `status::SENT`), and has no captured PHP callback to release.
+/// - Popping the `Handler` directly, updating `o.active`, and finishing
+///   `h.buffer` via `ZStrBuilder::finish()` (or returning `ZStr::empty()`
+///   when empty so `debug_zval_dump()` prints `string(0) "" interned`,
+///   matching C PHP's `ZVAL_EMPTY_STRING()`) transfers the heap block with
+///   `rc == 1`, zero copies, and zero extra allocations.
+/// - All other cases (custom/alias/internal/devnull handlers, non-removable,
+///   disabled, running/locked, detached, or deactivated stack) fall back to
+///   [`ob_get_clean_with`].
+pub fn ob_get_clean_zstr<H: OutputHost + ?Sized>(host: &mut H) -> Option<ZStr> {
+    let o = host.output();
+    let active_id = o.active?;
+    if o.flags & status::ACTIVATED != 0 && o.running.is_none() {
+        let can_fast_pop = o.handlers.last().is_some_and(|h| {
+            h.id == active_id
+                && matches!(h.func, HandlerFunc::Default)
+                && h.flags & flags::REMOVABLE != 0
+                && h.flags & flags::DISABLED == 0
+        });
+        if can_fast_pop {
+            let h = o.handlers.pop()?;
+            o.active = o.handlers.last().map(|top| top.id);
+            return Some(if h.buffer.is_empty() {
+                ZStr::empty()
+            } else {
+                h.buffer.finish()
+            });
+        }
+    }
+    ob_get_clean_zstr_slow(host)
+}
+
+#[cold]
+#[inline(never)]
+fn ob_get_clean_zstr_slow<H: OutputHost + ?Sized>(host: &mut H) -> Option<ZStr> {
+    ob_get_clean_with(host, |b| {
+        if b.is_empty() {
+            ZStr::empty()
+        } else {
+            ZStr::from(b)
+        }
+    })
+}
+
 /// `ob_get_contents()`.
 pub fn ob_get_contents<H: OutputHost + ?Sized>(host: &mut H) -> Option<Vec<u8>> {
     host.output().contents()
@@ -1490,3 +1665,462 @@ impl OutputHost for SimpleOutput {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fast_path_tests {
+    use std::borrow::Cow;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{
+        deactivate, flags, ob_flush, ob_get_clean_zstr, ob_get_level, ob_implicit_flush,
+        ob_list_handlers, ob_start, start, status, write, OutputHost, OutputStack, StartHandler,
+        DEFAULT_HANDLER_NAME,
+    };
+    use crate::diag::{Diagnostic, ErrorLevel};
+
+    type Cb = Rc<dyn Fn(&mut MockHost, &[u8], i32) -> Option<Vec<u8>>>;
+
+    #[derive(Default)]
+    struct MockHost {
+        stack: OutputStack<Cb>,
+        sapi: Vec<u8>,
+        diags: Vec<Diagnostic>,
+        fatal: bool,
+    }
+
+    impl OutputHost for MockHost {
+        type Callback = Cb;
+
+        fn output(&mut self) -> &mut OutputStack<Cb> {
+            &mut self.stack
+        }
+
+        fn call_handler(&mut self, callback: &mut Cb, buffer: &[u8], mode: i32) -> Option<Vec<u8>> {
+            let cb = Rc::clone(callback);
+            cb(self, buffer, mode)
+        }
+
+        fn sapi_write(&mut self, data: &[u8]) {
+            self.sapi.extend_from_slice(data);
+        }
+
+        fn has_pending_fatal(&self) -> bool {
+            self.fatal
+        }
+
+        fn report(&mut self, diagnostic: Diagnostic) {
+            if diagnostic.level.is_fatal() {
+                self.fatal = true;
+            }
+            self.diags.push(diagnostic);
+        }
+    }
+
+    #[test]
+    fn ob_get_clean_zstr_default_zero_copy_rc1_and_status_buffer_size() {
+        let mut h = MockHost::default();
+
+        // No active buffer -> None, no diagnostics.
+        assert_eq!(ob_get_clean_zstr(&mut h), None);
+        assert!(h.diags.is_empty());
+
+        // Empty default buffer -> interned empty ZStr (matches C PHP's ZVAL_EMPTY_STRING).
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        assert!(matches!(
+            h.stack.handlers.last().map(|top| &top.name),
+            Some(Cow::Borrowed(_))
+        ));
+        let empty = ob_get_clean_zstr(&mut h).expect("active empty buffer");
+        assert!(empty.is_empty());
+        assert!(empty.is_interned());
+        assert_eq!(ob_get_level(&mut h), 0);
+        assert_eq!(h.stack.status() & (status::ACTIVE | status::WRITTEN), 0);
+        assert!(h.diags.is_empty());
+
+        // Short non-empty default buffer (<= 7 bytes): not interned, rc == 1.
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        write(&mut h, b"hello");
+        let short = ob_get_clean_zstr(&mut h).expect("short buffer");
+        assert_eq!(short.as_bytes(), b"hello");
+        assert!(!short.is_interned());
+        assert_eq!(short.refcount(), 1);
+        assert_eq!(ob_get_level(&mut h), 0);
+
+        // Long default buffer (> 16 KiB): exact buffer_size growth, counted rc == 1 ZStr.
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        assert_eq!(h.stack.full_status()[0].buffer_size, 16384);
+        write(&mut h, b"prefix:");
+        let payload = vec![b'x'; 16384];
+        write(&mut h, &payload);
+        let full = h.stack.full_status();
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].name, DEFAULT_HANDLER_NAME.as_bytes());
+        assert_eq!(full[0].buffer_size, 32768);
+        assert_eq!(full[0].buffer_used, 7 + 16384);
+
+        let long = ob_get_clean_zstr(&mut h).expect("long buffer");
+        assert!(long.is_counted());
+        assert!(long.is_unique_counted());
+        assert_eq!(long.refcount(), 1);
+        assert!(!long.is_interned());
+        assert_eq!(long.len(), 7 + 16384);
+        assert!(long.as_bytes().starts_with(b"prefix:"));
+        assert!(long.as_bytes()[7..].iter().all(|&b| b == b'x'));
+        assert_eq!(ob_get_level(&mut h), 0);
+        assert_eq!(h.stack.status() & status::ACTIVE, 0);
+        assert_ne!(h.stack.status() & status::WRITTEN, 0);
+        assert_eq!(h.stack.status() & status::SENT, 0);
+        assert!(h.sapi.is_empty());
+        assert!(h.diags.is_empty());
+    }
+
+    #[test]
+    fn ob_get_clean_zstr_nested_buffers() {
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        write(&mut h, b"outer-before|");
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        write(&mut h, b"inner-content-12345");
+        assert_eq!(ob_get_level(&mut h), 2);
+        let full = h.stack.full_status();
+        assert_eq!(full.len(), 2);
+        assert_eq!(full[0].level, 0);
+        assert_eq!(full[1].level, 1);
+        assert_eq!(full[0].buffer_size, 16384);
+        assert_eq!(full[1].buffer_size, 16384);
+
+        let inner = ob_get_clean_zstr(&mut h).expect("inner");
+        assert_eq!(inner.as_bytes(), b"inner-content-12345");
+        assert!(inner.is_unique_counted());
+        assert_eq!(inner.refcount(), 1);
+        assert_eq!(ob_get_level(&mut h), 1);
+
+        write(&mut h, b"outer-after");
+        let outer = ob_get_clean_zstr(&mut h).expect("outer");
+        assert_eq!(outer.as_bytes(), b"outer-before|outer-after");
+        assert!(outer.is_unique_counted());
+        assert_eq!(outer.refcount(), 1);
+        assert_eq!(ob_get_level(&mut h), 0);
+        assert!(h.sapi.is_empty());
+        assert!(h.diags.is_empty());
+    }
+
+    #[test]
+    fn ob_get_clean_zstr_chunked_buffers() {
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            16,
+            i64::from(flags::STDFLAGS),
+        ));
+        assert_eq!(h.stack.active_status().expect("status").buffer_size, 4096);
+        // Below chunk_size (10 < 16): buffered, returned zero-copy with rc == 1.
+        write(&mut h, b"0123456789");
+        assert!(h.sapi.is_empty());
+        let s = ob_get_clean_zstr(&mut h).expect("chunked below limit");
+        assert_eq!(s.as_bytes(), b"0123456789");
+        assert!(s.is_unique_counted());
+        assert_eq!(s.refcount(), 1);
+        assert!(h.sapi.is_empty());
+
+        // Reaching chunk_size flushes to SAPI; remaining tail is returned by ob_get_clean_zstr.
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            12,
+            i64::from(flags::STDFLAGS),
+        ));
+        write(&mut h, b"twelve-bytes");
+        assert_eq!(h.sapi, b"twelve-bytes");
+        write(&mut h, b"tail-bytes");
+        let tail = ob_get_clean_zstr(&mut h).expect("chunked tail");
+        assert_eq!(tail.as_bytes(), b"tail-bytes");
+        assert!(tail.is_unique_counted());
+        assert_eq!(tail.refcount(), 1);
+        assert_eq!(ob_get_level(&mut h), 0);
+        assert_eq!(h.sapi, b"twelve-bytes");
+    }
+
+    #[test]
+    fn ob_get_clean_zstr_bails_out_for_custom_internal_and_devnull_handlers() {
+        // 1. Custom user callback must still be invoked with FINAL | CLEAN | START.
+        let calls: Rc<RefCell<Vec<(Vec<u8>, i32)>>> = Rc::default();
+        let calls_log = Rc::clone(&calls);
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::User {
+                name: b"custom_cb".to_vec(),
+                callback: Rc::new(move |_, buf, mode| {
+                    calls_log.borrow_mut().push((buf.to_vec(), mode));
+                    Some(Vec::new())
+                }),
+            },
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        assert!(matches!(
+            h.stack.handlers.last().map(|top| &top.name),
+            Some(Cow::Owned(_))
+        ));
+        assert_eq!(ob_list_handlers(&mut h), vec![b"custom_cb".to_vec()]);
+        write(&mut h, b"custom payload");
+        let s = ob_get_clean_zstr(&mut h).expect("custom");
+        assert_eq!(s.as_bytes(), b"custom payload");
+        assert_eq!(s.refcount(), 1);
+        assert_eq!(ob_get_level(&mut h), 0);
+        assert_eq!(
+            *calls.borrow(),
+            vec![(
+                b"custom payload".to_vec(),
+                flags::FINAL | flags::CLEAN | flags::START
+            )]
+        );
+
+        // 2. Internal handler must still run on discard.
+        let internal_ran = Rc::new(RefCell::new(false));
+        let internal_flag = Rc::clone(&internal_ran);
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Internal {
+                name: b"internal_h".to_vec(),
+                func: Box::new(move |_, mode| {
+                    *internal_flag.borrow_mut() = mode & (flags::FINAL | flags::CLEAN) != 0;
+                    Some(Vec::new())
+                }),
+            },
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        write(&mut h, b"internal payload");
+        let s = ob_get_clean_zstr(&mut h).expect("internal");
+        assert_eq!(s.as_bytes(), b"internal payload");
+        assert!(*internal_ran.borrow());
+        assert_eq!(ob_get_level(&mut h), 0);
+
+        // 3. DevNull handler (non-removable) bails out cleanly.
+        let mut h = MockHost::default();
+        assert!(start(&mut h, StartHandler::DevNull, 0, 0));
+        write(&mut h, b"ignored");
+        let s = ob_get_clean_zstr(&mut h).expect("devnull contents");
+        assert_eq!(s.as_bytes(), b"ignored");
+        assert_eq!(ob_get_level(&mut h), 1);
+        assert_eq!(h.diags.len(), 2);
+    }
+
+    #[test]
+    fn ob_get_clean_zstr_bails_out_for_non_removable_disabled_and_running() {
+        // 1. Non-removable default handler returns contents, emits notices, stays on stack.
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::CLEANABLE | flags::FLUSHABLE),
+        ));
+        write(&mut h, b"sticky buffer");
+        let s = ob_get_clean_zstr(&mut h).expect("non-removable still returns contents");
+        assert_eq!(s.as_bytes(), b"sticky buffer");
+        assert_eq!(ob_get_level(&mut h), 1);
+        assert_eq!(h.diags.len(), 2);
+        assert_eq!(h.diags[0].level, ErrorLevel::NOTICE);
+        assert_eq!(
+            h.diags[0].message,
+            "Failed to discard buffer of default output handler (0)"
+        );
+        assert_eq!(h.diags[1].level, ErrorLevel::NOTICE);
+        assert_eq!(
+            h.diags[1].message,
+            "Failed to delete buffer of default output handler (0)"
+        );
+
+        // 2. Disabled handler pops cleanly without calling callback again.
+        let count = Rc::new(RefCell::new(0usize));
+        let count_cb = Rc::clone(&count);
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::User {
+                name: b"failing_cb".to_vec(),
+                callback: Rc::new(move |_, _, _| {
+                    *count_cb.borrow_mut() += 1;
+                    None
+                }),
+            },
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        write(&mut h, b"first");
+        assert!(ob_flush(&mut h));
+        assert_eq!(*count.borrow(), 1);
+        assert_ne!(
+            h.stack.active_status().expect("disabled").flags & flags::DISABLED,
+            0
+        );
+        let s = ob_get_clean_zstr(&mut h).expect("disabled buffer");
+        assert!(s.is_empty());
+        assert!(s.is_interned());
+        assert_eq!(*count.borrow(), 1);
+        assert_eq!(ob_get_level(&mut h), 0);
+
+        // 3. Running handler: ob_get_clean_zstr triggers fatal lock error and deactivates.
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::User {
+                name: b"reenter".to_vec(),
+                callback: Rc::new(|host, _, _| {
+                    let _ = ob_get_clean_zstr(host);
+                    Some(Vec::new())
+                }),
+            },
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        write(&mut h, b"trigger");
+        let _ = ob_flush(&mut h);
+        assert!(h.fatal);
+        assert!(!h.stack.is_activated());
+        assert!(h
+            .diags
+            .iter()
+            .any(|d| d.level == ErrorLevel::ERROR
+                && d.message.contains("Cannot use output buffering")));
+
+        // 4. Deactivated stack returns None without notices.
+        h.diags.clear();
+        assert_eq!(ob_get_clean_zstr(&mut h), None);
+        assert!(h.diags.is_empty());
+    }
+
+    #[test]
+    fn try_append_plain_growth_implicit_flush_and_chunk_boundary() {
+        let mut h = MockHost::default();
+
+        // Empty stack -> false.
+        assert!(!h.stack.try_append_plain(b"abc"));
+
+        // Default buffer with chunk_size == 0.
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        // Empty write on unallocated ZStrBuilder succeeds without setting WRITTEN.
+        assert!(h.stack.try_append_plain(b""));
+        assert_eq!(h.stack.status() & status::WRITTEN, 0);
+        assert_eq!(h.stack.length(), Some(0));
+
+        assert!(h.stack.try_append_plain(b"hello world"));
+        assert_ne!(h.stack.status() & status::WRITTEN, 0);
+        assert_eq!(h.stack.length(), Some(11));
+        assert_eq!(h.stack.active_status().expect("status").buffer_size, 16384);
+
+        // Growth across initial 16384 boundary matches exact initbuf_size formula.
+        let big = vec![b'a'; 16384];
+        assert!(h.stack.try_append_plain(&big));
+        let st = h.stack.active_status().expect("status after grow");
+        assert_eq!(st.buffer_size, 32768);
+        assert_eq!(st.buffer_used, 11 + 16384);
+
+        // Implicit flush enabled -> false, disabled again -> true.
+        ob_implicit_flush(&mut h, true);
+        assert!(!h.stack.try_append_plain(b"x"));
+        ob_implicit_flush(&mut h, false);
+        assert!(h.stack.try_append_plain(b"x"));
+        assert_eq!(h.stack.length(), Some(11 + 16384 + 1));
+
+        // Chunk boundary: len + bytes.len() < chunk_size succeeds; >= chunk_size returns false.
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            5,
+            i64::from(flags::STDFLAGS),
+        ));
+        assert!(h.stack.try_append_plain(b"ab"));
+        assert!(h.stack.try_append_plain(b"cd"));
+        assert!(!h.stack.try_append_plain(b"e"));
+        assert!(!h.stack.try_append_plain(b"ef"));
+        assert_eq!(h.stack.contents().as_deref(), Some(&b"abcd"[..]));
+    }
+
+    #[test]
+    fn try_append_plain_running_disabled_and_deactivated_guards() {
+        // Running handler guard: try_append_plain must return false so PRODUCED_OUTPUT fires.
+        let plain_inside_running = Rc::new(RefCell::new(true));
+        let plain_flag = Rc::clone(&plain_inside_running);
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::User {
+                name: b"runner".to_vec(),
+                callback: Rc::new(move |host, buf, _| {
+                    *plain_flag.borrow_mut() = host.stack.try_append_plain(b"nope");
+                    write(host, b"oops");
+                    Some(buf.to_vec())
+                }),
+            },
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        assert!(h.stack.try_append_plain(b"body"));
+        assert!(ob_flush(&mut h));
+        assert!(!*plain_inside_running.borrow());
+        assert!(h.diags.iter().any(|d| d.level == ErrorLevel::DEPRECATED
+            && d.message
+                .contains("Producing output from user output handler runner")));
+
+        // Disabled handler guard: try_append_plain must return false.
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::User {
+                name: b"dis".to_vec(),
+                callback: Rc::new(|_, _, _| None),
+            },
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        assert!(ob_flush(&mut h));
+        assert!(!h.stack.try_append_plain(b"bypass"));
+
+        // Deactivated stack guard: try_append_plain must return false.
+        let mut h = MockHost::default();
+        assert!(ob_start(
+            &mut h,
+            StartHandler::Default,
+            0,
+            i64::from(flags::STDFLAGS),
+        ));
+        deactivate(&mut h);
+        assert!(!h.stack.try_append_plain(b"after_deactivate"));
+    }
+}

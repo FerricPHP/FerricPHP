@@ -35,10 +35,30 @@ impl Vm {
     /// `ub_write` does: its bailout is left in `pending_throw`, which the
     /// op or function that wrote raises, so the script stops in the
     /// statement that wrote and not at the VM's next safe point.
+    ///
+    /// # Observability invariants (buffered fast path)
+    /// When [`OutputStack::try_append_plain`] returns `true`, the bytes are
+    /// appended directly into the active top buffer without invoking any SAPI
+    /// write, `send_headers()` / `header_register_callback()`, or user output
+    /// handler, so `connection::aborted()` cannot fire during this write and
+    /// `pending_throw` cannot be set. All other cases (empty OB stack, chunk
+    /// flush, disabled/running handler, implicit flush, deactivated stack)
+    /// take `Self::echo_slow`, preserving `headers_sent`, header callbacks,
+    /// chunk flushes, `PRODUCED_OUTPUT`, and `connection::aborted()`.
+    #[inline]
     pub fn echo(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
         }
+        if self.output.try_append_plain(data) {
+            return;
+        }
+        self.echo_slow(data);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn echo_slow(&mut self, data: &[u8]) {
         php_support::output::write(self, data);
         if php_runtime::hint::unexpected(php_sapi::connection::aborted()) {
             self.finish_abort_in_write();

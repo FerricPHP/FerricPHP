@@ -1881,6 +1881,65 @@ unsafe fn op_string<const T: u8>(
     }
 }
 
+/// Cold error cleanup for `ZEND_ROPE_END`: drops the `count` already-filled
+/// rope slots before propagating a conversion exception.
+///
+/// # Safety
+/// `rope[0..count]` must be initialized `ZStr` slots.
+#[cold]
+#[inline(never)]
+unsafe fn rope_drop_prefix(rope: *mut ZStr, count: usize) {
+    // SAFETY: caller guarantees `rope[0..count]` are initialized `ZStr` slots.
+    unsafe {
+        for i in 0..count {
+            ptr::drop_in_place(rope.add(i));
+        }
+    }
+}
+
+/// Joins `rope[0..=n]` by extending `rope[0]` in place when it is uniquely
+/// owned (`is_unique_counted()`) and already has capacity for all parts.
+///
+/// # Observability invariants
+/// - `rope[0].is_unique_counted()` proves `refcount == 1`, so no other PHP
+///   variable, constant, or slot in `rope[1..=n]` can alias `rope[0]`.
+/// - The returned string keeps `refcount == 1` (not interned), matching C
+///   PHP's fresh `zend_string_alloc(len, 0)` even under `debug_zval_dump()`.
+/// - `ZStr::extend_exact` invalidates any cached hash (writing capacity into
+///   `OFF_HASH`) whenever non-empty bytes are appended, and updates
+///   `F_VALID_UTF8`/`F_LOWER` across the appended parts; `mark_valid_utf8()`
+///   restores `F_VALID_UTF8` when `all_valid_utf8` holds (covering inline
+///   non-ASCII valid UTF-8 parts).
+/// - Because `len == rope[0].len() || len <= rope[0].realloc_room()`,
+///   `extend_exact` never reallocates, avoiding extra allocations and copies
+///   of `rope[0]` while keeping memory usage within the existing block.
+///
+/// # Safety
+/// `rope` must point to `n + 1` initialized `ZStr` slots, `rope[0]` must be
+/// uniquely counted, and the sum of part lengths must either equal
+/// `rope[0].len()` or fit in `rope[0].realloc_room()`. Consumes all `n + 1`
+/// slots (moves slot `0` into the result and drops slots `1..=n`).
+#[cold]
+#[inline(never)]
+unsafe fn rope_extend_in_place(rope: *mut ZStr, n: usize, all_valid_utf8: bool) -> ZStr {
+    // SAFETY: caller guarantees `rope[0..=n]` are initialized and `rope[0]`
+    // is uniquely owned (so it cannot alias any slot in `rope[1..=n]`).
+    unsafe {
+        let mut r = ptr::read(rope);
+        for i in 1..=n {
+            let p = &*rope.add(i);
+            if !p.is_empty() {
+                r.extend_exact(p);
+            }
+            ptr::drop_in_place(rope.add(i));
+        }
+        if all_valid_utf8 {
+            r.mark_valid_utf8();
+        }
+        r
+    }
+}
+
 /// `ZEND_ROPE_INIT` (`END` 0), `ZEND_ROPE_ADD` (1), `ZEND_ROPE_END` (2): part
 /// `extended_value` of the rope (string pointers kept in the temporary's
 /// slots) set; the end joins the parts into the result.
@@ -1915,9 +1974,7 @@ unsafe fn zend_rope_handler<const T2: u8, const KIND: u8>(
             Ok(s) => ptr::write(rope.add(n), s),
             Err(e) => {
                 if KIND == 2 {
-                    for i in 0..n {
-                        ptr::drop_in_place(rope.add(i));
-                    }
+                    rope_drop_prefix(rope, n);
                 } else {
                     // C's part is written even when the conversion threw
                     // (`zval_get_string_func`'s string): the rope's live
@@ -1931,16 +1988,33 @@ unsafe fn zend_rope_handler<const T2: u8, const KIND: u8>(
             return next(opline);
         }
         let parts = std::slice::from_raw_parts(rope, n + 1);
-        // The measured length allocated once, a copy per part.
-        let len = parts.iter().map(ZStr::len).sum();
-        let r = ZStr::fill_exact(len, false, |w| {
-            for p in parts {
-                w.push(p.as_bytes());
+        // The measured length allocated once, a copy per part, propagating
+        // `F_VALID_UTF8` across all parts (`ZSTR_COPYABLE_CONCAT_PROPERTIES`).
+        let mut len: usize = 0;
+        let mut all_valid_utf8 = true;
+        for p in parts {
+            len += p.len();
+            if all_valid_utf8 && !p.is_valid_utf8() {
+                all_valid_utf8 = false;
             }
-        });
-        for i in 0..=n {
-            ptr::drop_in_place(rope.add(i));
         }
+        let r = if parts[0].is_unique_counted()
+            && (len == parts[0].len() || len <= parts[0].realloc_room())
+        {
+            // `parts[0]` is uniquely counted (`rc == 1`, cannot alias
+            // `parts[1..=n]`) and fits `len` in place without reallocation.
+            rope_extend_in_place(rope, n, all_valid_utf8)
+        } else {
+            let r = ZStr::fill_exact(len, all_valid_utf8, |w| {
+                for p in parts {
+                    w.push(p.as_bytes());
+                }
+            });
+            for i in 0..=n {
+                ptr::drop_in_place(rope.add(i));
+            }
+            r
+        };
         ptr::write(ex_var(ex, (*opline).result), Value::Str(r));
         next(opline)
     }
@@ -18548,8 +18622,72 @@ unsafe fn zend_assign_slow<const T1: u8, const T2: u8>(
     }
 }
 
+/// Formats `n` into a stack buffer and writes it through the output layer,
+/// avoiding a `ZStr` allocation on `echo $int`.
+#[inline(never)]
+fn echo_int(vm: &mut Vm, n: i64) {
+    let mut buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+    let bytes = php_runtime::string::format_long(n, &mut buf);
+    vm.echo(bytes);
+}
+
+/// Cold path of `ZEND_ECHO` for non-string, non-int operands (undefined CVs,
+/// floats, bools, nulls, objects with `__toString()`, arrays, references).
+///
+/// # Safety
+/// `z` must be the live operand of `opline` of type `op1_type`, and `ex` must
+/// be the active frame with `(*ex).opline` set to `opline`.
+#[cold]
+#[inline(never)]
+unsafe fn zend_echo_other(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    op1_type: u8,
+    z: *mut Value,
+) -> VmResult<()> {
+    // SAFETY: caller guarantees `z` is `opline`'s operand of type `op1_type`.
+    unsafe {
+        if op1_type == IS_CV && (*z).is_undef() {
+            zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+        } else {
+            // `zval_get_string_func`.
+            (*ex).opline = opline.cast();
+            let s = match vm.to_zstr(&*z) {
+                Ok(s) => s,
+                Err(t) => {
+                    free_op_dyn(op1_type, z);
+                    return Err(t);
+                }
+            };
+            if !s.is_empty() {
+                vm.echo(s.as_bytes());
+            }
+        }
+        free_op_dyn(op1_type, z);
+        if vm.pending_throw.is_some() {
+            (*ex).opline = opline.cast();
+            vm.take_pending_throw()?;
+        }
+        Ok(())
+    }
+}
+
 /// `ZEND_ECHO`: the operand written as a string (`zend_write`), an
 /// undefined compiled variable warned about.
+///
+/// # Observability invariants
+/// - `(*ex).opline` is saved before any buffer growth (for `memory_limit`
+///   fatal line numbers), SAPI header send (`headers_sent($file, $line)`),
+///   `IS_CV` undef warning, or `__toString()`.
+/// - `Kind::Str` appends directly into the active top OB buffer via
+///   `try_append_plain` without touching `connection::aborted()` or
+///   `pending_throw`; empty stacks, chunk flushes, implicit flush, disabled
+///   handlers, and `o.running.is_some()` (`PRODUCED_OUTPUT` deprecation)
+///   fall through to `vm.echo_slow` and check `pending_throw`.
+/// - `Kind::Int` formats into a stack `[u8; LONG_MAX_LEN]` buffer via
+///   `echo_int`, avoiding `vm.to_zstr` allocation while preserving `free_op`
+///   and `pending_throw`.
 #[inline(always)]
 unsafe fn zend_echo_handler<const T1: u8>(
     vm: &mut Vm,
@@ -18562,28 +18700,19 @@ unsafe fn zend_echo_handler<const T1: u8>(
         (*ex).opline = opline.cast();
         let z = operand::<T1>(ex, opline, (*opline).op1);
         if let php_runtime::Kind::Str(s) = (*z).kind() {
-            if !s.is_empty() {
-                vm.echo(s.as_bytes());
+            let bytes = s.as_bytes();
+            if bytes.is_empty() || vm.output.try_append_plain(bytes) {
+                free_op::<T1>(z);
+                return next(opline);
             }
-        } else if T1 == IS_CV && (*z).is_undef() {
-            zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+            vm.echo_slow(bytes);
+        } else if let php_runtime::Kind::Int(n) = (*z).kind() {
+            echo_int(vm, *n);
         } else {
-            // `zval_get_string_func`.
-            (*ex).opline = opline.cast();
-            let s = match vm.to_zstr(&*z) {
-                Ok(s) => s,
-                Err(t) => {
-                    free_op::<T1>(z);
-                    return Err(t);
-                }
-            };
-            if !s.is_empty() {
-                vm.echo(s.as_bytes());
-            }
+            zend_echo_other(vm, ex, opline, T1, z)?;
+            return next(opline);
         }
-        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
-            zval_ptr_dtor_nogc(zval_take(z));
-        }
+        free_op::<T1>(z);
         // `ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION`: an output handler's throw.
         if vm.pending_throw.is_some() {
             std::hint::cold_path();

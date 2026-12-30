@@ -289,9 +289,9 @@ fn ob_start(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn ob_get_clean(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    let r = ob::ob_get_clean_with(vm, |b| sv(b));
+    let r = ob::ob_get_clean_zstr(vm);
     vm.take_pending_throw()?;
-    Ok(r.unwrap_or(Value::Bool(false)))
+    Ok(r.map_or(Value::Bool(false), Value::Str))
 }
 
 fn ob_get_flush(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
