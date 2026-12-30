@@ -269,8 +269,7 @@ unsafe fn precompute_walk(
             // xslt.c xsltParseTemplateContent: an element whose prefix is
             // an extension prefix of the stylesheet is an extension
             // element, precomputed by xsltStylePreCompute.
-            if mark_ext
-                && !top_level
+            let extension = !top_level
                 && foreign
                 && !(*cur).ns.is_null()
                 && crate::libxml2::xslt::stylesheet::check_ext_prefix(
@@ -282,9 +281,12 @@ unsafe fn precompute_walk(
                             (*(*cur).ns).prefix as *const c_char,
                         )
                     },
-                )
-            {
+                );
+            if mark_ext && extension {
                 crate::libxml2::abi::exports_xslt_compile::xsltStylePreCompute(style, cur);
+            }
+            if foreign && !top_level && !extension {
+                literal_attribute_templates(style, cur);
             }
             if mark_ext && !top_level && is_xslt_namespace(cur) && is_template_content(cur) {
                 crate::libxml2::abi::exports_xslt_compile::xsltStylePreCompute(style, cur);
@@ -324,6 +326,72 @@ unsafe fn precompute_walk(
             }
         }
         cur = unsafe { (*cur).next };
+    }
+}
+
+/// Check the attribute value templates of a literal result element, as
+/// attrvt.c xsltCompileAttr does when it compiles them: at the first fault of
+/// one the rest of it is left out. An unmatched right brace is reported and
+/// not counted as an error, as there.
+///
+/// # SAFETY
+///
+/// - `style` must be valid; `node` a valid element.
+unsafe fn literal_attribute_templates(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
+    use crate::libxml2::xslt::plan::{scan, Token};
+    let mut attr = (*node).properties;
+    while !attr.is_null() {
+        let text = (*attr).children;
+        let cur = attr;
+        attr = (*attr).next;
+        if text.is_null() {
+            continue;
+        }
+        let fault = |what: &[u8]| {
+            let mut m = b"Attribute '".to_vec();
+            m.extend_from_slice(core::ffi::CStr::from_ptr((*cur).name.cast()).to_bytes());
+            m.extend_from_slice(b"': ");
+            m.extend_from_slice(what);
+            crate::libxml2::xslt::errors::transform_error_msg(ptr::null_mut(), style, node, &m);
+        };
+        if (*text).type_ != XML_TEXT_NODE as c_int || !(*text).next.is_null() {
+            fault(b"The content is expected to be a single text node when compiling an AVT.\n");
+            (*style).errors += 1;
+            continue;
+        }
+        if (*text).content.is_null() {
+            continue;
+        }
+        let value = core::ffi::CStr::from_ptr((*text).content.cast()).to_bytes();
+        scan(value, |token| match token {
+            Token::Text(_) | Token::Expr([]) => true,
+            Token::Unmatched(brace, _) => {
+                fault(format!("The AVT has an unmatched '{}'.\n", char::from(brace)).as_bytes());
+                if brace == b'{' {
+                    (*style).errors += 1;
+                }
+                false
+            }
+            Token::Expr(expr) => {
+                let source = String::from_utf8_lossy(expr);
+                // As in validate_one_select: tried as a stream first.
+                if crate::libxml2::xml::xpath::stream::try_stream_compile(ptr::null(), &source)
+                    .is_some()
+                {
+                    return true;
+                }
+                let Err(error) = crate::libxml2::xml::xpath::compile_result(&source) else {
+                    return true;
+                };
+                report_xpath_parse_error(&error);
+                let mut m = b"Failed to compile the expression '".to_vec();
+                m.extend_from_slice(expr);
+                m.extend_from_slice(b"' in the AVT.\n");
+                fault(&m);
+                (*style).errors += 1;
+                false
+            }
+        });
     }
 }
 
@@ -742,10 +810,8 @@ unsafe fn validate_one_select(style: *mut _xsltStylesheet, inst: *mut _xmlNode) 
         unsafe { (*style).errors += 1 };
         return;
     }
-    let s = String::from_utf8_lossy(unsafe {
-        core::ffi::CStr::from_ptr(prop.cast()).to_bytes()
-    })
-    .into_owned();
+    let s = String::from_utf8_lossy(unsafe { core::ffi::CStr::from_ptr(prop.cast()).to_bytes() })
+        .into_owned();
     // xsltXPathCompileFlags compiles on the stylesheet's XPath context,
     // which has no namespaces: libxml2 2.9.14 first tries the expression as
     // a streamable pattern ("a|", which XPath rejects, is one).
@@ -851,7 +917,6 @@ pub(crate) fn report_xpath_compile_error(message: &str) {
         libc::write(2, xerr.as_ptr() as *const libc::c_void, xerr.len());
     }
 }
-
 
 /// The error of an expression that `compile_result` refused.
 pub(crate) fn report_xpath_parse_error(error: &crate::libxml2::xml::xpath::parser::ParseError) {
@@ -1589,11 +1654,7 @@ pub unsafe fn is_xslt_element(node: *mut _xmlNode, name: &str) -> bool {
     if node.is_null() || (*node).type_ != XML_ELEMENT_NODE as c_int {
         return false;
     }
-    let ns = get_element_ns(node);
-    if ns.as_deref() != Some(XSLT_NAMESPACE) {
-        return false;
-    }
-    get_element_name(node).as_deref() == Some(name)
+    is_xslt_namespace(node) && crate::libxml2::xml::string::xmlstr_is((*node).name, name.as_bytes())
 }
 
 /// Check whether a node is in the XSLT namespace.
@@ -1605,7 +1666,8 @@ pub unsafe fn is_xslt_namespace(node: *mut _xmlNode) -> bool {
     if node.is_null() || (*node).type_ != XML_ELEMENT_NODE as c_int {
         return false;
     }
-    get_element_ns(node).as_deref() == Some(XSLT_NAMESPACE)
+    let ns = (*node).ns;
+    !ns.is_null() && crate::libxml2::xml::string::xmlstr_is((*ns).href, XSLT_NAMESPACE.as_bytes())
 }
 
 /// Get the namespace URI of an element as a String.

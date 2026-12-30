@@ -420,6 +420,12 @@ impl ObjMap {
         n.map(Node::wrap)
     }
 
+    /// The handle of a node of the collection's own tree.
+    fn near(&self, n: Option<N>) -> Option<Node> {
+        let base = self.base.as_ref()?;
+        n.map(|n| base.near(n))
+    }
+
     /// `handler->get_item`.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn item(&self, index: i64) -> DomResult<Option<Node>> {
@@ -453,7 +459,7 @@ impl ObjMap {
                 let item = usize::try_from(index)
                     .ok()
                     .and_then(|i| nodep.attr_iter().nth(i));
-                Ok(Self::wrap(item))
+                Ok(self.near(item))
             }
             MapKind::ChildNodes => {
                 if index < 0 {
@@ -568,7 +574,10 @@ impl ObjMap {
         let Some(n) = item else {
             return Ok(None);
         };
-        let obj = Node::try_wrap(n)?;
+        let Some(base) = &self.base else {
+            return Ok(None);
+        };
+        let obj = base.try_near(n)?;
         self.cache_obj(&obj, n, index);
         Ok(Some(obj))
     }
@@ -597,7 +606,7 @@ impl ObjMap {
                 let p = unsafe { ffi::xmlHashLookup(ht, c.as_ptr().cast()) };
                 Self::wrap(notation_node(Some(nodep), p))
             }
-            MapKind::Attributes => self.prop_named(nodep, named, ns).map(Node::wrap),
+            MapKind::Attributes => self.near(self.prop_named(nodep, named, ns)),
             _ => None,
         }
     }
@@ -927,7 +936,7 @@ impl CollectionIter {
                 && matches!(self.map.kind, MapKind::Attributes | MapKind::ChildNodes);
             if legacy_linked {
                 self.current = match n.next() {
-                    Some(nx) => Some(Node::try_wrap(nx)?),
+                    Some(nx) => Some(cur.try_near(nx)?),
                     None => None,
                 };
             } else {

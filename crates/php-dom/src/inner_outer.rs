@@ -16,12 +16,13 @@ use crate::lexbor::Fragment;
 use crate::ns::{ns_is_fast, HTML_TOKEN};
 use crate::object::{Node, QuirksMode};
 use crate::raw::N;
+use php_runtime::ZStr;
 
 /// `XML_PARSE_IGNORE_ENC`.
 const XML_PARSE_IGNORE_ENC: c_int = 1 << 21;
 
 /// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-serializing-algorithm-steps>.
-fn fragment_serialize(this: &Node, node: N) -> DomResult<Vec<u8>> {
+fn fragment_serialize(this: &Node, node: N) -> DomResult<ZStr> {
     let private = this.doc_ref().and_then(|d| d.private_data());
     let is_html = node
         .doc()
@@ -29,20 +30,20 @@ fn fragment_serialize(this: &Node, node: N) -> DomResult<Vec<u8>> {
     if is_html {
         let mut s = Html5Serializer::new(private.as_deref());
         s.serialize(node);
-        Ok(s.finish())
+        Ok(ZStr::from(s.finish()))
     } else {
         crate::xml_serializer::fragment_serialize(node, private.as_ref())
     }
 }
 
 /// `$innerHTML`.
-pub(crate) fn inner_html(n: &Node) -> DomResult<Vec<u8>> {
+pub(crate) fn inner_html(n: &Node) -> DomResult<ZStr> {
     let node = n.prop_node()?;
     fragment_serialize(n, node)
 }
 
 /// `$outerHTML`.
-pub(crate) fn outer_html(n: &Node) -> DomResult<Vec<u8>> {
+pub(crate) fn outer_html(n: &Node) -> DomResult<ZStr> {
     let this = n.prop_node()?;
     // 1. Let element be a fictional node whose only child is this.
     // SAFETY: an all-zero xmlNode is a valid empty node record.

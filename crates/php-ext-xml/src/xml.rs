@@ -3,21 +3,27 @@
 //! `ext/xml`: the `XMLParser` class and the `xml_*()` functions over
 //! `php_libxml::xml`.
 //!
-//! Handlers are stored per parser as PHP callables or — for method names
-//! resolved against the object given to the deprecated `xml_set_object()`
-//! — as `(object, method)` pairs that follow the object when it is
-//! swapped, exactly like the C extension's `calling_scope == NULL` trick.
+//! Handlers are resolved when they are set, like the C extension's
+//! `zend_fcall_info_cache`s: a PHP callable in the scope that sets it, or a
+//! method name on the object given to the deprecated `xml_set_object()`,
+//! which follows the object when it is swapped (the C extension's
+//! `calling_scope == NULL` trick).
 
 use php_runtime::{Kind, KindMut, Owned};
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use php_libxml::xml::{
-    error_string, HandlerKind, OptionValue, StructEntry, StructSink, StructValue, XmlError,
-    XmlHandlers, XmlOption, XmlParser, ERROR_CONSTANTS, OPTION_CONSTANTS, XML_SAX_IMPL,
+    error_string, Attributes, HandlerKind, OptionValue, StructEntry, StructSink, StructValue,
+    XmlError, XmlHandlers, XmlOption, XmlParser, ERROR_CONSTANTS, OPTION_CONSTANTS, XML_SAX_IMPL,
 };
 use php_runtime::{ArrayKey, HashTable, Lent, Obj, PhpRef, Value, ZArray, ZStr};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
+use php_vm::func::Method;
+use php_vm::gc::GcVisitor;
+use php_vm::vm::{PendingCall, PlainClosure};
 use php_vm::{object, Throw, Vm};
 
 /// Handler kinds in `xml_parser` field order (the order `xml_set_object()`
@@ -39,18 +45,125 @@ fn slot(kind: HandlerKind) -> usize {
     KINDS.iter().position(|k| *k == kind).unwrap_or(0)
 }
 
-/// A registered handler.
-#[derive(Clone)]
-enum Handler {
-    /// A proper PHP callable.
-    Callable(Value),
-    /// A method name resolved on the `xml_set_object()` object.
-    Method {
-        /// The object.
-        object: Obj,
-        /// The method's declared name.
-        name: ZStr,
-    },
+/// A registered handler: a `zend_fcall_info_cache`, resolved when the
+/// handler is set and called as it is for every event.
+struct Handler {
+    call: Call,
+    /// The objects [`Call::Plain`] holds, for the cycle collector.
+    held: Vec<Held>,
+    /// Set for a method named by a string (`xml_set_object()`).
+    method: Option<ObjectMethod>,
+}
+
+/// What a [`Handler`] calls.
+enum Call {
+    /// A closure, plain user function or method.
+    Plain(PlainClosure),
+    /// Anything else that resolves.
+    Prepared(Box<PendingCall>),
+    /// A callable resolved by each call.
+    Dynamic(Value),
+}
+
+/// A method looked up on the parser's object by its name.
+struct ObjectMethod {
+    /// The object, by its address: the call holds it.
+    object: NonNull<()>,
+    /// The object where the call does not hold it (a static method).
+    keep: Option<Obj>,
+    /// The method's declared name.
+    name: ZStr,
+}
+
+/// An object the [`PlainClosure`] beside it holds a handle of; this is not
+/// another one, so `debug_zval_dump()` counts what php-src's cache holds.
+struct Held(ManuallyDrop<Obj>);
+
+impl Held {
+    fn of(object: &Obj) -> Self {
+        // SAFETY: the copy is never dropped or handed out, and is only looked
+        // at while the closure that owns a counted handle lives (`Handler`
+        // keeps both, neither changed after it is made).
+        Self(ManuallyDrop::new(unsafe { std::ptr::read(object) }))
+    }
+}
+
+impl Handler {
+    /// `Z_PARAM_FUNC` of a value already found callable.
+    fn callable(vm: &mut Vm, v: &Value) -> VmResult<Self> {
+        Ok(match vm.prepare_call_value(v)? {
+            Some(call) => Self::settle(vm, call, Some(v)),
+            None => Self {
+                call: Call::Dynamic(v.clone()),
+                held: Vec::new(),
+                method: None,
+            },
+        })
+    }
+
+    /// The handler for a resolved call, of `callable` if there is one.
+    fn settle(vm: &Vm, call: PendingCall, callable: Option<&Value>) -> Self {
+        let objects = [call.this.as_ref(), call.closure.as_ref()];
+        let counts = objects.map(|o| o.map_or(0, Obj::refcount));
+        let plain = callable
+            .filter(|v| matches!(v.kind(), Kind::Object(_)))
+            .and_then(|v| vm.prepare_plain_closure(v))
+            .or_else(|| vm.plain_call_of(&call));
+        let Some(plain) = plain else {
+            return Self {
+                call: Call::Prepared(Box::new(call)),
+                held: Vec::new(),
+                method: None,
+            };
+        };
+        // Only what the closure took a handle of may be reported as its own.
+        let held = objects
+            .into_iter()
+            .zip(counts)
+            .filter_map(|(o, before)| o.filter(|o| o.refcount() > before))
+            .map(Held::of)
+            .collect();
+        Self {
+            call: Call::Plain(plain),
+            held,
+            method: None,
+        }
+    }
+
+    /// `php_xml_check_string_method_arg()`'s cache: `m` of `object`,
+    /// whatever its visibility.
+    fn method(vm: &Vm, object: &Obj, m: &Method) -> Self {
+        let is_static = m.is_static();
+        let call = PendingCall {
+            this: (!is_static).then(|| object.clone()),
+            scope: Some(m.scope()),
+            called: Some(object::class_of(object).clone()),
+            ..PendingCall::new(m.func.clone())
+        };
+        let mut h = Self::settle(vm, call, None);
+        h.method = Some(ObjectMethod {
+            object: object.as_raw(),
+            keep: is_static.then(|| object.clone()),
+            name: m.name.clone(),
+        });
+        h
+    }
+
+    /// `zend_get_gc_buffer_add_fcc()`.
+    fn gc(&self, v: &mut GcVisitor<'_>) {
+        match &self.call {
+            Call::Plain(_) => {
+                for o in &self.held {
+                    v.obj(&o.0);
+                }
+            }
+            Call::Prepared(call) => v.pending_call(call),
+            Call::Dynamic(callable) => v.value(callable),
+        }
+        if let Some(o) = self.method.as_ref().and_then(|m| m.keep.as_ref()) {
+            v.obj(o);
+        }
+    }
 }
 
 /// The native state of an `XMLParser` object.
@@ -58,7 +171,7 @@ struct ParserState {
     parser: XmlParser,
     /// `parser->object` (`xml_set_object()`).
     object: RefCell<Option<Obj>>,
-    handlers: RefCell<[Option<Handler>; 10]>,
+    handlers: RefCell<[Option<Rc<Handler>>; 10]>,
     /// `parser->data` (`$values` of `xml_parse_into_struct()`).
     data: RefCell<Option<PhpRef>>,
     /// `parser->info` (`$index`).
@@ -76,11 +189,11 @@ impl ParserState {
         }
     }
 
-    fn handler(&self, kind: HandlerKind) -> Option<Handler> {
+    fn handler(&self, kind: HandlerKind) -> Option<Rc<Handler>> {
         self.handlers.borrow()[slot(kind)].clone()
     }
 
-    fn set(&self, kind: HandlerKind, h: Option<Handler>) -> Result<(), XmlError> {
+    fn set(&self, kind: HandlerKind, h: Option<Rc<Handler>>) -> Result<(), XmlError> {
         self.parser.set_handler(kind, h.is_some())?;
         self.handlers.borrow_mut()[slot(kind)] = h;
         Ok(())
@@ -88,6 +201,34 @@ impl ParserState {
 }
 
 type State = Rc<ParserState>;
+
+/// `xml_parser_get_gc()`. A parser that is running is held from outside,
+/// and so is everything its state holds.
+fn parser_gc(st: &State, v: &mut GcVisitor<'_>) {
+    if Rc::strong_count(st) != 1 {
+        return;
+    }
+    let (Ok(object), Ok(handlers), Ok(data), Ok(info)) = (
+        st.object.try_borrow(),
+        st.handlers.try_borrow(),
+        st.data.try_borrow(),
+        st.info.try_borrow(),
+    ) else {
+        v.opaque();
+        return;
+    };
+    if let Some(o) = &*object {
+        v.obj(o);
+    }
+    for h in handlers.iter().flatten() {
+        if Rc::strong_count(h) == 1 {
+            h.gc(v);
+        }
+    }
+    for r in [&*data, &*info].into_iter().flatten() {
+        v.reference(r);
+    }
+}
 
 /// The parser state of argument 0 (typed `XMLParser` by the signature).
 fn state_of(vm: &mut Vm, a: &Args) -> VmResult<(Obj, State)> {
@@ -115,26 +256,30 @@ fn opt_bytes(s: Option<&[u8]>) -> Value {
 struct VmHandlers<'a> {
     vm: &'a mut Vm,
     state: &'a ParserState,
-    this: Value,
+    /// The parser object.
+    this: &'a Obj,
     pending: Option<Throw>,
     budget: Rc<Budget>,
 }
 
 impl VmHandlers<'_> {
-    fn call(&mut self, kind: HandlerKind, args: Vec<Value>) -> Option<Value> {
+    /// Calls the handler of `kind` with `args`, whose first is the parser's
+    /// place. The others stay held during the call, as the C handlers'
+    /// `args[]` holds them: `debug_zval_dump()` counts them, and a handler
+    /// that writes to its `$attributes` separates them.
+    fn call<const N: usize>(&mut self, kind: HandlerKind, mut args: [Value; N]) -> Option<Value> {
         if self.pending.is_some() {
             return None;
         }
         let h = self.state.handler(kind)?;
-        let mut full = Vec::with_capacity(args.len() + 1);
-        full.push(self.this.clone());
-        full.extend(args);
-        let r = match &h {
-            Handler::Callable(c) => self.vm.call_value(c, full),
-            Handler::Method { object, name } => {
-                self.vm
-                    .call_method_by_name(object, &name.to_string_lossy(), full)
-            }
+        let _held = args.clone();
+        if let Some(parser) = args.first_mut() {
+            *parser = Value::Object(self.this.clone());
+        }
+        let r = match &h.call {
+            Call::Plain(call) => self.vm.call_plain(call, &mut args),
+            Call::Prepared(call) => self.vm.call_prepared(call, &mut args),
+            Call::Dynamic(callable) => self.vm.call_value(callable, Vec::from(args)),
         };
         match r {
             Ok(v) => Some(v),
@@ -143,6 +288,15 @@ impl VmHandlers<'_> {
                 None
             }
         }
+    }
+
+    /// The tag name a handler gets, and the whole name (`tag_name`), which
+    /// is the same string while `XML_OPTION_SKIP_TAGSTART` skips nothing.
+    fn tag(&self, name: &[u8]) -> (Value, Option<Value>) {
+        let name = bytes(name);
+        let skipping = self.state.parser.get_option(XmlOption::SkipTagstart);
+        let whole = (skipping == OptionValue::Int(0)).then(|| name.clone());
+        (name, whole)
     }
 }
 
@@ -156,37 +310,41 @@ impl XmlHandlers for VmHandlers<'_> {
             || php_memlimit::is_pending()
     }
 
-    fn start_element(&mut self, name: &[u8], attributes: &[(Vec<u8>, Vec<u8>)]) {
-        let mut attrs = ZArray::new();
-        for (k, v) in attributes {
-            attrs.make_mut().insert(ArrayKey::from_bytes(k), bytes(v));
-            if php_memlimit::is_pending() {
-                return;
-            }
+    fn start_element(&mut self, name: &[u8], attributes: Attributes<'_>) {
+        let mut attrs = ZArray::init();
+        let table = attrs.make_mut();
+        let all = attributes.each(|k, v| {
+            table.insert(ArrayKey::from_bytes(k), bytes(v));
+            !php_memlimit::is_pending()
+        });
+        if !all {
+            return;
         }
+        let (name, _whole) = self.tag(name);
         self.call(
             HandlerKind::StartElement,
-            vec![bytes(name), Value::Array(attrs)],
+            [Value::Null, name, Value::Array(attrs)],
         );
     }
 
     fn end_element(&mut self, name: &[u8]) {
-        self.call(HandlerKind::EndElement, vec![bytes(name)]);
+        let (name, _whole) = self.tag(name);
+        self.call(HandlerKind::EndElement, [Value::Null, name]);
     }
 
     fn character_data(&mut self, data: &[u8]) {
-        self.call(HandlerKind::CharacterData, vec![bytes(data)]);
+        self.call(HandlerKind::CharacterData, [Value::Null, bytes(data)]);
     }
 
     fn processing_instruction(&mut self, target: Option<&[u8]>, data: Option<&[u8]>) {
         self.call(
             HandlerKind::ProcessingInstruction,
-            vec![opt_bytes(target), opt_bytes(data)],
+            [Value::Null, opt_bytes(target), opt_bytes(data)],
         );
     }
 
     fn default_handler(&mut self, data: &[u8]) {
-        self.call(HandlerKind::Default, vec![bytes(data)]);
+        self.call(HandlerKind::Default, [Value::Null, bytes(data)]);
     }
 
     fn unparsed_entity_decl(
@@ -199,7 +357,8 @@ impl XmlHandlers for VmHandlers<'_> {
     ) {
         self.call(
             HandlerKind::UnparsedEntityDecl,
-            vec![
+            [
+                Value::Null,
                 opt_bytes(entity_name),
                 opt_bytes(base),
                 opt_bytes(system_id),
@@ -218,7 +377,8 @@ impl XmlHandlers for VmHandlers<'_> {
     ) {
         self.call(
             HandlerKind::NotationDecl,
-            vec![
+            [
+                Value::Null,
                 opt_bytes(notation_name),
                 opt_bytes(base),
                 opt_bytes(system_id),
@@ -236,7 +396,8 @@ impl XmlHandlers for VmHandlers<'_> {
     ) -> i64 {
         let Some(v) = self.call(
             HandlerKind::ExternalEntityRef,
-            vec![
+            [
+                Value::Null,
                 opt_bytes(open_entity_names),
                 opt_bytes(base),
                 opt_bytes(system_id),
@@ -245,7 +406,7 @@ impl XmlHandlers for VmHandlers<'_> {
         ) else {
             return 0;
         };
-        match self.vm.value_to_int(&v) {
+        match self.vm.value_to_int(&v.deref()) {
             Ok(i) => i,
             Err(t) => {
                 self.pending = Some(t);
@@ -257,12 +418,15 @@ impl XmlHandlers for VmHandlers<'_> {
     fn start_namespace_decl(&mut self, prefix: Option<&[u8]>, uri: Option<&[u8]>) {
         self.call(
             HandlerKind::StartNamespaceDecl,
-            vec![opt_bytes(prefix), opt_bytes(uri)],
+            [Value::Null, opt_bytes(prefix), opt_bytes(uri)],
         );
     }
 
     fn end_namespace_decl(&mut self, prefix: Option<&[u8]>) {
-        self.call(HandlerKind::EndNamespaceDecl, vec![opt_bytes(prefix)]);
+        self.call(
+            HandlerKind::EndNamespaceDecl,
+            [Value::Null, opt_bytes(prefix)],
+        );
     }
 
     fn warning(&mut self, message: &str) {
@@ -430,9 +594,7 @@ impl StructSink for RefSink {
             with_elem(e, |e| {
                 match e.get_mut(&ArrayKey::from("value")).map(|v| v.kind_mut()) {
                     Some(KindMut::Str(mut s)) => {
-                        let mut b = s.as_bytes().to_vec();
-                        b.extend_from_slice(text);
-                        *s = ZStr::from(b);
+                        s.append(text);
                         true
                     }
                     _ => false,
@@ -468,9 +630,7 @@ impl StructSink for RefSink {
                 }
                 let out = match e.get_mut(&ArrayKey::from("value")).map(|v| v.kind_mut()) {
                     Some(KindMut::Str(mut s)) => {
-                        let mut b = s.as_bytes().to_vec();
-                        b.extend_from_slice(text);
-                        *s = ZStr::from(b);
+                        s.append(text);
                         true
                     }
                     _ => false,
@@ -535,7 +695,7 @@ fn run_parse(
     let mut h = VmHandlers {
         vm,
         state: st,
-        this: Value::Object(obj.clone()),
+        this: obj,
         pending: None,
         budget: Rc::clone(&budget),
     };
@@ -757,42 +917,43 @@ fn xml_parser_get_option(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 enum HandlerArg {
     /// `null` (`F!` with null).
     Null,
-    /// A callable (`F`).
-    Callable(Value),
+    /// A callable (`F`), and what it resolves to.
+    Callable(Value, Rc<Handler>),
     /// A non-callable string (`S`).
     Name(ZStr),
     /// Anything else.
     Invalid,
 }
 
-fn classify(vm: &mut Vm, v: Value) -> HandlerArg {
+fn classify(vm: &mut Vm, v: Value) -> VmResult<HandlerArg> {
     if v.is_null() {
-        return HandlerArg::Null;
+        return Ok(HandlerArg::Null);
     }
     if vm.is_callable(&v) {
-        return HandlerArg::Callable(v);
+        let handler = Handler::callable(vm, &v)?;
+        return Ok(HandlerArg::Callable(v, Rc::new(handler)));
     }
-    match v.try_into_str() {
+    Ok(match v.try_into_str() {
         Ok(s) => HandlerArg::Name(s),
         Err(_) => HandlerArg::Invalid,
-    }
+    })
 }
 
 /// The string a `S` parameter would accept (callable strings included).
 fn as_string(arg: &HandlerArg) -> Option<ZStr> {
     match arg {
         HandlerArg::Name(s) => Some(s.clone()),
-        HandlerArg::Callable(v) => v.as_str().cloned(),
+        HandlerArg::Callable(v, _) => v.as_str().cloned(),
         HandlerArg::Null | HandlerArg::Invalid => None,
     }
 }
 
 /// What `F!` would parse: `Ok(handler)` (with `None` for `null`), or
 /// `Err(())` when the argument is neither callable nor `null`.
-fn fcc(arg: &HandlerArg) -> Result<Option<Handler>, ()> {
+fn fcc(arg: &HandlerArg) -> Result<Option<Rc<Handler>>, ()> {
     match arg {
         HandlerArg::Null => Ok(None),
-        HandlerArg::Callable(v) => Ok(Some(Handler::Callable(v.clone()))),
+        HandlerArg::Callable(_, h) => Ok(Some(Rc::clone(h))),
         _ => Err(()),
     }
 }
@@ -804,7 +965,7 @@ fn method_handler(
     st: &ParserState,
     arg_num: usize,
     name: &ZStr,
-) -> VmResult<Option<Handler>> {
+) -> VmResult<Option<Rc<Handler>>> {
     if name.as_bytes().is_empty() {
         return Ok(None);
     }
@@ -817,10 +978,7 @@ fn method_handler(
     };
     let class = object::class_of(&obj).clone();
     match class.find_method(name.as_bytes()) {
-        Some(m) => Ok(Some(Handler::Method {
-            object: obj.clone(),
-            name: m.name.clone(),
-        })),
+        Some(m) => Ok(Some(Rc::new(Handler::method(vm, &obj, m)))),
         None => Err(a.value_error(
             vm,
             arg_num,
@@ -841,7 +999,7 @@ fn set_handlers(
     vm: &mut Vm,
     a: &Args,
     st: &ParserState,
-    list: &[(HandlerKind, Option<Handler>)],
+    list: &[(HandlerKind, Option<Rc<Handler>>)],
 ) -> VmResult<Value> {
     if st.parser.is_parsing() {
         return Err(vm.throw("Error", "Cannot change handlers while parsing"));
@@ -855,9 +1013,9 @@ fn set_handlers(
 
 fn set_single(vm: &mut Vm, a: &Args, kind: HandlerKind) -> VmResult<Value> {
     let (_, st) = state_of(vm, a)?;
-    let arg = classify(vm, a.at(1));
+    let arg = classify(vm, a.at(1))?;
     let h = match &arg {
-        HandlerArg::Null | HandlerArg::Callable(_) => fcc(&arg).ok().flatten(),
+        HandlerArg::Null | HandlerArg::Callable(..) => fcc(&arg).ok().flatten(),
         HandlerArg::Name(name) => {
             deprecate_strings(vm)?;
             method_handler(vm, a, &st, 2, name)?
@@ -871,8 +1029,8 @@ fn set_single(vm: &mut Vm, a: &Args, kind: HandlerKind) -> VmResult<Value> {
 
 fn xml_set_element_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (_, st) = state_of(vm, a)?;
-    let start = classify(vm, a.at(1));
-    let end = classify(vm, a.at(2));
+    let start = classify(vm, a.at(1))?;
+    let end = classify(vm, a.at(2))?;
     let (s, e) = match (fcc(&start).ok(), fcc(&end).ok()) {
         (Some(s), Some(e)) => (s, e),
         (Some(s), None) if as_string(&end).is_some() => {
@@ -939,10 +1097,13 @@ fn xml_set_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if let Some(old) = old {
         let new_class = object::class_of(&new_this).clone();
         for kind in KINDS {
-            let Some(Handler::Method { object, name }) = st.handler(kind) else {
+            let Some(h) = st.handler(kind) else {
                 continue;
             };
-            if !Obj::ptr_eq(&object, &old) {
+            let Some(ObjectMethod { object, name, .. }) = &h.method else {
+                continue;
+            };
+            if *object != old.as_raw() {
                 continue;
             }
             let Some(m) = new_class.find_method(name.as_bytes()) else {
@@ -958,10 +1119,8 @@ fn xml_set_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     ),
                 ));
             };
-            st.handlers.borrow_mut()[slot(kind)] = Some(Handler::Method {
-                object: new_this.clone(),
-                name: m.name.clone(),
-            });
+            let swapped = Handler::method(vm, &new_this, m);
+            st.handlers.borrow_mut()[slot(kind)] = Some(Rc::new(swapped));
         }
     }
     *st.object.borrow_mut() = Some(new_this);
@@ -989,6 +1148,7 @@ fn xml_parser_construct(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 /// Registers the `xml` module.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
+    php_vm::gc::register_traverse_with::<State>(parser_gc);
     for (name, v) in ERROR_CONSTANTS.iter().chain(OPTION_CONSTANTS.iter()) {
         m.constant(name, Value::Int(*v));
     }

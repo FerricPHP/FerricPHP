@@ -67,387 +67,438 @@
 //! axis output by value: ordering, duplicates and the parent-less
 //! namespace model are observable through xmlXPathObject node-sets.
 
-use crate::libxml2::abi::structs::_xmlNode;
-use crate::libxml2::abi::structs::_xmlNs;
+use crate::libxml2::abi::structs::{_xmlDoc, _xmlNode, _xmlNs};
 use crate::libxml2::abi::types::xmlElementType;
-use crate::libxml2::xml::xpath::ast::{Axis, NameTest, NodeTest};
+use crate::libxml2::xml::string::xmlstr_is;
+use crate::libxml2::xml::xpath::ast::{Axis, NameTest, NodeTest, Step};
+use crate::libxml2::xml::xpath::context::NsMap;
 use crate::libxml2::xml::xpath::types::NodeSet;
 use std::os::raw::c_int;
 use std::os::raw::c_void;
 use std::ptr;
 
-/// Traverse an axis from a context node, returning nodes matching the node test.
-///
-/// Returns nodes in document order (or reverse document order for
-/// reverse axes: ancestor, ancestor-or-self, preceding, preceding-sibling).
-///
-/// # SAFETY
-///
-/// - `context_node` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn traverse_axis(
-    context_node: *mut _xmlNode,
-    axis: Axis,
-    node_test: &NodeTest,
-    include_attributes: bool,
-    include_namespaces: bool,
-) -> NodeSet {
-    let mut result = NodeSet::new();
+const ELEMENT: c_int = xmlElementType::XML_ELEMENT_NODE as c_int;
+const ATTRIBUTE: c_int = xmlElementType::XML_ATTRIBUTE_NODE as c_int;
+const TEXT: c_int = xmlElementType::XML_TEXT_NODE as c_int;
+const CDATA: c_int = xmlElementType::XML_CDATA_SECTION_NODE as c_int;
+const PI: c_int = xmlElementType::XML_PI_NODE as c_int;
+const COMMENT: c_int = xmlElementType::XML_COMMENT_NODE as c_int;
+const DOCUMENT: c_int = xmlElementType::XML_DOCUMENT_NODE as c_int;
+const FRAGMENT: c_int = xmlElementType::XML_DOCUMENT_FRAG_NODE as c_int;
+const HTML_DOCUMENT: c_int = xmlElementType::XML_HTML_DOCUMENT_NODE as c_int;
+const DTD: c_int = xmlElementType::XML_DTD_NODE as c_int;
+const ENTITY_DECL: c_int = xmlElementType::XML_ENTITY_DECL as c_int;
+const NAMESPACE: c_int = xmlElementType::XML_NAMESPACE_DECL as c_int;
 
-    match axis {
-        Axis::Child => child_axis(context_node, node_test, &mut result),
-        Axis::Descendant => descendant_axis(context_node, node_test, &mut result),
-        Axis::Parent => parent_axis(context_node, node_test, &mut result),
-        Axis::Ancestor => ancestor_axis(context_node, node_test, &mut result, false),
-        Axis::AncestorOrSelf => ancestor_axis(context_node, node_test, &mut result, true),
-        Axis::FollowingSibling => following_sibling_axis(context_node, node_test, &mut result),
-        Axis::PrecedingSibling => preceding_sibling_axis(context_node, node_test, &mut result),
-        Axis::Following => following_axis(context_node, node_test, &mut result),
-        Axis::Preceding => preceding_axis(context_node, node_test, &mut result),
-        Axis::Attribute => {
-            if include_attributes {
-                attribute_axis(context_node, node_test, &mut result);
-            }
-        }
-        Axis::Namespace => {
-            if include_namespaces {
-                namespace_axis(context_node, node_test, &mut result);
-            }
-        }
-        Axis::Self_ => self_axis(context_node, node_test, &mut result),
-        Axis::DescendantOrSelf => {
-            self_axis(context_node, node_test, &mut result);
-            descendant_axis(context_node, node_test, &mut result);
-        }
-    }
+/// The namespace the prefix `xml` is always bound to.
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
-    // UPSTREAM-PARITY + PERF (xpath.c xmlXPathNodeCollectAndTest): only the
-    // REVERSE axes (parent, ancestor, ancestor-or-self, preceding,
-    // preceding-sibling) append in reverse document order and need
-    // normalizing. Every FORWARD axis below already appends in document order
-    // and cannot produce a duplicate from a single context node, so the
-    // document-order sort is a pure formality there — and an expensive one:
-    // `xmlXPathCmpNodes` walks to the root and, for two non-adjacent siblings,
-    // down the sibling chain, so the Shell sort over the result is
-    // super-linear (Phase 16 F4: `count(descendant-or-self::node())` on a
-    // 1.7 MB GPX file spent 4.8 s in this one call, against 0.04 s for the
-    // whole oracle run).
-    //
-    // A namespace node compares as `1` against everything, so the sort used to
-    // PERMUTE namespace-axis results; skipping it leaves `nsDef` chain order,
-    // which is the order XPath 1.0 specifies.
-    match axis {
-        Axis::Parent
-        | Axis::Ancestor
-        | Axis::AncestorOrSelf
-        | Axis::Preceding
-        | Axis::PrecedingSibling => result.sort(),
-        _ => {}
-    }
-    result
+/// The node test of a step, with its prefix resolved: C's `test`, `type`,
+/// `name` and `URI` in xpath.c `xmlXPathNodeCollectAndTest`. The names are
+/// borrowed from the expression and the context, and compared as bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct StepTest<'a> {
+    kind: Kind<'a>,
+    /// The node type a name or `*` is asked of: attributes on the attribute
+    /// axis, namespaces on the namespace axis, else elements.
+    principal: c_int,
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Individual Axes
-// ═══════════════════════════════════════════════════════════════════════════════
+#[derive(Debug, Clone, Copy)]
+enum Kind<'a> {
+    /// `node()`
+    Node,
+    /// `text()`
+    Text,
+    /// `comment()`
+    Comment,
+    /// `processing-instruction()`, or with the name
+    Pi(Option<&'a [u8]>),
+    /// `*`
+    Any,
+    /// `prefix:*`, by URI
+    AnyIn(&'a [u8]),
+    /// `name`
+    Name(&'a [u8]),
+    /// `prefix:name`, by URI and name
+    NameIn(&'a [u8], &'a [u8]),
+}
 
-/// child axis: children of context node.
+impl<'a> StepTest<'a> {
+    /// The test of `step`, its prefix looked up among `namespaces`
+    /// (xmlXPathNsLookup: `xml` needs no binding). A prefix without a
+    /// binding is XPATH_UNDEF_PREFIX_ERROR.
+    pub fn new(step: &'a Step, namespaces: &'a NsMap) -> Result<Self, String> {
+        let uri = |prefix: &str| -> Result<&'a [u8], String> {
+            if prefix == "xml" {
+                return Ok(XML_NAMESPACE.as_bytes());
+            }
+            namespaces
+                .get(prefix)
+                .map(str::as_bytes)
+                .ok_or_else(|| undefined_prefix(prefix))
+        };
+        let kind = match &step.node_test {
+            NodeTest::Node => Kind::Node,
+            NodeTest::Text => Kind::Text,
+            NodeTest::Comment => Kind::Comment,
+            NodeTest::ProcessingInstruction(name) => {
+                Kind::Pi(name.as_ref().map(|name| name.as_bytes()))
+            }
+            NodeTest::Wildcard | NodeTest::NameTest(NameTest::Any) => Kind::Any,
+            NodeTest::NsWildcard(prefix) if prefix.is_empty() => Kind::Any,
+            NodeTest::NsWildcard(prefix) => Kind::AnyIn(uri(prefix)?),
+            NodeTest::NsWildcardUri(uri) => Kind::AnyIn(uri.as_bytes()),
+            NodeTest::NameTest(NameTest::LocalName(name)) => Kind::Name(name.as_bytes()),
+            NodeTest::NameTest(NameTest::QName { prefix, local }) if prefix.is_empty() => {
+                Kind::Name(local.as_bytes())
+            }
+            NodeTest::NameTest(NameTest::QName { prefix, local }) => {
+                Kind::NameIn(uri(prefix)?, local.as_bytes())
+            }
+            NodeTest::NameTest(NameTest::QNameUri { uri, local }) => {
+                Kind::NameIn(uri.as_bytes(), local.as_bytes())
+            }
+        };
+        Ok(Self {
+            kind,
+            principal: match step.axis {
+                Axis::Attribute => ATTRIBUTE,
+                Axis::Namespace => NAMESPACE,
+                _ => ELEMENT,
+            },
+        })
+    }
+
+    /// Whether `node` passes (the switch in `xmlXPathNodeCollectAndTest`).
+    ///
+    /// # Safety
+    ///
+    /// `node` is a live node, or a live `_xmlNs` as a node-set holds one.
+    #[inline]
+    pub unsafe fn matches(&self, node: *mut _xmlNode) -> bool {
+        // SAFETY: the caller's guarantee; a namespace has its type where a
+        // node has it, and nothing else of one is read as a node's.
+        unsafe {
+            let t = (*node).type_;
+            match self.kind {
+                Kind::Node => matches!(
+                    t,
+                    ELEMENT
+                        | ATTRIBUTE
+                        | TEXT
+                        | CDATA
+                        | PI
+                        | COMMENT
+                        | DOCUMENT
+                        | HTML_DOCUMENT
+                        | NAMESPACE
+                ),
+                Kind::Text => t == TEXT || t == CDATA,
+                Kind::Comment => t == COMMENT,
+                Kind::Pi(name) => t == PI && name.is_none_or(|name| xmlstr_is((*node).name, name)),
+                _ if t != self.principal => false,
+                Kind::Any => true,
+                _ if t == NAMESPACE => match self.kind {
+                    Kind::Name(name) | Kind::NameIn(_, name) => {
+                        xmlstr_is((*node.cast::<_xmlNs>()).prefix, name)
+                    }
+                    _ => true,
+                },
+                Kind::AnyIn(uri) => in_namespace(node, uri),
+                Kind::Name(name) => {
+                    let ns = (*node).ns;
+                    (ns.is_null() || (t == ATTRIBUTE && (*ns).prefix.is_null()))
+                        && xmlstr_is((*node).name, name)
+                }
+                Kind::NameIn(uri, name) => xmlstr_is((*node).name, name) && in_namespace(node, uri),
+            }
+        }
+    }
+}
+
+/// The evaluator's text for XPATH_UNDEF_PREFIX_ERROR.
+#[cold]
+fn undefined_prefix(prefix: &str) -> String {
+    format!("Undefined namespace prefix: {prefix}")
+}
+
+/// Whether the element or attribute is in the namespace `uri`.
+unsafe fn in_namespace(node: *mut _xmlNode, uri: &[u8]) -> bool {
+    // SAFETY: the caller has a live element or attribute.
+    unsafe {
+        let ns = (*node).ns;
+        !ns.is_null() && xmlstr_is((*ns).href, uri)
+    }
+}
+
+/// Whether the nodes of the axis come in reverse document order.
+pub const fn is_reverse(axis: Axis) -> bool {
+    matches!(
+        axis,
+        Axis::Ancestor | Axis::AncestorOrSelf | Axis::Preceding | Axis::PrecedingSibling
+    )
+}
+
+/// Call `f` for each node of the axis of `node`, in the order of the axis
+/// (from the node outwards), until one call returns true: the
+/// `xmlXPathNext*` functions of xpath.c. `doc` is the document of the
+/// context, the parent of a node that has none. The namespace axis makes its
+/// nodes: see [`namespace_axis`].
 ///
-/// UPSTREAM-PARITY (xpath.c xmlXPathNextChild/xmlXPathNextChildElement):
-/// the DTD node that heads `doc->children` is NOT part of the XPath data
-/// model. Upstream's child traversal either starts at the root element
-/// (xmlXPathNextChildElement via xmlDocGetRootElement for name tests) or
-/// skips XML_DTD_NODE while walking siblings; the XPath 1.0 child axis of
-/// the document node contains only element, text, comment and PI nodes.
-/// Including the DTD (type 14) would make `/root` match the doctype name
-/// and corrupt string-values, e.g. count(/root) returning 2 and
-/// string(/root) returning the DTD's empty value.
+/// No walk goes into an entity's declaration, which is what the children of
+/// an entity reference are.
 ///
 /// # Safety
 ///
-/// - `node` must be NULL or a valid `_xmlNode`; its `children`/`next`
-///   sibling chain must contain only valid, alive `_xmlNode` pointers and
-///   must be acyclic; `node_test` must be a valid reference.
-unsafe fn child_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    // XPath data model: attribute nodes have no children (their value text
-    // lives in the attr->children list in the C tree but is not navigable via
-    // the child axis — the XSLT identity `<xsl:copy>` of an attribute must
-    // not re-emit the value as text).
-    if unsafe { (*node).type_ } == xmlElementType::XML_ATTRIBUTE_NODE as c_int {
-        return;
-    }
-    let mut child = (*node).children;
-    while !child.is_null() {
-        let child_type = unsafe { (*child).type_ };
-        if child_type != xmlElementType::XML_DTD_NODE as c_int
-            && matches_node_test(child, node_test)
-        {
-            result.push(child);
-        }
-        child = (*child).next;
-    }
-}
-
-/// descendant axis: all descendants (children, grandchildren, etc.).
-///
-/// UPSTREAM-PARITY (xpath.c xmlXPathNextDescendant): attribute and
-/// namespace nodes have no descendants; the walk never descends into an
-/// entity reference's children (its entity declaration, whose `next` chain
-/// runs through the DTD and can lead back to the reference) and skips DTD
-/// and entity-declaration siblings.
-unsafe fn descendant_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    let t = (*node).type_;
-    if t == xmlElementType::XML_ATTRIBUTE_NODE as c_int
-        || t == xmlElementType::XML_NAMESPACE_DECL as c_int
-    {
-        return;
-    }
-    descendant_children(node, node_test, result);
-}
-
-/// The children of `node` and their descendants, in document order, for
-/// [`descendant_axis`].
-unsafe fn descendant_children(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    let first = (*node).children;
-    if first.is_null() || (*first).type_ == xmlElementType::XML_ENTITY_DECL as c_int {
-        return;
-    }
-    let mut child = first;
-    while !child.is_null() {
-        let t = (*child).type_;
-        if t != xmlElementType::XML_DTD_NODE as c_int
-            && t != xmlElementType::XML_ENTITY_DECL as c_int
-        {
-            if matches_node_test(child, node_test) {
-                result.push(child);
-            }
-            if t != xmlElementType::XML_NAMESPACE_DECL as c_int {
-                descendant_children(child, node_test, result);
-            }
-        }
-        child = (*child).next;
-    }
-}
-
-/// parent axis: parent of context node (singleton).
-unsafe fn parent_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    let parent = (*node).parent;
-    if !parent.is_null() && matches_node_test(parent, node_test) {
-        result.push(parent);
-    }
-}
-
-/// ancestor axis: all ancestors, optionally including self.
-unsafe fn ancestor_axis(
+/// `node` is a live node or `_xmlNs`, and `doc` NULL or live; `f` does not
+/// change the tree.
+#[inline]
+pub unsafe fn visit<F: FnMut(*mut _xmlNode) -> bool>(
     node: *mut _xmlNode,
-    node_test: &NodeTest,
-    result: &mut NodeSet,
-    include_self: bool,
-) {
-    if node.is_null() {
-        return;
-    }
-
-    if include_self && matches_node_test(node, node_test) {
-        result.push(node);
-    }
-
-    let mut n = (*node).parent;
-    while !n.is_null() {
-        if matches_node_test(n, node_test) {
-            result.push(n);
-        }
-        n = (*n).parent;
-    }
-
-    // Ancestor axis returns in reverse document order (parent first).
-    // Since we traverse upward, the result is naturally in reverse document order.
-}
-
-/// following-sibling axis: all following siblings.
-unsafe fn following_sibling_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    let mut n = (*node).next;
-    while !n.is_null() {
-        if matches_node_test(n, node_test) {
-            result.push(n);
-        }
-        n = (*n).next;
-    }
-}
-
-/// preceding-sibling axis: all preceding siblings (reverse document order).
-unsafe fn preceding_sibling_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    let mut n = (*node).prev;
-    while !n.is_null() {
-        if matches_node_test(n, node_test) {
-            result.push(n);
-        }
-        n = (*n).prev;
-    }
-}
-
-/// following axis: all nodes after the context node in document order,
-/// excluding its descendants.
-///
-/// UPSTREAM-PARITY (xpath.c xmlXPathNextFollowing, libxml2 2.9.14): an
-/// attribute starts after its parent element's subtree; the walk climbs to
-/// the first ancestor with a next sibling and stops at the document.
-unsafe fn following_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    let mut cur = node;
-    let t = (*cur).type_;
-    if t == xmlElementType::XML_ATTRIBUTE_NODE as c_int {
-        cur = (*cur).parent;
-    } else if t == xmlElementType::XML_NAMESPACE_DECL as c_int {
-        return;
-    }
-    if cur.is_null() {
-        return;
-    }
-    let doc = (*cur).doc.cast::<_xmlNode>();
-    loop {
-        while (*cur).next.is_null() {
-            cur = (*cur).parent;
-            if cur.is_null() || cur == doc {
-                return;
+    doc: *mut _xmlDoc,
+    axis: Axis,
+    f: &mut F,
+) -> bool {
+    // SAFETY: only fields that the type of a node has are read, along the
+    // links of a live tree.
+    unsafe {
+        let t = (*node).type_;
+        let on_tree = t != ATTRIBUTE && t != NAMESPACE;
+        match axis {
+            Axis::Self_ => f(node),
+            Axis::Child => {
+                on_tree && !matches!(t, 15 | 16 | ENTITY_DECL) && chain((*node).children, f)
             }
-        }
-        cur = (*cur).next;
-        traverse_subtree(cur, node_test, result);
-    }
-}
-
-/// preceding axis: all nodes before the context node in document order,
-/// excluding its ancestors (collected in reverse document order).
-///
-/// UPSTREAM-PARITY (xpath.c xmlXPathNextPrecedingInternal, libxml2 2.9.14):
-/// an attribute starts from its parent element; the DTD node is skipped;
-/// the walk ends on reaching the document's first child. It never descends
-/// into an entity reference's declaration.
-unsafe fn preceding_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    let mut cur = node;
-    let t = (*cur).type_;
-    if t == xmlElementType::XML_ATTRIBUTE_NODE as c_int {
-        cur = (*cur).parent;
-    } else if t == xmlElementType::XML_NAMESPACE_DECL as c_int {
-        return;
-    }
-    if cur.is_null() {
-        return;
-    }
-    let doc = (*cur).doc;
-    let first = if doc.is_null() {
-        ptr::null_mut()
-    } else {
-        (*doc).children
-    };
-    let mut ancestor = (*cur).parent;
-    'next: loop {
-        let prev = (*cur).prev;
-        if !prev.is_null() && (*prev).type_ == xmlElementType::XML_DTD_NODE as c_int {
-            cur = prev;
-        }
-        while (*cur).prev.is_null() {
-            cur = (*cur).parent;
-            if cur.is_null() || cur == first {
-                return;
-            }
-            if cur != ancestor {
-                if matches_node_test(cur, node_test) {
-                    result.push(cur);
+            Axis::Attribute => {
+                if t != ELEMENT {
+                    return false;
                 }
-                continue 'next;
+                let mut attr = (*node).properties;
+                while !attr.is_null() {
+                    if f(attr.cast()) {
+                        return true;
+                    }
+                    attr = (*attr).next;
+                }
+                false
             }
-            ancestor = (*cur).parent;
+            Axis::Descendant => on_tree && descendants(node, f),
+            Axis::DescendantOrSelf => f(node) || (on_tree && descendants(node, f)),
+            Axis::Parent => {
+                let parent = parent_of(node, doc);
+                !parent.is_null() && f(parent)
+            }
+            Axis::Ancestor | Axis::AncestorOrSelf => {
+                let mut cur = if axis == Axis::AncestorOrSelf {
+                    if f(node) {
+                        return true;
+                    }
+                    owner_of(node)
+                } else {
+                    parent_of(node, doc)
+                };
+                while !cur.is_null() {
+                    if f(cur) {
+                        return true;
+                    }
+                    cur = (*cur).parent;
+                }
+                false
+            }
+            Axis::FollowingSibling => on_tree && chain((*node).next, f),
+            Axis::PrecedingSibling => {
+                if !on_tree {
+                    return false;
+                }
+                let mut cur = (*node).prev;
+                while !cur.is_null() {
+                    if f(cur) {
+                        return true;
+                    }
+                    cur = (*cur).prev;
+                }
+                false
+            }
+            Axis::Following => following(if on_tree { node } else { owner_of(node) }, f),
+            Axis::Preceding => preceding(if on_tree { node } else { owner_of(node) }, f),
+            Axis::Namespace => false,
         }
-        cur = (*cur).prev;
-        while !(*cur).last.is_null()
-            && (*(*cur).last).type_ != xmlElementType::XML_ENTITY_DECL as c_int
+    }
+}
+
+/// `f` on a node and those after it.
+unsafe fn chain<F: FnMut(*mut _xmlNode) -> bool>(first: *mut _xmlNode, f: &mut F) -> bool {
+    let mut cur = first;
+    while !cur.is_null() {
+        if f(cur) {
+            return true;
+        }
+        // SAFETY: a link of a live tree.
+        cur = unsafe { (*cur).next };
+    }
+    false
+}
+
+/// The node a node hangs from: of a namespace in a node-set, the element it
+/// was taken from.
+unsafe fn owner_of(node: *mut _xmlNode) -> *mut _xmlNode {
+    // SAFETY: the caller has a live node or namespace.
+    unsafe {
+        if (*node).type_ != NAMESPACE {
+            return (*node).parent;
+        }
+        let owner = (*node.cast::<_xmlNs>()).next.cast::<_xmlNode>();
+        if owner.is_null() || (*owner).type_ == NAMESPACE {
+            ptr::null_mut()
+        } else {
+            owner
+        }
+    }
+}
+
+/// `xmlXPathNextParent`, whose node without a parent has the document of the
+/// context as one.
+unsafe fn parent_of(node: *mut _xmlNode, doc: *mut _xmlDoc) -> *mut _xmlNode {
+    // SAFETY: the caller has a live node or namespace.
+    unsafe {
+        let parent = owner_of(node);
+        if parent.is_null()
+            && !matches!(
+                (*node).type_,
+                ATTRIBUTE | NAMESPACE | DOCUMENT | HTML_DOCUMENT | FRAGMENT | 10
+            )
         {
-            cur = (*cur).last;
-        }
-        if matches_node_test(cur, node_test) {
-            result.push(cur);
+            doc.cast()
+        } else {
+            parent
         }
     }
 }
 
-/// attribute axis: attributes of context node.
-unsafe fn attribute_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
+/// The first child of a node, unless its children are an entity's
+/// declaration.
+unsafe fn first_child(node: *mut _xmlNode) -> *mut _xmlNode {
+    // SAFETY: the caller has a live node of the tree.
+    unsafe {
+        let child = (*node).children;
+        if child.is_null() || (*child).type_ == ENTITY_DECL {
+            ptr::null_mut()
+        } else {
+            child
+        }
+    }
+}
+
+/// `f` on the nodes below `top`, in document order (xmlXPathNextDescendant):
+/// not on a DTD or what is in it.
+unsafe fn descendants<F: FnMut(*mut _xmlNode) -> bool>(top: *mut _xmlNode, f: &mut F) -> bool {
+    // SAFETY: links of a live tree.
+    unsafe {
+        let mut cur = first_child(top);
+        while !cur.is_null() {
+            let t = (*cur).type_;
+            if t != DTD && t != ENTITY_DECL {
+                if f(cur) {
+                    return true;
+                }
+                let child = first_child(cur);
+                if !child.is_null() {
+                    cur = child;
+                    continue;
+                }
+            }
+            while (*cur).next.is_null() {
+                cur = (*cur).parent;
+                if cur.is_null() || cur == top {
+                    return false;
+                }
+            }
+            cur = (*cur).next;
+        }
+        false
+    }
+}
+
+/// `f` on the nodes that start after `node` ends (xmlXPathNextFollowing).
+unsafe fn following<F: FnMut(*mut _xmlNode) -> bool>(node: *mut _xmlNode, f: &mut F) -> bool {
     if node.is_null() {
-        return;
+        return false;
     }
-    // UPSTREAM-PARITY (xpath.c xmlXPathNextAttribute): the attribute axis
-    // iterates the `properties` chain ONLY for element nodes. For any other
-    // context node type (DTD, text, doc node, …) upstream returns an empty
-    // set. `properties` lives at offset 88 of _xmlNode, but non-element node
-    // types reuse that storage for their own fields (e.g. a DTD's `entities`)
-    // — walking it as an attribute chain reads foreign/freed memory. This
-    // guard keeps nokogiri's `@*/attribute::` evaluation on a DTD context
-    // node (e.g. a document type node carrying the DTD) from crashing into a
-    // stale property list.
-    if (*node).type_ != xmlElementType::XML_ELEMENT_NODE as c_int {
-        return;
-    }
-    let mut prop = (*node).properties;
-    while !prop.is_null() {
-        // Attributes are represented as _xmlAttr nodes, which are also _xmlNode
-        let attr_node = prop as *mut _xmlNode;
-        if matches_node_test(attr_node, node_test) {
-            result.push(attr_node);
+    // SAFETY: links of a live tree.
+    unsafe {
+        let mut cur = node;
+        let doc = (*cur).doc.cast::<_xmlNode>();
+        loop {
+            while (*cur).next.is_null() {
+                cur = (*cur).parent;
+                if cur.is_null() || cur == doc {
+                    return false;
+                }
+            }
+            cur = (*cur).next;
+            if f(cur) || descendants(cur, f) {
+                return true;
+            }
         }
-        prop = (*prop).next;
     }
 }
 
-/// namespace axis: namespaces of context node.
+/// `f` on the nodes that end before `node` starts, the last first
+/// (xmlXPathNextPreceding).
+unsafe fn preceding<F: FnMut(*mut _xmlNode) -> bool>(node: *mut _xmlNode, f: &mut F) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    // SAFETY: links of a live tree.
+    unsafe {
+        let mut cur = node;
+        let doc = (*cur).doc;
+        let first = if doc.is_null() {
+            ptr::null_mut()
+        } else {
+            (*doc).children
+        };
+        let mut ancestor = (*cur).parent;
+        'next: loop {
+            let prev = (*cur).prev;
+            if !prev.is_null() && (*prev).type_ == DTD {
+                cur = prev;
+            }
+            while (*cur).prev.is_null() {
+                cur = (*cur).parent;
+                if cur.is_null() || cur == first {
+                    return false;
+                }
+                if cur != ancestor {
+                    if f(cur) {
+                        return true;
+                    }
+                    continue 'next;
+                }
+                ancestor = (*cur).parent;
+            }
+            cur = (*cur).prev;
+            while !(*cur).last.is_null() && (*(*cur).last).type_ != ENTITY_DECL {
+                cur = (*cur).last;
+            }
+            if f(cur) {
+                return true;
+            }
+        }
+    }
+}
+
+/// The namespace nodes of an element that pass `test`, appended to `result`
+/// (xmlXPathNextNamespace): `xml`, then those in scope, the outermost
+/// first. Each is a copy (xmlXPathNodeSetDupNs) with the element in `next`,
+/// which is where C keeps it, and in `_private`.
 ///
-/// UPSTREAM-PARITY (xpath.c xmlXPathNextNamespace + xmlXPathNodeSetAddNs):
-/// - the axis is empty unless the context node is an ELEMENT;
-/// - the implicit xml namespace is ALWAYS first (xmlXPathNextNamespace
-///   returns the static xmlXPathXMLNamespace before the in-scope list);
-/// - the remaining nodes are the in-scope declarations (own decls first,
-///   then ancestors, nearest declaration wins) emitted in REVERSE list
-///   order (tmpNsList[--tmpNsNr]);
-/// - every emitted node is an independent `_xmlNs` copy whose `next` is the
-///   owning element (xmlXPathNodeSetDupNs) and whose `_private` carries the
-///   owner too (php's DOMXPath reads `_private` to build DOMNameSpaceNode
-///   proxies).
-unsafe fn namespace_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-    if (*node).type_ != xmlElementType::XML_ELEMENT_NODE as c_int {
+/// # Safety
+///
+/// `node` is a live node or `_xmlNs`.
+pub unsafe fn namespace_axis(node: *mut _xmlNode, test: &StepTest<'_>, result: &mut NodeSet) {
+    if (*node).type_ != ELEMENT {
         return;
     }
 
@@ -521,7 +572,7 @@ unsafe fn namespace_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut
             (*copy)._private = owner as *mut c_void;
         }
         let ns_node = copy as *mut _xmlNode;
-        if matches_namespace_node(ns_node, node_test) {
+        if test.matches(ns_node) {
             result.push(ns_node);
             true
         } else {
@@ -558,36 +609,6 @@ unsafe fn namespace_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut
     }
 }
 
-/// Match a namespace-axis node (an `_xmlNs` cast to `_xmlNode`) against a
-/// node test. The implicit namespace prefix wildcard and explicit name tests
-/// are applied.
-unsafe fn matches_namespace_node(node: *mut _xmlNode, node_test: &NodeTest) -> bool {
-    let ns = node as *mut _xmlNs;
-    match node_test {
-        NodeTest::Node
-        | NodeTest::Wildcard
-        | NodeTest::NsWildcard(_)
-        | NodeTest::NsWildcardUri(_) => true,
-        NodeTest::NameTest(NameTest::Any) => true,
-        NodeTest::NameTest(NameTest::LocalName(prefix)) => {
-            if (*ns).prefix.is_null() {
-                prefix.is_empty()
-            } else {
-                crate::libxml2::xml::string::xmlstr_to_string((*ns).prefix) == *prefix
-            }
-        }
-        NodeTest::NameTest(NameTest::QName { prefix, .. }) => {
-            if (*ns).prefix.is_null() {
-                prefix.is_empty()
-            } else {
-                crate::libxml2::xml::string::xmlstr_to_string((*ns).prefix) == *prefix
-            }
-        }
-        NodeTest::NameTest(NameTest::QNameUri { .. }) => true,
-        _ => false,
-    }
-}
-
 /// Free a synthetic namespace node allocated by [`namespace_axis`]. These are
 /// independent `_xmlNs` copies owned by the node-set; upstream frees them when
 /// the containing node-set is released.
@@ -604,198 +625,6 @@ unsafe fn free_namespace_copy(ns: *mut _xmlNs) {
     crate::libxml2::abi::allocator::xmlFreeImpl(ns as *mut c_void);
 }
 
-/// self axis: the context node itself.
-unsafe fn self_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if !node.is_null() && matches_node_test(node, node_test) {
-        result.push(node);
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Helper functions
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Traverse a subtree in document order, collecting matching nodes.
-unsafe fn traverse_subtree(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
-    if node.is_null() {
-        return;
-    }
-
-    if matches_node_test(node, node_test) {
-        result.push(node);
-    }
-
-    // Never into an entity reference's declaration (see descendant_axis).
-    let mut child = (*node).children;
-    if !child.is_null() && (*child).type_ == xmlElementType::XML_ENTITY_DECL as c_int {
-        return;
-    }
-    while !child.is_null() {
-        traverse_subtree(child, node_test, result);
-        child = (*child).next;
-    }
-}
-
-
-/// Check if a node matches a node test.
-///
-/// # SAFETY
-///
-/// - `node` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn matches_node_test(node: *mut _xmlNode, node_test: &NodeTest) -> bool {
-    if node.is_null() {
-        return false;
-    }
-
-    let node_ref = &*node;
-    let node_type = node_ref.type_;
-
-    match node_test {
-        // xpath.c xmlXPathNodeCollectAndTest, NODE_TYPE_NODE: entity
-        // references, declarations, DTDs and fragments are no XPath nodes.
-        NodeTest::Node => matches!(node_type, 1 | 2 | 3 | 4 | 7 | 8 | 9 | 13 | 18),
-        NodeTest::Text => node_type == 3 || node_type == 4, // text or CDATA
-        NodeTest::Comment => node_type == 8,
-        NodeTest::ProcessingInstruction(target) => {
-            if node_type == 7 {
-                if let Some(target) = target {
-                    // Check PI target
-                    let name = crate::libxml2::xml::string::xmlstr_to_string(node_ref.name);
-                    name == *target
-                } else {
-                    true
-                }
-            } else {
-                false
-            }
-        }
-        NodeTest::NameTest(name_test) => matches_name_test(node, name_test),
-        NodeTest::Wildcard => {
-            // Match any element node (principal node type for child/descendant/etc.)
-            node_type == 1
-        }
-        NodeTest::NsWildcard(prefix) => {
-            if node_type == 1 {
-                // Check namespace prefix
-                if let Some(ns) = node_ref.ns.as_ref() {
-                    let ns_prefix = crate::libxml2::xml::string::xmlstr_to_string(ns.prefix);
-                    ns_prefix == *prefix
-                } else {
-                    prefix.is_empty()
-                }
-            } else {
-                false
-            }
-        }
-        NodeTest::NsWildcardUri(uri) => {
-            if node_type == 1 {
-                // Check namespace URI (prefix resolved at evaluation)
-                if let Some(ns) = node_ref.ns.as_ref() {
-                    let ns_uri = crate::libxml2::xml::string::xmlstr_to_string(ns.href);
-                    ns_uri == *uri
-                } else {
-                    uri.is_empty()
-                }
-            } else {
-                false
-            }
-        }
-    }
-}
-
-/// Check if a node matches a name test.
-unsafe fn matches_name_test(node: *mut _xmlNode, name_test: &NameTest) -> bool {
-    if node.is_null() {
-        return false;
-    }
-
-    let node_ref = &*node;
-    // Defensive: an attribute/element node must carry a name for a name test
-    // to match; a NULL or non-canonical name pointer is skipped rather than
-    // dereferenced (prevents a crash on a partially-torn-down property list).
-    if node_ref.name.is_null() {
-        return false;
-    }
-
-    match name_test {
-        NameTest::Any => {
-            // Match any element/attribute node
-            node_ref.type_ == 1 || node_ref.type_ == 2 || node_ref.type_ == 13
-        }
-        NameTest::LocalName(local) => {
-            let name = crate::libxml2::xml::string::xmlstr_to_string(node_ref.name);
-            // UPSTREAM-PARITY (xpath.c name-test matching): an UNPREFIXED name
-            // test matches nodes with no namespace URI unless a default namespace
-            // is in scope. nokogiri registers no default unprefixed binding, so
-            // `//foo` must not match `<a:foo>`/default-namespaced `<foo>` nodes
-            // (test_remove_namespaces expects 0).
-            if node_ref.ns.is_null() && name == *local {
-                return true;
-            }
-            // Some callers (lxml) bind a default namespace for unprefixed
-            // names; the compiler resolves those into NameTest::QNameUri, so the
-            // plain LocalName path still requires an empty namespace URI.
-            false
-        }
-        NameTest::QName { prefix, local } => {
-            let name = crate::libxml2::xml::string::xmlstr_to_string(node_ref.name);
-            if name != *local {
-                return false;
-            }
-            // Check namespace prefix
-            if let Some(ns) = node_ref.ns.as_ref() {
-                let ns_prefix = crate::libxml2::xml::string::xmlstr_to_string(ns.prefix);
-                ns_prefix == *prefix
-            } else {
-                prefix.is_empty()
-            }
-        }
-        NameTest::QNameUri { uri, local } => {
-            let name = crate::libxml2::xml::string::xmlstr_to_string(node_ref.name);
-            if name != *local {
-                return false;
-            }
-            // Check namespace URI (prefix resolved at evaluation)
-            if let Some(ns) = node_ref.ns.as_ref() {
-                let ns_uri = crate::libxml2::xml::string::xmlstr_to_string(ns.href);
-                ns_uri == *uri
-            } else {
-                uri.is_empty()
-            }
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
-
-#[cfg(test)]
-mod tests {
-
-    use crate::libxml2::xml::xpath::ast::NodeTest;
-
-    #[test]
-    fn test_node_test_matches() {
-        // Smoke test - node test matching is tested more thoroughly
-        // in the integration tests
-        assert!(matches!(NodeTest::Node, NodeTest::Node));
-    }
-}
-
-/// The axes, `node()` and the node name functions against libxml2 2.9.14
-/// (php8.5's DOMXPath).
 #[cfg(test)]
 mod c_axes {
     use crate::libxml2::abi::structs::{_xmlNodeSet, _xmlXPathObject};

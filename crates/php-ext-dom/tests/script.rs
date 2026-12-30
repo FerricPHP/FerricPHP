@@ -210,7 +210,7 @@ fn node_list_iterators_rewind_only_before_moving() {
 }
 
 /// `hasAttribute()` and `getAttribute()` of a string and `hasChildNodes()`
-/// take the direct library call (`methods::fast_method`): legacy and
+/// take the direct library call (`methods::direct_method`): legacy and
 /// `Dom\\` elements, missing and empty attributes, namespace
 /// declarations, prefixed names, text and document nodes, an element
 /// outside a document; other argument shapes (an int, a null) and an
@@ -268,5 +268,51 @@ string(0) ""
 bool(true)
 Error: Couldn't fetch MyEl
 "#
+    );
+}
+
+// Expected values below: PHP 8.5.13.
+
+#[test]
+fn common_methods_and_properties() {
+    assert_eq!(
+        run(
+            r"$d = new DOMDocument(); $r = $d->appendChild($d->createElement('root'));
+            $r->setAttribute('a', '1'); $r->setAttribute('a', '2');
+            $t = $r->appendChild($d->createTextNode('x & y'));
+            foreach ([$r->getAttribute('a'), $r->getAttribute('b'), $r->hasAttribute('a'),
+                $r->firstChild === $t, $r->lastChild === $t, $t->parentNode === $r, $t->nextSibling,
+                $r->nodeName, $t->nodeValue, $d->documentElement === $r] as $v) { echo $v ?? 'null', ','; }
+            echo $d->saveXML($r);"
+        ),
+        r#"2,,1,1,1,1,null,root,x & y,1,<root a="2">x &amp; y</root>"#
+    );
+}
+
+#[test]
+fn direct_methods_raise_and_respect_overrides() {
+    assert_eq!(
+        run(
+            r"class E1 extends DOMElement { public function getAttribute(string $n): string { return 'own'; } }
+            $d = new DOMDocument(); $d->registerNodeClass('DOMElement', 'E1');
+            $r = $d->appendChild($d->createElement('root'));
+            echo $r->getAttribute('a'), get_class($r), '|';
+            try { $r->setAttribute('', 'x'); } catch (ValueError $e) { echo $e->getMessage(), '|'; }
+            try { $r->setAttribute('1x', 'x'); } catch (DOMException $e) { echo $e->getMessage(), $e->getCode(), '|'; }
+            try { $r->appendChild($r); } catch (DOMException $e) { echo $e->getMessage(), $e->getCode(), '|'; }"
+        ),
+        "ownE1|DOMElement::setAttribute(): Argument #1 ($qualifiedName) must not be empty|\
+         Invalid Character Error5|Hierarchy Request Error3|"
+    );
+}
+
+#[test]
+fn a_node_keeps_its_document() {
+    assert_eq!(
+        run(
+            r"function f() { $d = new DOMDocument(); $d->loadXML('<a><b>t</b></a>'); return $d->documentElement->firstChild; }
+            $b = f(); echo $b->parentNode->nodeName, $b->ownerDocument->saveXML($b);"
+        ),
+        "a<b>t</b>"
     );
 }

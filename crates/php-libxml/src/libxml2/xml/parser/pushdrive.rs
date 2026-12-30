@@ -1160,10 +1160,9 @@ impl XmlParser {
             }
             // ── get_more (the accelerated byte-class scan) ────────────────
             loop {
-                while test_char_data(self.abs_byte(i, data_len)) {
-                    i += 1;
-                    col += 1;
-                }
+                let run = self.char_data_run(i, data_len);
+                i += run as u64;
+                col += run;
                 let c = self.abs_byte(i, data_len);
                 if c == b'\n' {
                     while self.abs_byte(i, data_len) == b'\n' {
@@ -1596,6 +1595,18 @@ impl XmlParser {
         }
     }
 
+    /// How many bytes from absolute offset `k` on are plain character data.
+    fn char_data_run(&self, k: u64, data_len: u64) -> usize {
+        if k >= data_len {
+            return 0;
+        }
+        self.base_input()
+            .raw_range(k as usize, data_len as usize)
+            .iter()
+            .take_while(|&&b| test_char_data(b))
+            .count()
+    }
+
     /// Move the base input's cursor to an exact position (upstream advance
     /// `ctxt->input->cur/line/col`).
     fn commit_input_pos(&mut self, pos: u64, line: usize, col: usize) {
@@ -1620,12 +1631,13 @@ impl XmlParser {
         at_start: bool,
     ) {
         if to > from {
-            let bytes = {
-                let buf = self.base_input();
-                buf.raw_range(from as usize, to as usize).to_vec()
-            };
+            let bytes: *const [u8] = self.base_input().raw_range(from as usize, to as usize);
             self.commit_input_pos(if at_start { from } else { to }, line, col);
-            if self.sax_characters_run(&bytes) {
+            // SAFETY: the bytes of the base input, which is only appended to
+            // by the next chunk, between events: a callback cannot parse with
+            // the parser that calls it (`Reentrant`), and moving the cursor
+            // leaves them alone.
+            if self.sax_characters_run(unsafe { &*bytes }) {
                 machine.note_event();
             }
             self.commit_input_pos(to, line, col);

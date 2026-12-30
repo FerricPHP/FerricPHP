@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The `XMLReader` object state and methods (`php_xmlreader.c`).
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CString};
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
@@ -16,8 +16,7 @@ use crate::{ReaderError, ReaderHost};
 /// A C string from PHP bytes, truncated at the first NUL (what the C code
 /// sees when it passes a `char *` on).
 fn c_string(bytes: &[u8]) -> CString {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    CString::new(&bytes[..end]).unwrap_or_default()
+    CString::new(until_nul(bytes)).unwrap_or_default()
 }
 
 /// Reserves the PHP string a libxml2 string of `len` bytes becomes
@@ -35,45 +34,17 @@ pub(crate) fn reserve_string(len: usize) -> bool {
     php_memlimit::try_reserve(size).is_ok()
 }
 
-/// Copies and frees a libxml2-allocated string.
-///
-/// # Safety
-/// `p` must be NULL or a NUL-terminated string from libxml2's allocator
-/// that is not used afterwards.
-unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
-    if p.is_null() {
-        return None;
-    }
-    // SAFETY: valid C string per the contract.
-    let raw = unsafe { CStr::from_ptr(p.cast::<c_char>()) }.to_bytes();
-    let bytes = if reserve_string(raw.len()) {
-        raw.to_vec()
-    } else {
-        Vec::new()
-    };
-    // SAFETY: allocated by libxml2, released exactly once.
-    unsafe {
-        (lx::xmlFree)(p.cast::<c_void>());
-    }
-    Some(bytes)
+/// `make` of a string libxml2 has, for which `memory_limit` must have room;
+/// of an empty one if it has not.
+fn made<S>(raw: &[u8], make: impl FnOnce(&[u8]) -> S) -> S {
+    make(if reserve_string(raw.len()) { raw } else { &[] })
 }
 
-/// Copies a borrowed libxml2 string.
-///
-/// # Safety
-/// `p` must be NULL or a NUL-terminated string valid for reads.
-unsafe fn const_string(p: *const u8) -> Option<Vec<u8>> {
-    if p.is_null() {
-        None
-    } else {
-        // SAFETY: guaranteed by the caller.
-        let raw = unsafe { CStr::from_ptr(p.cast::<c_char>()) }.to_bytes();
-        Some(if reserve_string(raw.len()) {
-            raw.to_vec()
-        } else {
-            Vec::new()
-        })
-    }
+/// The bytes before the first NUL: what the C code sees of a string it
+/// passes on as a `char *`.
+fn until_nul(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    &bytes[..end]
 }
 
 /// `(int)` of a `zend_long` passed to a C `int` parameter (truncating).
@@ -472,35 +443,36 @@ pub enum Property {
     XmlLang,
 }
 
-/// A property value.
+/// A property value, its string an `S`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PropValue {
+pub enum PropValue<S = Vec<u8>> {
     /// `int`.
     Int(i64),
     /// `bool`.
     Bool(bool),
     /// `string`.
-    Str(Vec<u8>),
+    Str(S),
 }
 
-impl PropValue {
+impl<S: AsRef<[u8]>> PropValue<S> {
     /// `zend_is_true`.
     pub fn is_truthy(&self) -> bool {
         match self {
             Self::Int(i) => *i != 0,
             Self::Bool(b) => *b,
-            Self::Str(s) => !(s.is_empty() || s == b"0"),
+            Self::Str(s) => !matches!(s.as_ref(), b"" | b"0"),
         }
     }
 }
 
 type IntFn = unsafe fn(*mut fx::xmlTextReader) -> c_int;
-type StrFn = unsafe fn(*mut fx::xmlTextReader) -> *const u8;
 
 enum Getter {
     Int(IntFn),
     Bool(IntFn),
-    Str(StrFn),
+    Str(fx::Text),
+    /// Always false (`xmlTextReaderIsDefault`).
+    False,
 }
 
 impl Property {
@@ -544,14 +516,35 @@ impl Property {
 
     /// Looks a property up by (case-sensitive) name.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.name() == name)
+        Self::from_bytes(name.as_bytes())
+    }
+
+    /// Looks a property up by the bytes of its (case-sensitive) name.
+    pub fn from_bytes(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"attributeCount" => Self::AttributeCount,
+            b"baseURI" => Self::BaseUri,
+            b"depth" => Self::Depth,
+            b"hasAttributes" => Self::HasAttributes,
+            b"hasValue" => Self::HasValue,
+            b"isDefault" => Self::IsDefault,
+            b"isEmptyElement" => Self::IsEmptyElement,
+            b"localName" => Self::LocalName,
+            b"name" => Self::Name,
+            b"namespaceURI" => Self::NamespaceUri,
+            b"nodeType" => Self::NodeType,
+            b"prefix" => Self::Prefix,
+            b"value" => Self::Value,
+            b"xmlLang" => Self::XmlLang,
+            _ => return None,
+        })
     }
 
     /// The declared type (`int`, `string` or `bool`).
     pub fn type_name(self) -> &'static str {
         match self.getter() {
             Getter::Int(_) => "int",
-            Getter::Bool(_) => "bool",
+            Getter::Bool(_) | Getter::False => "bool",
             Getter::Str(_) => "string",
         }
     }
@@ -559,19 +552,19 @@ impl Property {
     fn getter(self) -> Getter {
         match self {
             Self::AttributeCount => Getter::Int(fx::xmlTextReaderAttributeCount),
-            Self::BaseUri => Getter::Str(fx::xmlTextReaderConstBaseUri),
+            Self::BaseUri => Getter::Str(fx::Text::BaseUri),
             Self::Depth => Getter::Int(fx::xmlTextReaderDepth),
             Self::HasAttributes => Getter::Bool(fx::xmlTextReaderHasAttributes),
             Self::HasValue => Getter::Bool(fx::xmlTextReaderHasValue),
-            Self::IsDefault => Getter::Bool(fx::xmlTextReaderIsDefault),
+            Self::IsDefault => Getter::False,
             Self::IsEmptyElement => Getter::Bool(fx::xmlTextReaderIsEmptyElement),
-            Self::LocalName => Getter::Str(fx::xmlTextReaderConstLocalName),
-            Self::Name => Getter::Str(fx::xmlTextReaderConstName),
-            Self::NamespaceUri => Getter::Str(fx::xmlTextReaderConstNamespaceUri),
+            Self::LocalName => Getter::Str(fx::Text::LocalName),
+            Self::Name => Getter::Str(fx::Text::Name),
+            Self::NamespaceUri => Getter::Str(fx::Text::NamespaceUri),
             Self::NodeType => Getter::Int(fx::xmlTextReaderNodeType),
-            Self::Prefix => Getter::Str(fx::xmlTextReaderConstPrefix),
-            Self::Value => Getter::Str(fx::xmlTextReaderConstValue),
-            Self::XmlLang => Getter::Str(fx::xmlTextReaderConstXmlLang),
+            Self::Prefix => Getter::Str(fx::Text::Prefix),
+            Self::Value => Getter::Str(fx::Text::Value),
+            Self::XmlLang => Getter::Str(fx::Text::XmlLang),
         }
     }
 }
@@ -755,20 +748,25 @@ impl XmlReader {
         Ok(ret == 1)
     }
 
+    /// Whether [`Self::read`] and [`Self::next`] only move the cursor: they
+    /// neither read input, which may run PHP code, nor report anything.
+    pub fn only_moves(&self) -> bool {
+        // SAFETY: a live reader.
+        self.ptr().is_some_and(|ptr| unsafe { fx::only_moves(ptr) })
+    }
+
     /// `XMLReader::next($name)`.
     pub fn next(&mut self, name: Option<&[u8]>) -> Result<bool, ReaderError> {
         let ptr = self
             .ptr()
             .ok_or_else(|| ReaderError::error(NOT_LOADED_READ))?;
-        let wanted = name.map(|n| c_string(n).into_bytes());
-        // SAFETY: ptr is the live reader; the local name is borrowed only
-        // until the next call.
+        let wanted = name.map(until_nul);
+        // SAFETY: ptr is the live reader; the local name is only compared.
         unsafe {
             let mut ret = fx::xmlTextReaderNext(ptr);
-            if let Some(wanted) = &wanted {
+            if let Some(wanted) = wanted {
                 while ret == 1 {
-                    let local = const_string(fx::xmlTextReaderConstLocalName(ptr));
-                    if local.as_deref() == Some(wanted.as_slice()) {
+                    if fx::text(ptr, fx::Text::LocalName, |local| local == Some(wanted)) {
                         return Ok(true);
                     }
                     ret = fx::xmlTextReaderNext(ptr);
@@ -778,49 +776,64 @@ impl XmlReader {
         }
     }
 
-    fn string_arg(
-        &self,
-        func: &str,
-        arg: &str,
-        value: &[u8],
-        f: unsafe fn(*mut fx::xmlTextReader, *const u8) -> *mut u8,
-    ) -> Result<Option<Vec<u8>>, ReaderError> {
-        if value.is_empty() {
-            return Err(ReaderError::argument(func, 1, arg, "must not be empty"));
+    /// What `what` finds at the current node, as `make` makes it from the
+    /// bytes the reader has.
+    fn lookup<S>(&self, what: fx::Lookup<'_>, make: impl FnOnce(&[u8]) -> S) -> Option<S> {
+        // SAFETY: a live reader, which making a string does not touch.
+        unsafe {
+            fx::lookup(self.ptr()?, what, |found| {
+                found.map(|found| made(found, make))
+            })
         }
-        let Some(ptr) = self.ptr() else {
-            return Ok(None);
-        };
-        let c = c_string(value);
-        // SAFETY: live reader, valid C string, fresh result string.
-        Ok(unsafe { take_xml_string(f(ptr, c.as_ptr().cast())) })
+    }
+
+    /// `XMLReader::getAttribute($name)`, the value made by `make`.
+    pub fn get_attribute_as<S>(
+        &self,
+        name: &[u8],
+        make: impl FnOnce(&[u8]) -> S,
+    ) -> Result<Option<S>, ReaderError> {
+        if name.is_empty() {
+            return Err(empty_argument("getAttribute", "name"));
+        }
+        Ok(self.lookup(fx::Lookup::Attribute(until_nul(name)), make))
     }
 
     /// `XMLReader::getAttribute($name)`.
     pub fn get_attribute(&self, name: &[u8]) -> Result<Option<Vec<u8>>, ReaderError> {
-        self.string_arg("getAttribute", "name", name, fx::xmlTextReaderGetAttribute)
+        self.get_attribute_as(name, <[u8]>::to_vec)
+    }
+
+    /// `XMLReader::lookupNamespace($prefix)`, the URI made by `make`.
+    pub fn lookup_namespace_as<S>(
+        &self,
+        prefix: &[u8],
+        make: impl FnOnce(&[u8]) -> S,
+    ) -> Result<Option<S>, ReaderError> {
+        if prefix.is_empty() {
+            return Err(empty_argument("lookupNamespace", "prefix"));
+        }
+        Ok(self.lookup(fx::Lookup::Namespace(until_nul(prefix)), make))
     }
 
     /// `XMLReader::lookupNamespace($prefix)`.
     pub fn lookup_namespace(&self, prefix: &[u8]) -> Result<Option<Vec<u8>>, ReaderError> {
-        self.string_arg(
-            "lookupNamespace",
-            "prefix",
-            prefix,
-            fx::xmlTextReaderLookupNamespace,
-        )
+        self.lookup_namespace_as(prefix, <[u8]>::to_vec)
+    }
+
+    /// `XMLReader::getAttributeNo($index)`, the value made by `make`.
+    pub fn get_attribute_no_as<S>(&self, index: i64, make: impl FnOnce(&[u8]) -> S) -> Option<S> {
+        self.lookup(fx::Lookup::AttributeNo(c_int_of(index)), make)
     }
 
     /// `XMLReader::getAttributeNo($index)`.
     pub fn get_attribute_no(&self, index: i64) -> Option<Vec<u8>> {
-        let ptr = self.ptr()?;
-        // SAFETY: live reader; fresh result string.
-        unsafe { take_xml_string(fx::xmlTextReaderGetAttributeNo(ptr, c_int_of(index))) }
+        self.get_attribute_no_as(index, <[u8]>::to_vec)
     }
 
     fn check_ns_args(func: &str, name: &[u8], namespace: &[u8]) -> Result<(), ReaderError> {
         if name.is_empty() {
-            return Err(ReaderError::argument(func, 1, "name", "must not be empty"));
+            return Err(empty_argument(func, "name"));
         }
         if namespace.is_empty() {
             return Err(ReaderError::argument(
@@ -833,26 +846,26 @@ impl XmlReader {
         Ok(())
     }
 
+    /// `XMLReader::getAttributeNs($name, $namespace)`, the value made by
+    /// `make`.
+    pub fn get_attribute_ns_as<S>(
+        &self,
+        name: &[u8],
+        namespace: &[u8],
+        make: impl FnOnce(&[u8]) -> S,
+    ) -> Result<Option<S>, ReaderError> {
+        Self::check_ns_args("getAttributeNs", name, namespace)?;
+        let what = fx::Lookup::AttributeNs(until_nul(name), until_nul(namespace));
+        Ok(self.lookup(what, make))
+    }
+
     /// `XMLReader::getAttributeNs($name, $namespace)`.
     pub fn get_attribute_ns(
         &self,
         name: &[u8],
         namespace: &[u8],
     ) -> Result<Option<Vec<u8>>, ReaderError> {
-        Self::check_ns_args("getAttributeNs", name, namespace)?;
-        let Some(ptr) = self.ptr() else {
-            return Ok(None);
-        };
-        let n = c_string(name);
-        let ns = c_string(namespace);
-        // SAFETY: live reader, valid C strings, fresh result string.
-        Ok(unsafe {
-            take_xml_string(fx::xmlTextReaderGetAttributeNs(
-                ptr,
-                n.as_ptr().cast(),
-                ns.as_ptr().cast(),
-            ))
-        })
+        self.get_attribute_ns_as(name, namespace, <[u8]>::to_vec)
     }
 
     fn parser_ptr(&self) -> Result<*mut fx::xmlTextReader, ReaderError> {
@@ -894,55 +907,45 @@ impl XmlReader {
         Ok(true)
     }
 
-    fn no_arg(&mut self, f: unsafe fn(*mut fx::xmlTextReader) -> c_int) -> bool {
-        // SAFETY: live reader.
-        self.ptr().is_some_and(|ptr| unsafe { f(ptr) } == 1)
-    }
-
     /// `XMLReader::isValid()`.
     pub fn is_valid(&mut self) -> bool {
-        self.no_arg(fx::xmlTextReaderIsValid)
+        // SAFETY: live reader.
+        self.ptr()
+            .is_some_and(|ptr| unsafe { fx::xmlTextReaderIsValid(ptr) } == 1)
+    }
+
+    fn move_to(&mut self, target: fx::Target<'_>) -> bool {
+        // SAFETY: live reader.
+        self.ptr()
+            .is_some_and(|ptr| unsafe { fx::move_to(ptr, target) } == 1)
     }
 
     /// `XMLReader::moveToElement()`.
     pub fn move_to_element(&mut self) -> bool {
-        self.no_arg(fx::xmlTextReaderMoveToElement)
+        self.move_to(fx::Target::Element)
     }
 
     /// `XMLReader::moveToFirstAttribute()`.
     pub fn move_to_first_attribute(&mut self) -> bool {
-        self.no_arg(fx::xmlTextReaderMoveToFirstAttribute)
+        self.move_to(fx::Target::First)
     }
 
     /// `XMLReader::moveToNextAttribute()`.
     pub fn move_to_next_attribute(&mut self) -> bool {
-        self.no_arg(fx::xmlTextReaderMoveToNextAttribute)
+        self.move_to(fx::Target::Next)
     }
 
     /// `XMLReader::moveToAttribute($name)`.
     pub fn move_to_attribute(&mut self, name: &[u8]) -> Result<bool, ReaderError> {
         if name.is_empty() {
-            return Err(ReaderError::argument(
-                "moveToAttribute",
-                1,
-                "name",
-                "must not be empty",
-            ));
+            return Err(empty_argument("moveToAttribute", "name"));
         }
-        let Some(ptr) = self.ptr() else {
-            return Ok(false);
-        };
-        let c = c_string(name);
-        // SAFETY: live reader, valid C string.
-        Ok(unsafe { fx::xmlTextReaderMoveToAttribute(ptr, c.as_ptr().cast()) } == 1)
+        Ok(self.move_to(fx::Target::Attribute(until_nul(name))))
     }
 
     /// `XMLReader::moveToAttributeNo($index)`.
     pub fn move_to_attribute_no(&mut self, index: i64) -> bool {
-        // SAFETY: live reader.
-        self.ptr().is_some_and(
-            |ptr| unsafe { fx::xmlTextReaderMoveToAttributeNo(ptr, c_int_of(index)) } == 1,
-        )
+        self.move_to(fx::Target::AttributeNo(c_int_of(index)))
     }
 
     /// `XMLReader::moveToAttributeNs($name, $namespace)`.
@@ -952,41 +955,52 @@ impl XmlReader {
         namespace: &[u8],
     ) -> Result<bool, ReaderError> {
         Self::check_ns_args("moveToAttributeNs", name, namespace)?;
-        let Some(ptr) = self.ptr() else {
-            return Ok(false);
-        };
-        let n = c_string(name);
-        let ns = c_string(namespace);
-        // SAFETY: live reader, valid C strings.
-        Ok(unsafe {
-            fx::xmlTextReaderMoveToAttributeNs(ptr, n.as_ptr().cast(), ns.as_ptr().cast())
-        } == 1)
+        Ok(self.move_to(fx::Target::AttributeNs(
+            until_nul(name),
+            until_nul(namespace),
+        )))
     }
 
-    fn no_arg_string(
-        &mut self,
-        f: unsafe fn(*mut fx::xmlTextReader) -> *mut u8,
-    ) -> Vec<u8> {
-        let Some(ptr) = self.ptr() else {
-            return Vec::new();
-        };
-        // SAFETY: live reader; fresh result string.
-        unsafe { take_xml_string(f(ptr)) }.unwrap_or_default()
+    /// The markup or text `what` names, as `make` makes it from the
+    /// reader's bytes; of an empty one if there is none.
+    fn markup<S>(&self, what: fx::Markup, make: impl FnOnce(&[u8]) -> S) -> S {
+        match self.ptr() {
+            // SAFETY: a live reader, which making a string does not touch.
+            Some(ptr) => unsafe {
+                fx::markup(ptr, what, |raw| made(raw.unwrap_or_default(), make))
+            },
+            None => make(b""),
+        }
+    }
+
+    /// `XMLReader::readInnerXml()`, the string made by `make`.
+    pub fn read_inner_xml_as<S>(&self, make: impl FnOnce(&[u8]) -> S) -> S {
+        self.markup(fx::Markup::Inner, make)
     }
 
     /// `XMLReader::readInnerXml()`.
-    pub fn read_inner_xml(&mut self) -> Vec<u8> {
-        self.no_arg_string(fx::xmlTextReaderReadInnerXml)
+    pub fn read_inner_xml(&self) -> Vec<u8> {
+        self.read_inner_xml_as(<[u8]>::to_vec)
+    }
+
+    /// `XMLReader::readOuterXml()`, the string made by `make`.
+    pub fn read_outer_xml_as<S>(&self, make: impl FnOnce(&[u8]) -> S) -> S {
+        self.markup(fx::Markup::Outer, make)
     }
 
     /// `XMLReader::readOuterXml()`.
-    pub fn read_outer_xml(&mut self) -> Vec<u8> {
-        self.no_arg_string(fx::xmlTextReaderReadOuterXml)
+    pub fn read_outer_xml(&self) -> Vec<u8> {
+        self.read_outer_xml_as(<[u8]>::to_vec)
+    }
+
+    /// `XMLReader::readString()`, the string made by `make`.
+    pub fn read_string_as<S>(&self, make: impl FnOnce(&[u8]) -> S) -> S {
+        self.markup(fx::Markup::String, make)
     }
 
     /// `XMLReader::readString()`.
-    pub fn read_string(&mut self) -> Vec<u8> {
-        self.no_arg_string(fx::xmlTextReaderReadString)
+    pub fn read_string(&self) -> Vec<u8> {
+        self.read_string_as(<[u8]>::to_vec)
     }
 
     /// `XMLReader::setSchema($filename)` (XSD; `None` deactivates).
@@ -1106,13 +1120,12 @@ impl XmlReader {
         let ptr = self
             .ptr()
             .ok_or_else(|| ReaderError::error("Data must be loaded before expanding"))?;
-        // SAFETY: live reader; the node belongs to the reader's document.
-        let node = unsafe { fx::xmlTextReaderExpand(ptr) };
-        if node.is_null() {
+        // SAFETY: live reader.
+        if unsafe { fx::xmlTextReaderNodeType(ptr) } == 0 {
             host.warning("An Error Occurred while expanding");
             return Ok(None);
         }
-        let Some(copy) = copy_out(node) else {
+        let Some(copy) = copy_out(ptr) else {
             host.notice("Cannot expand this node type");
             return Ok(None);
         };
@@ -1145,14 +1158,11 @@ impl XmlReader {
         let ptr = self
             .ptr()
             .ok_or_else(|| ReaderError::error("Data must be loaded before expanding"))?;
-        // SAFETY: live reader; the node belongs to the reader's document.
-        let node = unsafe { fx::xmlTextReaderExpand(ptr) };
-        if node.is_null() {
+        // SAFETY: a live reader; doc is null or live (caller).
+        let Some(copy) = (unsafe { fx::expand_copy(ptr, doc) }) else {
             host.warning("An Error Occurred while expanding");
             return Ok(None);
-        }
-        // SAFETY: node is live; doc is null or live (caller).
-        let copy = unsafe { lx::xmlDocCopyNode(node, doc, 1) };
+        };
         let copy = NonNull::new(copy);
         if copy.is_none() {
             host.notice("Cannot expand this node type");
@@ -1160,36 +1170,40 @@ impl XmlReader {
         Ok(copy)
     }
 
-    /// Reads a virtual property (`xmlreader_property_reader`). Without
-    /// loaded data every property has its type's zero value.
-    pub fn read_property(&self, property: Property) -> Result<PropValue, ReaderError> {
+    /// Reads a virtual property (`xmlreader_property_reader`), a string made
+    /// by `make` from the bytes the reader has. Without loaded data every
+    /// property has its type's zero value.
+    #[inline]
+    pub fn read_property_as<S>(
+        &self,
+        property: Property,
+        make: impl FnOnce(&[u8]) -> S,
+    ) -> Result<PropValue<S>, ReaderError> {
         let ptr = self.ptr();
-        match property.getter() {
-            Getter::Str(f) => {
-                // SAFETY: live reader; the string is copied immediately.
-                let s = ptr.and_then(|p| unsafe { const_string(f(p)) });
-                Ok(PropValue::Str(s.unwrap_or_default()))
-            }
-            Getter::Int(f) | Getter::Bool(f) => {
-                let v = match ptr {
-                    Some(p) => {
-                        // SAFETY: live reader.
-                        let v = unsafe { f(p) };
-                        if v == -1 {
-                            return Err(ReaderError::error(
-                                "Failed to read property because no XML data has been read yet",
-                            ));
-                        }
-                        v
-                    }
-                    None => 0,
-                };
-                Ok(match property.getter() {
-                    Getter::Bool(_) => PropValue::Bool(v != 0),
-                    _ => PropValue::Int(i64::from(v)),
-                })
-            }
-        }
+        let int = |f: IntFn| match ptr {
+            // SAFETY: live reader.
+            Some(p) => match unsafe { f(p) } {
+                -1 => Err(nothing_read()),
+                v => Ok(v),
+            },
+            None => Ok(0),
+        };
+        Ok(match property.getter() {
+            Getter::Str(what) => PropValue::Str(match ptr {
+                // SAFETY: a live reader, which making a string does not
+                // touch.
+                Some(p) => unsafe { fx::text(p, what, |raw| made(raw.unwrap_or_default(), make)) },
+                None => make(b""),
+            }),
+            Getter::Int(f) => PropValue::Int(i64::from(int(f)?)),
+            Getter::Bool(f) => PropValue::Bool(int(f)? != 0),
+            Getter::False => PropValue::Bool(false),
+        })
+    }
+
+    /// Reads a virtual property (`xmlreader_property_reader`).
+    pub fn read_property(&self, property: Property) -> Result<PropValue, ReaderError> {
+        self.read_property_as(property, <[u8]>::to_vec)
     }
 
     /// `has_property` for a virtual property.
@@ -1235,9 +1249,23 @@ impl XmlReader {
     }
 }
 
-/// `xmlDocCopyNode(node, NULL, 1)` into a fresh document, returned as a
-/// detached handle.
-fn copy_out(node: *mut lx::xmlNode) -> Option<Node> {
+/// The error of a property read before any `read()`.
+#[cold]
+#[inline(never)]
+fn nothing_read() -> ReaderError {
+    ReaderError::error("Failed to read property because no XML data has been read yet")
+}
+
+/// The error of an empty first argument.
+#[cold]
+#[inline(never)]
+fn empty_argument(func: &str, name: &str) -> ReaderError {
+    ReaderError::argument(func, 1, name, "must not be empty")
+}
+
+/// `xmlDocCopyNode(node, NULL, 1)` of the reader's current node into a fresh
+/// document, returned as a detached handle.
+fn copy_out(reader: *mut fx::xmlTextReader) -> Option<Node> {
     php_libxml::raw::ensure_init();
     // SAFETY: we build a private document: a wrapper root element that
     // receives the deep copy (as child or attribute). Nothing else
@@ -1258,7 +1286,7 @@ fn copy_out(node: *mut lx::xmlNode) -> Option<Node> {
             return None;
         }
         lx::xmlDocSetRootElement(doc, root);
-        let copy = lx::xmlDocCopyNode(node, doc, 1);
+        let copy = fx::expand_copy(reader, doc).unwrap_or(std::ptr::null_mut());
         let ok = !copy.is_null() && {
             let t = (*copy).type_;
             let tree_content = matches!(
@@ -1336,6 +1364,7 @@ mod tests {
             assert_eq!(Property::from_name(p.name()), Some(p));
         }
         assert_eq!(Property::from_name("nope"), None);
+        assert_eq!(Property::from_name("Name"), None);
         assert_eq!(Property::NodeType.type_name(), "int");
         assert_eq!(Property::HasValue.type_name(), "bool");
         assert_eq!(Property::Value.type_name(), "string");

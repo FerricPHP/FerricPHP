@@ -121,14 +121,9 @@ use crate::libxml2::abi::types::*;
 /// The XSLT namespace URI (upstream `XSLT_NAMESPACE`, xslt.h).
 const XSLT_NAMESPACE: &[u8] = b"http://www.w3.org/1999/XSL/Transform\0";
 
-
-
 /// `xsltStyleType` values (xsltInternals.h, non-refactored enum).
 const XSLT_FUNC_DOCUMENT: c_int = 17;
 pub(crate) const XSLT_FUNC_EXTENSION: c_int = 22;
-
-
-
 
 /// `xsltExtMarker` (preproc.c) — the sentinel stored in `inst->psvi` for
 /// extension elements with no registered precomputation.
@@ -163,22 +158,19 @@ pub type xsltTransformFunction = unsafe fn(
 pub type xsltElemPreCompDeallocator = unsafe fn(comp: *mut c_void);
 
 /// `xmlXPathFunction` (xpath.h): an XPath extension function callback.
-pub type xmlXPathFunction =
-    unsafe fn(
-        ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
-        nargs: c_int,
-    ) -> *mut crate::libxml2::abi::structs::_xmlXPathObject;
+pub type xmlXPathFunction = unsafe fn(
+    ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
+    nargs: c_int,
+) -> *mut crate::libxml2::abi::structs::_xmlXPathObject;
 
 /// `xsltNewLocaleFunc` (xsltutils.h): allocate a locale object.
-pub type xsltNewLocaleFunc =
-    unsafe fn(lang: *const xmlChar, lower_first: c_int) -> *mut c_void;
+pub type xsltNewLocaleFunc = unsafe fn(lang: *const xmlChar, lower_first: c_int) -> *mut c_void;
 
 /// `xsltFreeLocaleFunc` (xsltutils.h): free a locale object.
 pub type xsltFreeLocaleFunc = unsafe fn(locale: *mut c_void);
 
 /// `xsltGenSortKeyFunc` (xsltutils.h): generate a sort key for a locale.
-pub type xsltGenSortKeyFunc =
-    unsafe fn(locale: *mut c_void, lang: *const xmlChar) -> *mut xmlChar;
+pub type xsltGenSortKeyFunc = unsafe fn(locale: *mut c_void, lang: *const xmlChar) -> *mut xmlChar;
 
 /// `xsltDocLoaderFunc` (documents.h): the document loader callback —
 /// returns the loaded document (owned by the engine), NULL on error.
@@ -266,7 +258,6 @@ unsafe fn is_xslt_name(n: *mut _xmlNode, val: &[u8]) -> bool {
     len == val.len() && core::slice::from_raw_parts((*n).name, len) == val
 }
 
-
 /// Report a compile-time error (xsltTransformError; the candidate records
 /// the literal message, matching the crate's non-variadic convention).
 /// Render a NUL-terminated C string as a byte slice for `report_error`.
@@ -287,7 +278,6 @@ unsafe fn report_error(style: *mut _xsltStylesheet, inst: *mut _xmlNode, msg: &[
         m.as_ptr() as *const c_char,
     );
 }
-
 
 /// `xsltDocDefaultLoader` (documents.c) for the candidate engine: parses the
 /// URI as a file. Returns a parsed document or NULL.
@@ -332,22 +322,13 @@ pub(crate) unsafe fn xslt_new_decimal_format(
     self_
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 1. Stylesheet creation & parsing (xslt.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 2. Imports & includes (imports.c)
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 3. Top-level constructs (xslt.c, attributes.c, variables.c)
@@ -493,10 +474,7 @@ unsafe fn invalid_value(name: &[u8], prop: *const xmlChar) -> Vec<u8> {
 ///
 /// - `style` must be a valid `_xsltStylesheet`, or NULL.
 /// - `cur` must be a valid `xsl:output` element node, or NULL.
-pub unsafe fn xsltParseStylesheetOutput(
-    style: *mut _xsltStylesheet,
-    cur: *mut _xmlNode,
-) {
+pub unsafe fn xsltParseStylesheetOutput(style: *mut _xsltStylesheet, cur: *mut _xmlNode) {
     if cur.is_null() || style.is_null() || (*cur).type_ != XML_ELEMENT_NODE as c_int {
         return;
     }
@@ -658,13 +636,9 @@ pub unsafe fn xsltParseStylesheetOutput(
     }
 }
 
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 4. Template content & attribute compilation (xslt.c, attrvt.c)
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 5. Precomputed instructions (preproc.c, extensions.c)
@@ -1055,10 +1029,6 @@ unsafe fn xslt_element_comp(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
     let Some(colon) = bytes.iter().position(|&b| b == b':') else {
         return;
     };
-    // A prefix that begins with "xml" makes the instruction do nothing.
-    if colon >= 3 && bytes[..3].eq_ignore_ascii_case(b"xml") {
-        return;
-    }
     let prefix = std::ffi::CString::new(&bytes[..colon]).unwrap_or_default();
     if attribute(c"namespace").is_none()
         && search_ns((*inst).doc, inst, prefix.as_ptr().cast()).is_null()
@@ -1243,19 +1213,10 @@ unsafe fn xslt_check_parent_element(
     (*style).errors += 1;
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 6. Style documents (documents.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 7. Global state & extensions (extensions.c, xslt.c)
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-

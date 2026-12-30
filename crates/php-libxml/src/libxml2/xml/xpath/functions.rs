@@ -70,531 +70,457 @@
 //! than upstream (e.g. empty node-sets to string) — R-000114 proved the
 //! string-value rules are observable.
 
-use crate::libxml2::xml::xpath::context::{BoxedXPathFunction, XPathContext};
-use crate::libxml2::xml::xpath::types::{node_string_value, string_to_number, NodeSet, XPathValue};
-use once_cell::sync::Lazy;
-use std::collections::HashMap;
+use crate::libxml2::abi::structs::{_xmlDoc, _xmlNode, _xmlNs};
+use crate::libxml2::xml::string::{xmlstr_is, xmlstr_to_bytes};
+use crate::libxml2::xml::xpath::types::{node_str, NodeSet};
+use std::borrow::Cow;
 
-/// Type alias for XPath functions.
-///
-/// Functions receive already-evaluated arguments as `XPathValue` slices.
-pub type XPathFunction = fn(&mut XPathContext, &[XPathValue]) -> Result<XPathValue, String>;
-
-/// The XPath 1.0 core function library, as a static `(name, fn)` slice.
-///
-/// Phase 16.5.9: these are built-ins and must not be rebuilt/reboxed into a
-/// fresh `HashMap` for every new context. The slice is the single source of
-/// truth; `lookup_core_function` consults a lazily-built static table so the
-/// hot path is a hash lookup with zero per-context allocation.
-pub static CORE_FUNCTION_SLICE: &[(&str, XPathFunction)] = &[
+/// A function of the XPath 1.0 core library (§4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreFn {
     // Node set functions (§4.1)
-    ("last", fn_last),
-    ("position", fn_position),
-    ("count", fn_count),
-    ("id", fn_id),
-    ("local-name", fn_local_name),
-    ("namespace-uri", fn_namespace_uri),
-    ("name", fn_name),
+    /// `last()`
+    Last,
+    /// `position()`
+    Position,
+    /// `count(node-set)`
+    Count,
+    /// `id(object)`
+    Id,
+    /// `local-name(node-set?)`
+    LocalName,
+    /// `namespace-uri(node-set?)`
+    NamespaceUri,
+    /// `name(node-set?)`
+    Name,
     // String functions (§4.2)
-    ("string", fn_string),
-    ("concat", fn_concat),
-    ("starts-with", fn_starts_with),
-    ("contains", fn_contains),
-    ("substring-before", fn_substring_before),
-    ("substring-after", fn_substring_after),
-    ("substring", fn_substring),
-    ("string-length", fn_string_length),
-    ("normalize-space", fn_normalize_space),
-    ("translate", fn_translate),
+    /// `string(object?)`
+    String,
+    /// `concat(string, string, string*)`
+    Concat,
+    /// `starts-with(string, string)`
+    StartsWith,
+    /// `contains(string, string)`
+    Contains,
+    /// `substring-before(string, string)`
+    SubstringBefore,
+    /// `substring-after(string, string)`
+    SubstringAfter,
+    /// `substring(string, number, number?)`
+    Substring,
+    /// `string-length(string?)`
+    StringLength,
+    /// `normalize-space(string?)`
+    NormalizeSpace,
+    /// `translate(string, string, string)`
+    Translate,
     // Boolean functions (§4.3)
-    ("boolean", fn_boolean),
-    ("not", fn_not),
-    ("true", fn_true),
-    ("false", fn_false),
-    ("lang", fn_lang),
+    /// `boolean(object)`
+    Boolean,
+    /// `not(boolean)`
+    Not,
+    /// `true()`
+    True,
+    /// `false()`
+    False,
+    /// `lang(string)`
+    Lang,
     // Number functions (§4.4)
-    ("number", fn_number),
-    ("sum", fn_sum),
-    ("floor", fn_floor),
-    ("ceiling", fn_ceiling),
-    ("round", fn_round),
-];
-
-static CORE_FUNCTION_TABLE: Lazy<HashMap<&'static str, BoxedXPathFunction>> = Lazy::new(|| {
-    CORE_FUNCTION_SLICE
-        .iter()
-        .map(|&(name, f)| (name, Box::new(f) as BoxedXPathFunction))
-        .collect()
-});
-
-/// Look up a core XPath 1.0 built-in by name (allocation-free; the table is
-/// built once and shared across every context).
-pub fn lookup_core_function(name: &str) -> Option<&'static BoxedXPathFunction> {
-    CORE_FUNCTION_TABLE.get(name)
+    /// `number(object?)`
+    Number,
+    /// `sum(node-set)`
+    Sum,
+    /// `floor(number)`
+    Floor,
+    /// `ceiling(number)`
+    Ceiling,
+    /// `round(number)`
+    Round,
 }
 
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Helper: extract typed arguments
-// ═══════════════════════════════════════════════════════════════════════════════
-
-fn get_string_arg(args: &[XPathValue], index: usize) -> String {
-    if index < args.len() {
-        args[index].as_string()
-    } else {
-        String::new()
-    }
-}
-
-fn get_number_arg(args: &[XPathValue], index: usize) -> f64 {
-    if index < args.len() {
-        args[index].as_number()
-    } else {
-        f64::NAN
-    }
-}
-
-fn get_boolean_arg(args: &[XPathValue], index: usize) -> bool {
-    if index < args.len() {
-        args[index].as_boolean()
-    } else {
-        false
-    }
-}
-
-fn get_node_set_arg(args: &[XPathValue], index: usize) -> NodeSet {
-    if index < args.len() {
-        match &args[index] {
-            XPathValue::NodeSet(ns) => ns.clone(),
-            _ => NodeSet::new(),
-        }
-    } else {
-        NodeSet::new()
-    }
-}
-
-fn get_first_node(
-    ctx: &XPathContext,
-    args: &[XPathValue],
-    index: usize,
-) -> Option<*mut crate::libxml2::abi::structs::_xmlNode> {
-    let node = if index < args.len() {
-        match &args[index] {
-            XPathValue::NodeSet(ns) => ns.first(),
-            _ => None,
-        }
-    } else {
-        // Default to the context node — which is NULL for a context used
-        // purely to register functions (the EXSLT module path). A NULL node is
-        // not a node: returning `Some(null)` made `name()`/`local-name()`/
-        // `namespace-uri()` dereference it (fuzz `xpath` crash on `&name()`).
-        let c = ctx.context_node;
-        if c.is_null() {
-            None
-        } else {
-            Some(c)
-        }
-    };
-    node.filter(|p| !p.is_null())
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Node Set Functions (§4.1)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// last() — context size. 2.9.14 xmlXPathLastFunction: a context without a
-/// list (size below 0, as xmlXPathNewContext leaves it) is
-/// XPATH_INVALID_CTXT_SIZE.
-fn fn_last(ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
-    if ctx.last() < 0 {
-        return Err("Invalid context size".to_string());
-    }
-    Ok(XPathValue::Number(ctx.last() as f64))
-}
-
-/// position() — context position. 2.9.14 xmlXPathPositionFunction: below 0
-/// is XPATH_INVALID_CTXT_POSITION.
-fn fn_position(ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
-    if ctx.position() < 0 {
-        return Err("Invalid context position".to_string());
-    }
-    Ok(XPathValue::Number(ctx.position() as f64))
-}
-
-/// count(node-set) — number of nodes in node-set.
-fn fn_count(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let ns = get_node_set_arg(args, 0);
-    Ok(XPathValue::Number(ns.len() as f64))
-}
-
-/// id(object) — select elements by ID.
-fn fn_id(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    // UPSTREAM-PARITY (xpath.c xmlXPathIdFunction + xmlXPathGetElementsByIds):
-    // the argument is an ID-token list — the per-node string values of a
-    // node-set argument, or the string cast of any other argument. Each
-    // blank-separated token is looked up with xmlGetID; the ELEMENT owning the
-    // ID attribute (or the element itself when xmlGetID returns an element)
-    // is added to the result. Previously a stub returning an empty node-set,
-    // so `id('k1')` never resolved and `lookup('k1')/value` chains broke.
-    let doc = ctx.document;
-    let mut ret = NodeSet::new();
-    if doc.is_null() {
-        return Ok(XPathValue::NodeSet(ret));
-    }
-
-    let add_ids = |text: &str, ret: &mut NodeSet| {
-        for token in text.split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r')) {
-            if token.is_empty() {
-                continue;
-            }
-            let id_c = crate::libxml2::xml::string::bytes_to_xmlstr(token.as_bytes());
-            if id_c.is_null() {
-                continue;
-            }
-            let attr = unsafe {
-                crate::libxml2::xml::validation::get_id(
-                    doc,
-                    id_c as *const crate::libxml2::abi::types::xmlChar,
-                )
-            };
-            unsafe { crate::libxml2::abi::allocator::xmlFreeImpl(id_c as *mut core::ffi::c_void) };
-            if attr.is_null() {
-                continue;
-            }
-            let ty = unsafe { (*attr).type_ };
-            let elem = if ty
-                == crate::libxml2::abi::types::xmlElementType::XML_ATTRIBUTE_NODE as i32
-            {
-                unsafe { (*attr).parent }
-            } else if ty == crate::libxml2::abi::types::xmlElementType::XML_ELEMENT_NODE as i32 {
-                attr as *mut _
-            } else {
-                core::ptr::null_mut()
-            };
-            if !elem.is_null() {
-                ret.push(elem);
-            }
-        }
-    };
-
-    match args.first() {
-        Some(XPathValue::NodeSet(ns)) => {
-            for node in ns.iter() {
-                let s = node_string_value(node);
-                add_ids(&s, &mut ret);
-            }
-        }
-        Some(v) => add_ids(&v.as_string(), &mut ret),
-        None => return Err("XPath: id() requires an argument".to_string()),
-    }
-    ret.sort();
-    Ok(XPathValue::NodeSet(ret))
-}
-
-/// local-name(node-set?) — the name of the first node: an element's,
-/// attribute's or processing instruction's name field, a namespace node's
-/// prefix, "" for any other node (xpath.c xmlXPathLocalNameFunction).
-fn fn_local_name(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let node = get_first_node(ctx, args, 0);
-    // SAFETY: get_first_node gives a live node of the evaluated tree.
-    let name = node.map_or_else(String::new, |n| unsafe {
-        crate::libxml2::xml::xpath::exports::node_local_name(n)
-    });
-    Ok(XPathValue::String(name))
-}
-
-/// namespace-uri(node-set?) — the namespace URI of the first node when it
-/// is an element or attribute, "" otherwise (xpath.c
-/// xmlXPathNamespaceURIFunction).
-fn fn_namespace_uri(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let node = get_first_node(ctx, args, 0);
-    // SAFETY: get_first_node gives a live node of the evaluated tree.
-    let uri = node.map_or_else(String::new, |n| unsafe {
-        crate::libxml2::xml::xpath::exports::node_namespace_uri(n)
-    });
-    Ok(XPathValue::String(uri))
-}
-
-/// name(node-set?) — the QName of the first node: `prefix:name` for an
-/// element or attribute in a prefixed namespace, the local-name rule for
-/// every other node (xpath.c xmlXPathNameFunction).
-fn fn_name(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let node = get_first_node(ctx, args, 0);
-    // SAFETY: get_first_node gives a live node of the evaluated tree.
-    let name = node.map_or_else(String::new, |n| unsafe {
-        crate::libxml2::xml::xpath::exports::node_qname(n)
-    });
-    Ok(XPathValue::String(name))
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// String Functions (§4.2)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// string(object?) — convert to string.
-fn fn_string(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    if args.is_empty() {
-        // Default: context node's string value
-        Ok(XPathValue::String(node_string_value(ctx.context_node)))
-    } else {
-        Ok(XPathValue::String(args[0].as_string()))
-    }
-}
-
-/// concat(string, string, ...) — concatenate strings.
-fn fn_concat(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let mut result = String::new();
-    for arg in args {
-        result.push_str(&arg.as_string());
-    }
-    Ok(XPathValue::String(result))
-}
-
-/// starts-with(string1, string2) — check prefix.
-fn fn_starts_with(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s1 = get_string_arg(args, 0);
-    let s2 = get_string_arg(args, 1);
-    Ok(XPathValue::Boolean(s1.starts_with(&s2)))
-}
-
-/// contains(string1, string2) — check substring.
-fn fn_contains(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s1 = get_string_arg(args, 0);
-    let s2 = get_string_arg(args, 1);
-    Ok(XPathValue::Boolean(s1.contains(&s2)))
-}
-
-/// substring-before(string1, string2) — before first occurrence.
-fn fn_substring_before(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s1 = get_string_arg(args, 0);
-    let s2 = get_string_arg(args, 1);
-    if let Some(pos) = s1.find(&s2) {
-        Ok(XPathValue::String(s1[..pos].to_string()))
-    } else {
-        Ok(XPathValue::String(String::new()))
-    }
-}
-
-/// substring-after(string1, string2) — after first occurrence.
-fn fn_substring_after(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s1 = get_string_arg(args, 0);
-    let s2 = get_string_arg(args, 1);
-    if let Some(pos) = s1.find(&s2) {
-        Ok(XPathValue::String(s1[pos + s2.len()..].to_string()))
-    } else {
-        Ok(XPathValue::String(String::new()))
-    }
-}
-
-/// substring(string, number, number?) — substring extraction.
-///
-/// UPSTREAM-PARITY (XPath 1.0 §4.2): substring operates on CHARACTERS
-/// (Unicode code points), and a character at 1-based position P is included
-/// when `P >= round(start)` and `P < round(start) + round(length)`. Byte
-/// slicing is wrong for multibyte strings (bug26384: xsl:key over a
-/// Cyrillic value panicked on a non-char-boundary slice).
-fn fn_substring(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = get_string_arg(args, 0);
-    let start = get_number_arg(args, 1);
-    let has_length = args.len() >= 3;
-    let length = if has_length {
-        get_number_arg(args, 2)
-    } else {
-        f64::MAX
-    };
-
-    let start_r = start.round();
-    let end_r = start_r + length.round();
-
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        let p = (i + 1) as f64;
-        if p >= start_r && p < end_r {
-            out.push(c);
-        }
-    }
-    Ok(XPathValue::String(out))
-}
-
-/// string-length(string?) — length of string.
-///
-/// UPSTREAM-PARITY (XPath 1.0 §4.2): string-length counts CHARACTERS (Unicode
-/// code points), not bytes.
-fn fn_string_length(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = if args.is_empty() {
-        node_string_value(ctx.context_node)
-    } else {
-        get_string_arg(args, 0)
-    };
-    Ok(XPathValue::Number(s.chars().count() as f64))
-}
-
-/// normalize-space(string?) — normalize whitespace.
-fn fn_normalize_space(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = if args.is_empty() {
-        node_string_value(ctx.context_node)
-    } else {
-        get_string_arg(args, 0)
-    };
-    let normalized: Vec<&str> = s.split_whitespace().collect();
-    Ok(XPathValue::String(normalized.join(" ")))
-}
-
-/// translate(string1, string2, string3) — character translation.
-fn fn_translate(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = get_string_arg(args, 0);
-    let from = get_string_arg(args, 1);
-    let to = get_string_arg(args, 2);
-
-    let result: String = s
-        .chars()
-        .map(|c| {
-            // UPSTREAM-PARITY (XPath 1.0 §4.2): translate maps by CHARACTER
-            // position within the "from" string (byte offsets are wrong for
-            // multibyte "from" strings).
-            if let Some(pos) = from.chars().position(|x| x == c) {
-                let to_chars: Vec<char> = to.chars().collect();
-                if pos < to_chars.len() {
-                    to_chars[pos]
-                } else {
-                    '\0' // Remove character
-                }
-            } else {
-                c
-            }
+impl CoreFn {
+    /// The function of that name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "last" => Self::Last,
+            "position" => Self::Position,
+            "count" => Self::Count,
+            "id" => Self::Id,
+            "local-name" => Self::LocalName,
+            "namespace-uri" => Self::NamespaceUri,
+            "name" => Self::Name,
+            "string" => Self::String,
+            "concat" => Self::Concat,
+            "starts-with" => Self::StartsWith,
+            "contains" => Self::Contains,
+            "substring-before" => Self::SubstringBefore,
+            "substring-after" => Self::SubstringAfter,
+            "substring" => Self::Substring,
+            "string-length" => Self::StringLength,
+            "normalize-space" => Self::NormalizeSpace,
+            "translate" => Self::Translate,
+            "boolean" => Self::Boolean,
+            "not" => Self::Not,
+            "true" => Self::True,
+            "false" => Self::False,
+            "lang" => Self::Lang,
+            "number" => Self::Number,
+            "sum" => Self::Sum,
+            "floor" => Self::Floor,
+            "ceiling" => Self::Ceiling,
+            "round" => Self::Round,
+            _ => return None,
         })
-        .filter(|&c| c != '\0')
-        .collect();
+    }
 
-    Ok(XPathValue::String(result))
+    /// Whether the function can be called with `count` arguments: C's
+    /// `CHECK_ARITY`, whose failure is XPATH_INVALID_ARITY.
+    pub const fn takes(self, count: usize) -> bool {
+        match self {
+            Self::Last | Self::Position | Self::True | Self::False => count == 0,
+            Self::LocalName
+            | Self::NamespaceUri
+            | Self::Name
+            | Self::String
+            | Self::StringLength
+            | Self::NormalizeSpace
+            | Self::Number => count <= 1,
+            Self::Count
+            | Self::Id
+            | Self::Boolean
+            | Self::Not
+            | Self::Lang
+            | Self::Sum
+            | Self::Floor
+            | Self::Ceiling
+            | Self::Round => count == 1,
+            Self::StartsWith | Self::Contains | Self::SubstringBefore | Self::SubstringAfter => {
+                count == 2
+            }
+            Self::Substring => count == 2 || count == 3,
+            Self::Translate => count == 3,
+            Self::Concat => count >= 2,
+        }
+    }
+
+    /// Whether the value is a number.
+    pub const fn gives_number(self) -> bool {
+        matches!(
+            self,
+            Self::Last
+                | Self::Position
+                | Self::Count
+                | Self::StringLength
+                | Self::Number
+                | Self::Sum
+                | Self::Floor
+                | Self::Ceiling
+                | Self::Round
+        )
+    }
+
+    /// Whether the value is a boolean.
+    pub const fn gives_boolean(self) -> bool {
+        matches!(
+            self,
+            Self::StartsWith
+                | Self::Contains
+                | Self::Boolean
+                | Self::Not
+                | Self::True
+                | Self::False
+                | Self::Lang
+        )
+    }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Boolean Functions (§4.3)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// boolean(object) — convert to boolean.
-fn fn_boolean(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    Ok(XPathValue::Boolean(get_boolean_arg(args, 0)))
+/// Whether `name` is a function of the core library.
+pub fn is_core_function(name: &str) -> bool {
+    CoreFn::from_name(name).is_some()
 }
 
-/// not(boolean) — logical NOT.
-fn fn_not(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    Ok(XPathValue::Boolean(!get_boolean_arg(args, 0)))
+/// The blanks of XML (`IS_BLANK_CH`).
+const fn is_blank(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
 }
 
-/// true() — constant true.
-const fn fn_true(_ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
-    Ok(XPathValue::Boolean(true))
-}
-
-/// false() — constant false.
-const fn fn_false(_ctx: &mut XPathContext, _args: &[XPathValue]) -> Result<XPathValue, String> {
-    Ok(XPathValue::Boolean(false))
-}
-
-/// lang(string) — language test.
+/// Add the elements whose ID is one of the blank-separated names in `text`
+/// (xpath.c `xmlXPathGetElementsByIds`): `xmlGetID` gives the ID attribute,
+/// whose element it is, or an element.
 ///
 /// # Safety
 ///
-/// - `ctx.context_node` must be NULL or a valid `_xmlNode`; the walk up
-///   the `parent` chain and through each node's `properties` must only
-///   touch valid nodes and attributes whose `name` and child `content`
-///   fields are NULL or valid NUL-terminated strings; the chain must stay
-///   alive and acyclic for the duration of the call.
-fn fn_lang(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let lang = get_string_arg(args, 0);
-    let mut node = ctx.context_node;
-    unsafe {
-        while !node.is_null() {
-            let mut prop = (*node).properties;
-            while !prop.is_null() {
-                let attr_name = crate::libxml2::xml::string::xmlstr_to_string((*prop).name);
-                if attr_name == "lang" || attr_name == "xml:lang" {
-                    // Attribute value is stored in children (text node's content)
-                    if !(*prop).children.is_null() {
-                        let attr_val = crate::libxml2::xml::string::xmlstr_to_string(
-                            (*(*prop).children).content,
-                        );
-                        if attr_val.to_lowercase() == lang.to_lowercase()
-                            || attr_val
-                                .to_lowercase()
-                                .starts_with(&format!("{}-", lang.to_lowercase()))
-                        {
-                            return Ok(XPathValue::Boolean(true));
-                        }
-                    }
-                }
-                prop = (*prop).next;
+/// `doc` is a live document.
+pub unsafe fn elements_by_ids(doc: *mut _xmlDoc, text: &str, found: &mut NodeSet) {
+    use crate::libxml2::abi::types::xmlElementType::{XML_ATTRIBUTE_NODE, XML_ELEMENT_NODE};
+    for name in text.split(|c: char| u8::try_from(c).is_ok_and(is_blank)) {
+        if name.is_empty() {
+            continue;
+        }
+        let Ok(id) = std::ffi::CString::new(name) else {
+            continue;
+        };
+        // SAFETY: the document is live and the name NUL-terminated.
+        unsafe {
+            let attr = crate::libxml2::xml::validation::get_id(doc, id.as_ptr().cast());
+            if attr.is_null() {
+                continue;
             }
-            node = (*node).parent;
+            let elem = if (*attr).type_ == XML_ATTRIBUTE_NODE as i32 {
+                (*attr).parent
+            } else if (*attr).type_ == XML_ELEMENT_NODE as i32 {
+                attr.cast::<_xmlNode>()
+            } else {
+                std::ptr::null_mut()
+            };
+            if !elem.is_null() {
+                found.push(elem);
+            }
         }
     }
-    Ok(XPathValue::Boolean(false))
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Number Functions (§4.4)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// number(object?) — convert to number.
-fn fn_number(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    if args.is_empty() {
-        Ok(XPathValue::Number(string_to_number(&node_string_value(
-            ctx.context_node,
-        ))))
+/// `substring()` (xpath.c `xmlXPathSubstringFunction`): the characters at
+/// the positions from the rounded `start` to before that plus the rounded
+/// `length`.
+pub fn substring(text: &str, start: f64, length: Option<f64>) -> &str {
+    const END: f64 = i32::MAX as f64;
+    // The first position taken, which is END for a NaN too.
+    let first = if start.is_nan() || start >= END {
+        END
+    } else if start >= 1.0 {
+        round_half_up(start)
     } else {
-        Ok(XPathValue::Number(get_number_arg(args, 0)))
-    }
-}
-
-/// sum(node-set) — sum of string->number conversions.
-fn fn_sum(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let ns = get_node_set_arg(args, 0);
-    let mut total = 0.0;
-    for node in ns.iter() {
-        let s = node_string_value(node);
-        total += string_to_number(&s);
-    }
-    Ok(XPathValue::Number(total))
-}
-
-/// floor(number) — largest integer <= value.
-fn fn_floor(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let n = get_number_arg(args, 0);
-    Ok(XPathValue::Number(n.floor()))
-}
-
-/// ceiling(number) — smallest integer >= value.
-fn fn_ceiling(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let n = get_number_arg(args, 0);
-    Ok(XPathValue::Number(n.ceil()))
-}
-
-/// round(number) — round to nearest integer.
-///
-/// UPSTREAM-PARITY: XPath 1.0 rounds towards positive infinity for .5 cases.
-/// Rust's f64::round() rounds half away from zero, which differs for negative .5 values.
-/// See XPath 1.0 §4.4.
-fn fn_round(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let n = get_number_arg(args, 0);
-    if n.is_nan() || n.is_infinite() || n == 0.0 {
-        return Ok(XPathValue::Number(n));
-    }
-    // Rust's f64::round() uses "round half away from zero"
-    // XPath 1.0 uses "round half towards positive infinity"
-    // These differ for negative numbers with .5 fractional part
-    let rust_rounded = n.round();
-    let result = if n.is_sign_negative() && (n - rust_rounded).abs() == 0.5 {
-        // XPath: move towards positive infinity (i.e., add 1.0 to the Rust result)
-        rust_rounded + 1.0
-    } else {
-        rust_rounded
+        1.0
     };
-    Ok(XPathValue::Number(result))
+    let end = match length {
+        None => END,
+        Some(length) => {
+            let end = round_half_up(start) + round_half_up(length);
+            if end.is_nan() || end < 1.0 {
+                1.0
+            } else {
+                end.min(END)
+            }
+        }
+    };
+    if first >= end {
+        return "";
+    }
+    // Both are whole numbers from 1 to END.
+    let skip = first as usize - 1;
+    let count = (end - first) as usize;
+    if text.is_ascii() {
+        let from = skip.min(text.len());
+        return &text[from..from.saturating_add(count).min(text.len())];
+    }
+    let rest = text
+        .char_indices()
+        .nth(skip)
+        .map_or("", |(at, _)| &text[at..]);
+    let to = rest
+        .char_indices()
+        .nth(count)
+        .map_or(rest.len(), |(at, _)| at);
+    &rest[..to]
+}
+
+/// `floor(x)`, one more when the fraction is a half or above: how
+/// `substring()` rounds its numbers.
+fn round_half_up(x: f64) -> f64 {
+    let whole = x.floor();
+    if x - whole >= 0.5 {
+        whole + 1.0
+    } else {
+        whole
+    }
+}
+
+/// `round()` (xpath.c `xmlXPathRoundFunction`): a half goes up, and what is
+/// from -0.5 to below 0 becomes a negative zero.
+pub fn round(x: f64) -> f64 {
+    if (-0.5..0.5).contains(&x) {
+        // Both zeros stay what they are.
+        0.0_f64.copysign(x)
+    } else {
+        round_half_up(x)
+    }
+}
+
+/// `string-length()`: the number of characters.
+pub fn string_length(text: &str) -> f64 {
+    let count = if text.is_ascii() {
+        text.len()
+    } else {
+        text.chars().count()
+    };
+    count as f64
+}
+
+/// `normalize-space()`: without the blanks at the ends, and one space for
+/// each run of them inside. Only the four blanks of XML count.
+pub fn normalize_space(text: &str) -> Cow<'_, str> {
+    let text = text.trim_matches(|c: char| u8::try_from(c).is_ok_and(is_blank));
+    let bytes = text.as_bytes();
+    let is_normal = bytes
+        .iter()
+        .enumerate()
+        .all(|(i, &b)| !is_blank(b) || (b == b' ' && bytes[i + 1] != b' '));
+    if is_normal {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for word in text
+        .split(|c: char| u8::try_from(c).is_ok_and(is_blank))
+        .filter(|word| !word.is_empty())
+    {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    Cow::Owned(out)
+}
+
+/// `translate()`: each character found in `from` becomes the one at the
+/// same place in `to`, or goes when there is none.
+pub fn translate(text: &str, from: &str, to: &str) -> String {
+    if text.is_ascii() && from.is_ascii() && to.is_ascii() {
+        // What each byte becomes; a NUL goes.
+        let mut map: [u8; 128] = std::array::from_fn(|i| i as u8);
+        for (i, &b) in from.as_bytes().iter().enumerate().rev() {
+            map[usize::from(b)] = to.as_bytes().get(i).copied().unwrap_or(0);
+        }
+        return text
+            .bytes()
+            .map(|b| map[usize::from(b)])
+            .filter(|&b| b != 0)
+            .map(char::from)
+            .collect();
+    }
+    text.chars()
+        .filter_map(|c| match from.chars().position(|f| f == c) {
+            Some(i) => to.chars().nth(i),
+            None => Some(c),
+        })
+        .collect()
+}
+
+/// `lang()` (xpath.c `xmlXPathLangFunction`): whether the language of the
+/// node, the nearest `xml:lang` on it or around it, is `lang` or a
+/// sublanguage of it, in any case.
+///
+/// # Safety
+///
+/// `node` is NULL or a live node of a live tree.
+pub unsafe fn lang(node: *mut _xmlNode, lang: &str) -> bool {
+    // SAFETY: the caller's guarantee.
+    let Some(value) = (unsafe { node_lang(node) }) else {
+        return false;
+    };
+    let (value, lang) = (value.as_bytes(), lang.as_bytes());
+    value.len() >= lang.len()
+        && value[..lang.len()].eq_ignore_ascii_case(lang)
+        && matches!(value.get(lang.len()), None | Some(b'-'))
+}
+
+/// tree.c `xmlNodeGetLang`: the value of the nearest `xml:lang`.
+unsafe fn node_lang<'a>(node: *mut _xmlNode) -> Option<Cow<'a, str>> {
+    use crate::libxml2::abi::types::xmlElementType::{XML_ELEMENT_NODE, XML_NAMESPACE_DECL};
+    let mut cur = node;
+    // SAFETY: the caller of lang() vouches for the node and what is around it.
+    unsafe {
+        if !cur.is_null() && (*cur).type_ == XML_NAMESPACE_DECL as i32 {
+            return None;
+        }
+        while !cur.is_null() {
+            if (*cur).type_ == XML_ELEMENT_NODE as i32 {
+                let mut attr = (*cur).properties;
+                while !attr.is_null() {
+                    let ns: *mut _xmlNs = (*attr).ns;
+                    if !ns.is_null()
+                        && xmlstr_is((*attr).name, b"lang")
+                        && xmlstr_to_bytes((*ns).href) == b"http://www.w3.org/XML/1998/namespace"
+                    {
+                        return Some(node_str(attr.cast::<_xmlNode>()));
+                    }
+                    attr = (*attr).next;
+                }
+            }
+            cur = (*cur).parent;
+        }
+    }
+    None
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substring_rounds_as_c() {
+        for (start, length, want) in [
+            (2.0, None, "bcdef"),
+            (1.5, Some(2.6), "bcd"),
+            (0.0, Some(3.0), "ab"),
+            (-42.0, Some(f64::INFINITY), "abcdef"),
+            (f64::NEG_INFINITY, Some(f64::INFINITY), ""),
+            (f64::NEG_INFINITY, None, "abcdef"),
+            (f64::NAN, None, ""),
+            (2.0, Some(f64::NAN), ""),
+            (9.0, None, ""),
+        ] {
+            assert_eq!(
+                substring("abcdef", start, length),
+                want,
+                "{start} {length:?}"
+            );
+        }
+        assert_eq!(substring("aéb", 2.0, Some(1.0)), "é");
+        assert_eq!(substring("aéb", 3.0, None), "b");
+        assert_eq!(substring("aéb", 4.0, None), "");
+    }
+
+    #[test]
+    fn round_goes_up_from_a_half() {
+        assert_eq!(round(2.5), 3.0);
+        assert_eq!(round(-2.5), -2.0);
+        assert_eq!(round(-2.6), -3.0);
+        assert!(round(-0.5) == 0.0 && round(-0.5).is_sign_negative());
+        assert!(round(0.4) == 0.0 && round(0.4).is_sign_positive());
+        assert!(round(-0.0).is_sign_negative());
+        assert!(round(f64::NAN).is_nan());
+        assert_eq!(round(f64::INFINITY), f64::INFINITY);
+    }
+
+    #[test]
+    fn normalize_space_knows_four_blanks() {
+        assert_eq!(normalize_space("  a \t\n b  "), "a b");
+        assert!(matches!(normalize_space(" a b "), Cow::Borrowed("a b")));
+        assert_eq!(normalize_space("a\tb"), "a b");
+        assert_eq!(normalize_space("\u{a0}a\u{a0}"), "\u{a0}a\u{a0}");
+        assert_eq!(normalize_space(" \n "), "");
+    }
+
+    #[test]
+    fn translate_uses_the_first_place() {
+        assert_eq!(translate("bar", "abc", "ABC"), "BAr");
+        assert_eq!(translate("--aaa--", "abc-", "ABC"), "AAA");
+        assert_eq!(translate("aba", "aab", "xyz"), "xzx");
+        assert_eq!(translate("aéb", "éb", "xy"), "axy");
+        assert_eq!(translate("aéb", "é", ""), "ab");
+    }
+
+    #[test]
+    fn arity_is_the_library_s() {
+        assert!(CoreFn::Concat.takes(5) && !CoreFn::Concat.takes(1));
+        assert!(CoreFn::Substring.takes(2) && !CoreFn::Substring.takes(4));
+        assert!(CoreFn::Name.takes(0) && !CoreFn::Name.takes(2));
+        assert_eq!(CoreFn::from_name("translate"), Some(CoreFn::Translate));
+        assert_eq!(CoreFn::from_name("document"), None);
+    }
+}

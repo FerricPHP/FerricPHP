@@ -315,13 +315,16 @@ impl Node {
     /// `$parentNode`.
     pub fn parent_node(&self) -> DomResult<Option<Node>> {
         let n = self.prop_node()?;
-        Ok(self.parent_of(n).map(Node::wrap))
+        Ok(self.parent_of(n).map(|p| self.near(p)))
     }
 
     /// `$parentElement`.
     pub fn parent_element(&self) -> DomResult<Option<Node>> {
         let n = self.prop_node()?;
-        Ok(self.parent_of(n).filter(|p| p.is_element()).map(Node::wrap))
+        Ok(self
+            .parent_of(n)
+            .filter(|p| p.is_element())
+            .map(|p| self.near(p)))
     }
 
     /// `$childNodes`.
@@ -345,7 +348,7 @@ impl Node {
             return Ok(entity_reference_sync(n).map(Node::wrap));
         }
         Ok(if children_valid(n) {
-            n.children().map(Node::wrap)
+            n.children().map(|c| self.near(c))
         } else {
             None
         })
@@ -358,7 +361,7 @@ impl Node {
             return Ok(entity_reference_sync(n).map(Node::wrap));
         }
         Ok(if children_valid(n) {
-            n.last().map(Node::wrap)
+            n.last().map(|c| self.near(c))
         } else {
             None
         })
@@ -366,12 +369,12 @@ impl Node {
 
     /// `$previousSibling`.
     pub fn previous_sibling(&self) -> DomResult<Option<Node>> {
-        Ok(self.prop_node()?.prev().map(Node::wrap))
+        Ok(self.prop_node()?.prev().map(|c| self.near(c)))
     }
 
     /// `$nextSibling`.
     pub fn next_sibling(&self) -> DomResult<Option<Node>> {
-        Ok(self.prop_node()?.next().map(Node::wrap))
+        Ok(self.prop_node()?.next().map(|c| self.near(c)))
     }
 
     /// `$previousElementSibling`.
@@ -379,7 +382,7 @@ impl Node {
         let mut cur = self.prop_node()?.prev();
         while let Some(c) = cur {
             if c.is_element() {
-                return Ok(Some(Node::wrap(c)));
+                return Ok(Some(self.near(c)));
             }
             cur = c.prev();
         }
@@ -391,7 +394,7 @@ impl Node {
         let mut cur = self.prop_node()?.next();
         while let Some(c) = cur {
             if c.is_element() {
-                return Ok(Some(Node::wrap(c)));
+                return Ok(Some(self.near(c)));
             }
             cur = c.next();
         }
@@ -434,7 +437,7 @@ impl Node {
             return Ok(None);
         }
         let doc = n.doc().ok_or(DomError::Silent)?;
-        Ok(Some(Node::wrap(doc)))
+        Ok(Some(self.near(doc)))
     }
 
     /// `$namespaceURI`.

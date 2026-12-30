@@ -52,6 +52,7 @@ mod php_cli_tests {
     mod calling_protocol;
     mod calls_in_progress;
     mod candidate_26_array_core;
+    mod candidate_27_xml_fast_paths;
     mod candidates_16_to_25_fast_paths;
     mod candidates_3_to_7_fast_paths;
     mod casts_and_static_calls;

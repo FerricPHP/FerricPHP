@@ -3,15 +3,17 @@
 //! Object handlers of the DOM classes (`dom_object_handlers` and the
 //! collection handlers of `php_dom.c`).
 
+use std::borrow::Cow;
+
 use php_dom::classes::{find_class, is_subclass, PropInfo};
 use php_dom::dispatch::{self, DomObject, PropRead};
 use php_dom::lists::Offset;
-use php_dom::Node;
+use php_dom::{DomResult, DomValue, Node};
 use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
 use php_vm::ext::{ClassHooks, DimensionCtx, NativeIterator, PropCtx, VmResult};
 use php_vm::func::flags;
-use php_vm::object::{class_of, data, display_name, set_internal};
+use php_vm::object::{class_of, data, display_name, internal, set_internal};
 use php_vm::Vm;
 
 use crate::errors::{check, Ctx};
@@ -77,6 +79,14 @@ pub(crate) fn obj_ctx(o: &Obj) -> Ctx {
     }
 }
 
+/// [`check`] for an operation on `o`.
+fn check_on<T>(vm: &mut Vm, r: DomResult<T>, o: &Obj) -> VmResult<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => check(vm, Err(e), Some(&obj_ctx(o))),
+    }
+}
+
 #[allow(clippy::unnecessary_wraps)] // signature fixed by `ClassHooks::create`
 fn create(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
     if crate::state::wrapping() {
@@ -126,8 +136,8 @@ fn clone(vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
     Ok(())
 }
 
-fn name_str(name: &ZStr) -> String {
-    name.to_string_lossy()
+fn name_str(name: &ZStr) -> Cow<'_, str> {
+    String::from_utf8_lossy(name.as_bytes())
 }
 
 /// Whether a built-in class is `DOMXPath` / `Dom\XPath`.
@@ -145,7 +155,27 @@ pub(crate) fn invalid_state(vm: &mut Vm) -> php_vm::ext::Throw {
     .unwrap_or_else(|| vm.throw("Error", "Invalid State Error"))
 }
 
+/// A property of a node whose read cannot fail or report anything
+/// ([`Node::read_property_fast`], which says what it checks), or the length
+/// of a list or map: the library read alone, without the object's class
+/// name for an error and the diagnostics' queue. No PHP code runs in it,
+/// so the object's state may stay borrowed.
+fn read_fast(o: &Obj, name: &ZStr) -> Option<DomValue> {
+    internal::<DomState, _>(o, |s| match s.obj.as_ref()? {
+        DomObject::Node(n) => n.read_property_fast(name.as_bytes()),
+        DomObject::NodeList(l) if name.as_bytes() == b"length" => Some(DomValue::Int(l.length())),
+        DomObject::NamedNodeMap(m) if name.as_bytes() == b"length" => {
+            Some(DomValue::Int(m.length()))
+        }
+        _ => None,
+    })
+    .flatten()
+}
+
 fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
+    if let Some(v) = read_fast(o, name) {
+        return to_value(vm, v).map(Some);
+    }
     let Some(d) = dom_object(o) else {
         if builtin_of(o).is_some_and(is_xpath_class) {
             match name.as_bytes() {
@@ -157,14 +187,10 @@ fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
         return Ok(None);
     };
     let n = name_str(name);
-    if !dispatch::is_handled_property(&d, &n) {
-        return Ok(None);
-    }
-    let ctx = obj_ctx(o);
     let r = run::direct(vm, || dispatch::read_property(&d, &n))?;
-    match check(vm, r, Some(&ctx))? {
+    match check_on(vm, r, o)? {
         Some(PropRead::Value(v)) => {
-            let modern_impl = matches!(&v, php_dom::DomValue::Implementation(i) if i.modern);
+            let modern_impl = matches!(&v, DomValue::Implementation(i) if i.modern);
             let v = to_value(vm, v)?;
             if modern_impl {
                 keep_cached(o, &v);
@@ -183,7 +209,7 @@ fn keep_cached(o: &Obj, v: &Value) {
     let Kind::Object(io) = v.kind() else {
         return;
     };
-    php_vm::object::internal::<DomState, _>(o, |s| {
+    internal::<DomState, _>(o, |s| {
         let held = s
             .keep
             .iter()
@@ -302,14 +328,13 @@ fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<bool
         None => v.deref(),
     };
     let dv = to_dom(vm, &value);
-    let ctx = obj_ctx(o);
     // innerHTML/outerHTML setters parse markup (entities may load files).
-    let r = if matches!(n.as_str(), "innerHTML" | "outerHTML") {
+    let r = if matches!(&*n, "innerHTML" | "outerHTML") {
         run::lib(vm, || dispatch::write_property(&d, &n, &dv))?
     } else {
         run::direct(vm, || dispatch::write_property(&d, &n, &dv))?
     };
-    check(vm, r, Some(&ctx))?;
+    check_on(vm, r, o)?;
     Ok(true)
 }
 
@@ -324,9 +349,8 @@ fn has_property(vm: &mut Vm, o: &Obj, name: &ZStr, check_empty: bool) -> VmResul
     if vm.property_context() == PropCtx::Exists {
         return Ok(Some(true));
     }
-    let ctx = obj_ctx(o);
     let r = run::direct(vm, || dispatch::read_property(&d, &n))?;
-    let v = match check(vm, r, Some(&ctx))? {
+    let v = match check_on(vm, r, o)? {
         Some(PropRead::Value(v)) => to_value(vm, v)?,
         Some(PropRead::NotHandled) => return Ok(None),
         _ => return Ok(Some(false)),
@@ -474,9 +498,8 @@ fn read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
         return Err(vm.throw("Error", &msg));
     }
     let off = to_offset(vm, k)?;
-    let ctx = obj_ctx(o);
     let r = run::direct(vm, || dispatch::offset_get(&d, &off))?;
-    match check(vm, r, Some(&ctx))? {
+    match check_on(vm, r, o)? {
         Some(v) => Ok(Some(to_value(vm, v)?)),
         None => Ok(Some(Value::Null)),
     }
@@ -487,19 +510,18 @@ fn has_dimension(vm: &mut Vm, o: &Obj, k: &Value, check_empty: bool) -> VmResult
         return Ok(None);
     };
     let off = to_offset(vm, k)?;
-    let ctx = obj_ctx(o);
     if check_empty
         && matches!(d, DomObject::TokenList(_))
         && !matches!(off, Offset::Other(_) | Offset::Array(_))
     {
         // Tokens are strings ("0" is empty): perform an actual read.
         let r = run::direct(vm, || dispatch::offset_get(&d, &off))?;
-        let v = check(vm, r, Some(&ctx))?.unwrap_or(php_dom::DomValue::Null);
+        let v = check_on(vm, r, o)?.unwrap_or(DomValue::Null);
         let v = to_value(vm, v)?;
         return Ok(Some(vm.value_to_bool(&v)?));
     }
     let r = run::direct(vm, || dispatch::offset_exists(&d, &off))?;
-    Ok(Some(check(vm, r, Some(&ctx))?.unwrap_or(false)))
+    Ok(Some(check_on(vm, r, o)?.unwrap_or(false)))
 }
 
 #[allow(clippy::unnecessary_wraps)] // signature fixed by `ClassHooks::count`

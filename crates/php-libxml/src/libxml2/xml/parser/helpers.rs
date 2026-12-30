@@ -82,7 +82,7 @@
 
 use core::ffi::CStr;
 use core::ptr;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem::size_of;
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -1589,58 +1589,6 @@ pub(crate) fn alloc_parser_input_buffer() -> *mut _xmlParserInputBuffer {
 static PARSER_INPUT_BUF_CONTENT_STASH: once_cell::sync::Lazy<
     parking_lot::Mutex<HashMap<usize, Vec<u8>>>,
 > = once_cell::sync::Lazy::new(Default::default);
-
-/// Self-closed (`<a/>`) element nodes of the CURRENT reader parse, keyed by
-/// document. The whole-tree XML reader rebuilds traversal events from the
-/// parsed tree, but the tree cannot tell `<a/>` from `<a></a>` — upstream's
-/// streaming reader knows from the SAX stream (an explicitly closed element
-/// fires END_ELEMENT, a self-closed one does not). While
-/// `ctxt->parseMode == XML_PARSE_READER`, the parser records every
-/// self-closed element node here under its document; the reader's event
-/// builder consumes the entries as it walks (reader/mod.rs build_events) and
-/// drops a document's whole entry set when its parse fails, so stale markers
-/// cannot linger across parses (keyed by doc — parses run on many threads).
-static SELF_CLOSED_NODES: once_cell::sync::Lazy<
-    parking_lot::Mutex<HashMap<usize, HashSet<usize>>>,
-> = once_cell::sync::Lazy::new(Default::default);
-
-/// Record `node` (in `doc`) as parsed from a self-closed `<a/>` start tag.
-pub(crate) fn mark_self_closed(
-    doc: *mut crate::libxml2::abi::structs::_xmlDoc,
-    node: *mut crate::libxml2::abi::structs::_xmlNode,
-) {
-    if doc.is_null() || node.is_null() {
-        return;
-    }
-    SELF_CLOSED_NODES
-        .lock()
-        .entry(doc as usize)
-        .or_default()
-        .insert(node as usize);
-}
-
-/// Whether `node` (in `doc`) was parsed from a self-closed `<a/>` start tag
-/// (consumes the marker — the reader's event walk visits each element once).
-pub(crate) fn take_self_closed(
-    doc: *mut crate::libxml2::abi::structs::_xmlDoc,
-    node: *mut crate::libxml2::abi::structs::_xmlNode,
-) -> bool {
-    if doc.is_null() || node.is_null() {
-        return false;
-    }
-    SELF_CLOSED_NODES
-        .lock()
-        .get_mut(&(doc as usize))
-        .is_some_and(|set| set.remove(&(node as usize)))
-}
-
-/// Drop every self-closed marker recorded for `doc` (failed reader parse).
-pub(crate) fn drop_self_closed(doc: *mut crate::libxml2::abi::structs::_xmlDoc) {
-    if doc.is_null() {
-        return;
-    }
-    SELF_CLOSED_NODES.lock().remove(&(doc as usize));
-}
 
 /// Stash the owned byte content of a memory parser input buffer.
 pub(crate) fn stash_input_buf_content(buf: *mut _xmlParserInputBuffer, data: Vec<u8>) {

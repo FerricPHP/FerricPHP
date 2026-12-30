@@ -1008,6 +1008,9 @@ pub struct _xsltStylesheet {
     pub xpathCtxt: *mut _xmlXPathContext, // xmlXPathContextPtr
     pub opLimit: c_ulong,
     pub opCount: c_ulong,
+    /// Not in xsltInternals.h, and after all that is: what the instructions
+    /// need each time they run (xslt/plan.rs, which owns it), or NULL.
+    pub plans: *mut c_void,
 }
 
 /// XSLT transform context — runtime state during a transformation.

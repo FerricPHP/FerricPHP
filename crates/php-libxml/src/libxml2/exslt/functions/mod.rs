@@ -369,7 +369,6 @@ unsafe fn in_body(ctx: &mut XPathContext, tctxt: *mut _xsltTransformContext, bod
             ctx.proximity_position,
             ctx.recursion_depth,
         );
-        let list = std::mem::take(&mut ctx.context_list);
         let namespaces = ctx.namespaces.clone();
         // The caller's expression is one level deeper in C, which sorts
         // its result.
@@ -380,7 +379,6 @@ unsafe fn in_body(ctx: &mut XPathContext, tctxt: *mut _xsltTransformContext, bod
         (*tctxt).inst = inst;
         (*tctxt).node = node;
         ctx.namespaces = namespaces;
-        ctx.context_list = list;
         (
             ctx.document,
             ctx.context_node,

@@ -755,7 +755,8 @@ pub unsafe fn xsltInitCtxtKey(
         }
         // Several definitions may share a name: they fill one table.
         let mut table = find_table(idoc, (*key_def).name, (*key_def).nameURI);
-        if table.is_null() {
+        let first = table.is_null();
+        if first {
             table = xsltNewKeyTable((*key_def).name, (*key_def).nameURI);
             if table.is_null() {
                 break 'run;
@@ -820,8 +821,12 @@ pub unsafe fn xsltInitCtxtKey(
                     {
                         xmlXPathFreeNodeSet(keylist);
                     }
-                } else {
+                } else if !first {
                     xmlXPathNodeSetAdd(keylist, cur);
+                } else if *(*keylist).nodeTab.add((*keylist).nodeNr as usize - 1) != cur {
+                    // The nodes come one after the other: one that is in the
+                    // list already is the last.
+                    crate::libxml2::xml::xpath::exports::xmlXPathNodeSetAddUnique(keylist, cur);
                 }
                 crate::libxml2::abi::exports_xslt_functions::add_source_node_flags(
                     ctxt,
@@ -852,7 +857,6 @@ pub unsafe fn xsltInitCtxtKey(
     }
     0
 }
-
 
 /// Before a template lookup, compute the remaining keys of the current
 /// document when a template pattern ends in key() (pattern.c
@@ -952,7 +956,8 @@ pub(crate) unsafe fn free_fragment_keys(doc: *mut _xmlDoc) {
 
 /// The nodes key() gives for one key (local name and URI) and one string
 /// value, from the document of `context_node` (functions.c
-/// xsltKeyFunction): appended to `out`, skipping those already there.
+/// xsltKeyFunction): appended to `out`, each once; the caller drops what
+/// another value gave already.
 /// `Err(())` when the document has no document info, after the error is
 /// reported and the transformation stopped.
 ///
@@ -1018,11 +1023,8 @@ pub(crate) unsafe fn key_function_lookup(
     (*tctxt).document = old_doc_info;
     if !nodelist.is_null() {
         let n = usize::try_from((*nodelist).nodeNr).unwrap_or(0);
-        for i in 0..n {
-            let node = *(*nodelist).nodeTab.add(i);
-            if !out.contains(&node) {
-                out.push(node);
-            }
+        if n > 0 {
+            out.extend_from_slice(std::slice::from_raw_parts((*nodelist).nodeTab, n));
         }
     }
     Ok(())

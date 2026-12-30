@@ -1,0 +1,263 @@
+-- attributes
+"a" get: string(1) "1"
+has: bool(true)
+"p:b" get: string(1) "2"
+has: bool(true)
+"b" get: string(0) ""
+has: bool(false)
+"empty" get: string(0) ""
+has: bool(true)
+"none" get: string(0) ""
+has: bool(false)
+"" get: string(0) ""
+has: bool(false)
+"a\u0000b" get: string(1) "1"
+has: bool(true)
+"xmlns:p" get: string(5) "urn:p"
+has: bool(true)
+"xmlns" get: string(0) ""
+has: bool(false)
+by reference: string(1) "1"
+by name: string(1) "1"
+{a}object: string(1) "1"
+int: string(0) ""
+
+Deprecated: DOMElement::getAttribute(): Passing null to parameter #1 ($qualifiedName) of type string is deprecated in %DIR%/dom.php on line 25
+null: string(0) ""
+array: TypeError(0) DOMElement::getAttribute(): Argument #1 ($qualifiedName) must be of type string, array given
+none: ArgumentCountError(0) DOMElement::getAttribute() expects exactly 1 argument, 0 given
+many: ArgumentCountError(0) DOMElement::getAttribute() expects exactly 1 argument, 2 given
+set: string(9) "DOMAttr a"
+set new: string(9) "DOMAttr n"
+set number: string(11) "DOMAttr num"
+
+Deprecated: DOMElement::setAttribute(): Passing null to parameter #2 ($value) of type string is deprecated in %DIR%/dom.php on line 32
+set null: string(11) "DOMAttr nul"
+{o}{p}set object: string(9) "DOMAttr o"
+set invalid: DOMException(5) Invalid Character Error
+set empty: ValueError(0) DOMElement::setAttribute(): Argument #1 ($qualifiedName) must not be empty
+set xmlns: string(15) "DOMAttr xmlns:q"
+set ns: NULL
+set ns null: NULL
+set ns bad: DOMException(14) Namespace Error
+set ns int: NULL
+remove: bool(true)
+remove none: bool(false)
+remove empty: bool(false)
+attributes: bool(true)
+attributes extra: ArgumentCountError(0) DOMNode::hasAttributes() expects exactly 0 arguments, 1 given
+<r xmlns:p="urn:p" xmlns:q="urn:q" a="3" p:b="2" empty="" n="v&lt;&amp;&quot;" num="12.5" nul="" o="p" xmlns:q="urn:q" q:k="5"><x id="i1">one</x><p:y p:z="q">two<!--c--></p:y><![CDATA[cd]]>&e;<?pi data?><x id="i2" longer_than_seven="a longer value &amp; more"/> </r>
+-- properties
+DOMDocument(#document) 9 null "onetwocdent " null null "" <null null null DOMDocumentType(r) DOMElement(r) null null> 110
+DOMDocumentType(r) 10 null "" null null "" <DOMDocument(#document) null DOMElement(r) null null DOMDocument(#document) null> 100
+DOMElement(r) 1 "onetwocdent " "onetwocdent " "r" null "" <DOMDocument(#document) DOMDocumentType(r) null DOMElement(x) DOMText(#text) DOMDocument(#document) null> 111 r DOMElement(x) DOMElement(x) null null 3
+DOMAttr(a) 2 "3" "3" "a" null "" <DOMElement(r) null DOMAttr(p:b) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 a=3 DOMElement(r) 1
+DOMText(#text) 3 "3" "3" null null "" <DOMAttr(a) null null null null DOMDocument(#document) null> 100 3 1
+DOMAttr(p:b) 2 "2" "2" "b" "urn:p" "p" <DOMElement(r) DOMAttr(a) DOMAttr(empty) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 b=2 DOMElement(r) 1
+DOMText(#text) 3 "2" "2" null null "" <DOMAttr(p:b) null null null null DOMDocument(#document) null> 100 2 1
+DOMAttr(empty) 2 "" "" "empty" null "" <DOMElement(r) DOMAttr(p:b) DOMAttr(n) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 empty= DOMElement(r) 1
+DOMText(#text) 3 "" "" null null "" <DOMAttr(empty) null null null null DOMDocument(#document) null> 100  0
+DOMAttr(n) 2 "v<&\"" "v<&\"" "n" null "" <DOMElement(r) DOMAttr(empty) DOMAttr(num) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 n=v<&" DOMElement(r) 1
+DOMText(#text) 3 "v<&\"" "v<&\"" null null "" <DOMAttr(n) null null null null DOMDocument(#document) null> 100 v<&" 4
+DOMAttr(num) 2 "12.5" "12.5" "num" null "" <DOMElement(r) DOMAttr(n) DOMAttr(nul) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 num=12.5 DOMElement(r) 1
+DOMText(#text) 3 "12.5" "12.5" null null "" <DOMAttr(num) null null null null DOMDocument(#document) null> 100 12.5 4
+DOMAttr(nul) 2 "" "" "nul" null "" <DOMElement(r) DOMAttr(num) DOMAttr(o) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 nul= DOMElement(r) 1
+DOMText(#text) 3 "" "" null null "" <DOMAttr(nul) null null null null DOMDocument(#document) null> 100  0
+DOMAttr(o) 2 "p" "p" "o" null "" <DOMElement(r) DOMAttr(nul) DOMAttr(xmlns:q) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 o=p DOMElement(r) 1
+DOMText(#text) 3 "p" "p" null null "" <DOMAttr(o) null null null null DOMDocument(#document) null> 100 p 1
+DOMAttr(xmlns:q) 2 "urn:q" "urn:q" "xmlns:q" null "" <DOMElement(r) DOMAttr(o) DOMAttr(q:k) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 xmlns:q=urn:q DOMElement(r) 1
+DOMText(#text) 3 "urn:q" "urn:q" null null "" <DOMAttr(xmlns:q) null null null null DOMDocument(#document) null> 100 urn:q 5
+DOMAttr(q:k) 2 "5" "5" "k" "urn:q" "q" <DOMElement(r) DOMAttr(xmlns:q) null DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 110 k=5 DOMElement(r) 1
+DOMText(#text) 3 "5" "5" null null "" <DOMAttr(q:k) null null null null DOMDocument(#document) null> 100 5 1
+DOMElement(x) 1 "one" "one" "x" null "" <DOMElement(r) null DOMElement(p:y) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(r)> 111 x null null DOMElement(p:y) null 0
+DOMAttr(id) 2 "i1" "i1" "id" null "" <DOMElement(x) null null DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(x)> 110 id=i1 DOMElement(x) 1
+DOMText(#text) 3 "i1" "i1" null null "" <DOMAttr(id) null null null null DOMDocument(#document) null> 100 i1 2
+DOMText(#text) 3 "one" "one" null null "" <DOMElement(x) null null null null DOMDocument(#document) DOMElement(x)> 100 one 3
+DOMElement(p:y) 1 "two" "two" "y" "urn:p" "p" <DOMElement(r) DOMElement(x) DOMCdataSection(#cdata-section) DOMText(#text) DOMComment(#comment) DOMDocument(#document) DOMElement(r)> 111 p:y null null DOMElement(x) DOMElement(x) 0
+DOMAttr(p:z) 2 "q" "q" "z" "urn:p" "p" <DOMElement(p:y) null null DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(p:y)> 110 z=q DOMElement(p:y) 1
+DOMText(#text) 3 "q" "q" null null "" <DOMAttr(p:z) null null null null DOMDocument(#document) null> 100 q 1
+DOMText(#text) 3 "two" "two" null null "" <DOMElement(p:y) null DOMComment(#comment) null null DOMDocument(#document) DOMElement(p:y)> 100 two 3
+DOMComment(#comment) 8 "c" "c" null null "" <DOMElement(p:y) DOMText(#text) null null null DOMDocument(#document) DOMElement(p:y)> 100 c 1
+DOMCdataSection(#cdata-section) 4 "cd" "cd" null null "" <DOMElement(r) DOMElement(p:y) DOMEntityReference(e) null null DOMDocument(#document) DOMElement(r)> 100 cd 2
+DOMEntityReference(e) 5 null "ent" null null "" <DOMElement(r) DOMCdataSection(#cdata-section) DOMProcessingInstruction(pi) DOMEntity(e) DOMEntity(e) DOMDocument(#document) DOMElement(r)> 110
+DOMProcessingInstruction(pi) 7 "data" "data" null null "" <DOMElement(r) DOMEntityReference(e) DOMElement(x) null null DOMDocument(#document) DOMElement(r)> 100
+DOMElement(x) 1 "" "" "x" null "" <DOMElement(r) DOMProcessingInstruction(pi) DOMText(#text) null null DOMDocument(#document) DOMElement(r)> 101 x null null null DOMElement(p:y) 0
+DOMAttr(id) 2 "i2" "i2" "id" null "" <DOMElement(x) null DOMAttr(longer_than_seven) DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(x)> 110 id=i2 DOMElement(x) 1
+DOMText(#text) 3 "i2" "i2" null null "" <DOMAttr(id) null null null null DOMDocument(#document) null> 100 i2 2
+DOMAttr(longer_than_seven) 2 "a longer value & more" "a longer value & more" "longer_than_seven" null "" <DOMElement(x) DOMAttr(id) null DOMText(#text) DOMText(#text) DOMDocument(#document) DOMElement(x)> 110 longer_than_seven=a longer value & more DOMElement(x) 1
+DOMText(#text) 3 "a longer value & more" "a longer value & more" null null "" <DOMAttr(longer_than_seven) null null null null DOMDocument(#document) null> 100 a longer value & more 21
+DOMText(#text) 3 " " " " null null "" <DOMElement(r) DOMElement(x) null null null DOMDocument(#document) DOMElement(r)> 100   1
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+string(7) "default"
+string(1) "x"
+
+Warning: Undefined property: DOMElement::$nothing in %DIR%/dom.php on line 61
+undefined: NULL
+
+Warning: Attempt to read property "nodeName" on null in %DIR%/dom.php on line 62
+null chain: NULL
+unset: Error(0) Cannot unset DOMElement::$nodeName
+variable: string(1) "r"
+method result: string(3) "one"
+compound: string(9) "one more!"
+-- tree
+created: string(10) "DOMElement"
+create int: DOMException(5) Invalid Character Error
+create invalid: DOMException(5) Invalid Character Error
+create nul: string(12) "DOMElement a"
+{t}create value object: string(1) "t"
+create ns: string(5) "urn:n"
+create ns null: NULL
+create ns bad: DOMException(14) Namespace Error
+create text: string(3) "<t>"
+create text int: string(2) "12"
+append: bool(true)
+append itself: DOMException(3) Hierarchy Request Error
+append parent: DOMException(3) Hierarchy Request Error
+append document: DOMException(3) Hierarchy Request Error
+append null: TypeError(0) DOMNode::appendChild(): Argument #1 ($node) must be of type DOMNode, null given
+append string: TypeError(0) DOMNode::appendChild(): Argument #1 ($node) must be of type DOMNode, string given
+append foreign: DOMException(4) Wrong Document Error
+insert: string(16) "DOMElement first"
+insert at end: string(15) "DOMElement last"
+insert null: string(16) "DOMElement last2"
+insert before stranger: DOMException(8) Not Found Error
+replace: string(16) "DOMElement last2"
+replace stranger: DOMException(8) Not Found Error
+remove: string(16) "DOMElement first"
+remove stranger: DOMException(8) Not Found Error
+remove twice: DOMException(8) Not Found Error
+text merges: string(5) "A|B|1"
+clone: bool(false)
+clone deep: int(12)
+clone int: int(12)
+fragment: string(3) "f10"
+
+Warning: DOMNode::appendChild(): Document Fragment is empty in %DIR%/dom.php on line 99
+empty fragment: bool(false)
+second root: string(6) "second"
+id: string(12) "DOMElement x"
+no id: NULL
+<?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+<!ATTLIST x id ID #IMPLIED>
+]>
+<r xmlns:p="urn:p" xmlns:q="urn:q" a="3" p:b="2" empty="" n="v&lt;&amp;&quot;" num="12.5" nul="" o="p" xmlns:q="urn:q" q:k="5"><x id="i1">one more!</x><p:y p:z="q">two<!--c--></p:y><![CDATA[cd]]>&e;<?pi data?><x id="i2" longer_than_seven="a longer value &amp; more"/> <new>v&amp;w</new><last/><rep/>AB<f1/><f2/></r>
+<second/>
+-- lists
+list: array(8) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(2)
+  [2]=>
+  int(2)
+  [3]=>
+  string(1) "x"
+  [4]=>
+  NULL
+  [5]=>
+  bool(true)
+  [6]=>
+  bool(true)
+  [7]=>
+  bool(false)
+}
+negative: NULL
+string: string(12) "DOMElement x"
+bad string: TypeError(0) DOMNodeList::item(): Argument #1 ($index) must be of type int, string given
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in %DIR%/dom.php on line 107
+float: string(12) "DOMElement x"
+offset: NULL
+write: Error(0) Cannot use object of type DOMNodeList as array
+live: array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(1) "x"
+}
+live: array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  NULL
+}
+map: array(5) {
+  [0]=>
+  int(9)
+  [1]=>
+  string(1) "a"
+  [2]=>
+  NULL
+  [3]=>
+  int(9)
+  [4]=>
+  string(1) "3"
+}
+map negative: ValueError(0) DOMNamedNodeMap::item(): Argument #1 ($index) must be between 0 and 2147483647
+children: array(3) {
+  [0]=>
+  int(14)
+  [1]=>
+  string(3) "p:y"
+  [2]=>
+  bool(true)
+}
+0r 1p:y 2x 3new 4last 5rep 6f1 7f2 8x 9second 
+p:y #cdata-section e pi x #text new last rep #text #text f1 
+nul name: ValueError(0) DOMDocument::getElementsByTagName(): Argument #1 ($qualifiedName) must not contain any null bytes
+by local name: int(1)
+-- identity and lifetime
+same: array(4) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+}
+
+Deprecated: Creation of dynamic property DOMElement::$mark is deprecated in %DIR%/dom.php on line 118
+kept: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  int(5)
+}
+released: bool(false)
+leaf: array(4) {
+  [0]=>
+  string(1) "e"
+  [1]=>
+  string(4) "deep"
+  [2]=>
+  string(1) "d"
+  [3]=>
+  string(1) "a"
+}
+
+Warning: Attempt to read property "nodeName" on null in %DIR%/dom.php on line 122
+
+Warning: Attempt to read property "parentNode" on null in %DIR%/dom.php on line 122
+detached: array(3) {
+  [0]=>
+  NULL
+  [1]=>
+  NULL
+  [2]=>
+  bool(false)
+}
+
+Fatal error: Uncaught Error: Call to a member function removeChild() on null in %DIR%/dom.php:123
+Stack trace:
+#0 {main}
+  thrown in %DIR%/dom.php on line 123

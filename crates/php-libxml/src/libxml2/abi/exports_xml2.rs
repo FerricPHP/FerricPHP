@@ -118,13 +118,16 @@ use core::ffi::c_void;
 use core::ptr;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::mem::size_of;
 use std::os::raw::{c_char, c_int, c_long, c_uint};
+use std::rc::Rc;
 
+use crate::libxml2::xml::string::{xmlstr_is, xmlstr_lossy};
 use crate::libxml2::xml::xpath::ast::CompiledExpr;
-use crate::libxml2::xml::xpath::context::{BoxedXPathFunction, XPathContext};
+use crate::libxml2::xml::xpath::context::{BoxedXPathFunction, NsMap, XPathContext};
 use crate::libxml2::xml::xpath::types::{NodeSet, XPathValue};
 
 use crate::libxml2::abi::allocator::*;
@@ -151,31 +154,6 @@ pub fn xmlInitParser() {
         crate::libxml2::internal::globals::init_parser();
     })
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 4. Error Handling
@@ -214,10 +192,7 @@ pub unsafe fn xmlSetGenericErrorFunc(
 /// # SAFETY
 ///
 /// - `handler` must be a valid function pointer or NULL.
-pub unsafe fn xmlSetStructuredErrorFunc(
-    ctx: *mut c_void,
-    handler: Option<xmlStructuredErrorFunc>,
-) {
+pub unsafe fn xmlSetStructuredErrorFunc(ctx: *mut c_void, handler: Option<xmlStructuredErrorFunc>) {
     crate::libxml2::c_heap(|| {
         // SAFETY: Delegates to xml::errors with same safety contract.
         unsafe { crate::libxml2::xml::errors::set_structured_error_func(ctx, handler) };
@@ -267,8 +242,6 @@ pub unsafe fn xmlCopyError(from: *const _xmlError, to: *mut _xmlError) -> c_int 
         unsafe { crate::libxml2::xml::errors::copy_error(from, to) }
     })
 }
-
-
 
 /// Remove any error from the last error stack.
 ///
@@ -430,11 +403,7 @@ pub unsafe fn xmlStrcmp(str1: *const xmlChar, str2: *const xmlChar) -> c_int {
 /// ```c
 /// int xmlStrncmp(const xmlChar *str1, const xmlChar *str2, int len);
 /// ```
-pub unsafe fn xmlStrncmp(
-    str1: *const xmlChar,
-    str2: *const xmlChar,
-    len: c_int,
-) -> c_int {
+pub unsafe fn xmlStrncmp(str1: *const xmlChar, str2: *const xmlChar, len: c_int) -> c_int {
     crate::libxml2::c_heap(|| {
         if len <= 0 {
             return 0;
@@ -476,7 +445,6 @@ pub unsafe fn xmlStrcasecmp(str1: *const xmlChar, str2: *const xmlChar) -> c_int
     })
 }
 
-
 /// Check if two xmlChar strings are equal.
 ///
 /// # UPSTREAM-PARITY
@@ -499,7 +467,6 @@ pub unsafe extern "C" fn xmlStrEqual(str1: *const xmlChar, str2: *const xmlChar)
     })
 }
 
-
 /// Split a QName into prefix + local part (upstream tree.h).
 ///
 /// # UPSTREAM-PARITY
@@ -507,10 +474,7 @@ pub unsafe extern "C" fn xmlStrEqual(str1: *const xmlChar, str2: *const xmlChar)
 /// ```c
 /// xmlChar *xmlSplitQName2(const xmlChar *name, xmlChar **prefix);
 /// ```
-pub unsafe fn xmlSplitQName2(
-    name: *const xmlChar,
-    prefix: *mut *mut xmlChar,
-) -> *mut xmlChar {
+pub unsafe fn xmlSplitQName2(name: *const xmlChar, prefix: *mut *mut xmlChar) -> *mut xmlChar {
     // libxml2 2.9.14's xmlSplitQName2, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::split_qname2(name, prefix)
@@ -530,7 +494,6 @@ pub unsafe fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -> *mut xmlC
     crate::libxml2::c_heap(|| crate::libxml2::xml::string::split_qname3(name, len))
 }
 
-
 /// Count UTF-8 characters (upstream xmlstring.h).
 ///
 /// # UPSTREAM-PARITY
@@ -543,7 +506,6 @@ pub unsafe fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
     unsafe { crate::libxml2::abi::port_bridge::utf8_strlen(utf) }
 }
 
-
 /// Check UTF-8 validity (upstream xmlstring.h).
 ///
 /// # UPSTREAM-PARITY
@@ -554,7 +516,6 @@ pub unsafe fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
 pub unsafe fn xmlCheckUTF8(utf: *const xmlChar) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::string::check_utf8(utf))
 }
-
 
 /// Concatenate two strings.
 ///
@@ -607,11 +568,7 @@ pub unsafe fn xmlStrcat(cur: *mut xmlChar, add: *const xmlChar) -> *mut xmlChar 
 /// # SAFETY
 ///
 /// Same as xmlStrcat, but only copies up to `len` characters from `add`.
-pub unsafe fn xmlStrncat(
-    cur: *mut xmlChar,
-    add: *const xmlChar,
-    len: c_int,
-) -> *mut xmlChar {
+pub unsafe fn xmlStrncat(cur: *mut xmlChar, add: *const xmlChar, len: c_int) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if add.is_null() || len <= 0 {
             return cur;
@@ -662,9 +619,6 @@ pub unsafe fn xmlStrncatNew(
     })
 }
 
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 6. Tree — Document, Node, Attribute, Namespace, DTD, Entity
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -701,8 +655,6 @@ pub unsafe fn xmlFreeDoc(doc: *mut _xmlDoc) {
         crate::libxml2::xml::tree::free_doc(doc);
     })
 }
-
-
 
 /// Create a new node.
 ///
@@ -778,8 +730,6 @@ pub unsafe fn xmlUnlinkNode(node: *mut _xmlNode) {
     })
 }
 
-
-
 /// Add a child node.
 ///
 /// # UPSTREAM-PARITY
@@ -796,7 +746,6 @@ pub unsafe fn xmlUnlinkNode(node: *mut _xmlNode) {
 pub unsafe fn xmlAddChild(parent: *mut _xmlNode, cur: *mut _xmlNode) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::add_child(parent, cur))
 }
-
 
 /// Create a new child element.
 ///
@@ -888,10 +837,7 @@ pub unsafe fn xmlNewChild(
 ///
 /// - `doc` must be a valid document.
 /// - `root` must be a valid node (ownership transfers to doc).
-pub unsafe fn xmlDocSetRootElement(
-    doc: *mut _xmlDoc,
-    root: *mut _xmlNode,
-) -> *mut _xmlNode {
+pub unsafe fn xmlDocSetRootElement(doc: *mut _xmlDoc, root: *mut _xmlNode) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::doc_set_root_element(doc, root))
 }
 
@@ -907,7 +853,6 @@ pub unsafe fn xmlDocSetRootElement(
 pub fn xmlDocGetRootElement(doc: *const _xmlDoc) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::doc_get_root_element(doc as *mut _xmlDoc))
 }
-
 
 /// Copy a document.
 ///
@@ -1014,10 +959,7 @@ pub unsafe fn xmlSetNs(node: *mut _xmlNode, ns: *mut _xmlNs) {
 /// ```c
 /// xmlNsPtr xmlGetNsList(xmlDocPtr doc, const xmlNode *node);
 /// ```
-pub unsafe fn xmlGetNsList(
-    doc: *mut _xmlDoc,
-    node: *const _xmlNode,
-) -> *mut *mut _xmlNs {
+pub unsafe fn xmlGetNsList(doc: *mut _xmlDoc, node: *const _xmlNode) -> *mut *mut _xmlNs {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::get_ns_list(doc, node as *mut _xmlNode))
 }
 
@@ -1218,11 +1160,6 @@ pub unsafe fn xmlUnsetNsProp(
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::unset_ns_prop(node, name, nameSpace))
 }
 
-
-
-
-
-
 /// Concatenate text to a node (upstream tree.h).
 ///
 /// # UPSTREAM-PARITY
@@ -1230,11 +1167,7 @@ pub unsafe fn xmlUnsetNsProp(
 /// ```c
 /// int xmlTextConcat(xmlNodePtr node, const xmlChar *content, int len);
 /// ```
-pub unsafe fn xmlTextConcat(
-    node: *mut _xmlNode,
-    content: *const xmlChar,
-    len: c_int,
-) -> c_int {
+pub unsafe fn xmlTextConcat(node: *mut _xmlNode, content: *const xmlChar, len: c_int) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::text_concat(node, content, len))
 }
 
@@ -1245,10 +1178,7 @@ pub unsafe fn xmlTextConcat(
 /// ```c
 /// xmlNodePtr xmlTextMerge(xmlNodePtr first, xmlNodePtr second);
 /// ```
-pub unsafe fn xmlTextMerge(
-    first: *mut _xmlNode,
-    second: *mut _xmlNode,
-) -> *mut _xmlNode {
+pub unsafe fn xmlTextMerge(first: *mut _xmlNode, second: *mut _xmlNode) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::text_merge(first, second))
 }
 
@@ -1280,7 +1210,6 @@ pub unsafe fn xmlNewDtd(
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::new_dtd(doc, name, ExternalID, SystemID))
 }
 
-
 /// Get an entity by name.
 ///
 /// # UPSTREAM-PARITY
@@ -1288,13 +1217,9 @@ pub unsafe fn xmlNewDtd(
 /// ```c
 /// xmlEntityPtr xmlGetDocEntity(const xmlDoc *doc, const xmlChar *name);
 /// ```
-pub unsafe fn xmlGetDocEntity(
-    doc: *const _xmlDoc,
-    name: *const xmlChar,
-) -> *mut _xmlEntity {
+pub unsafe fn xmlGetDocEntity(doc: *const _xmlDoc, name: *const xmlChar) -> *mut _xmlEntity {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::get_doc_entity(doc, name))
 }
-
 
 // ── DTD Declaration Exports ────────────────────────────────────────────
 
@@ -1330,25 +1255,7 @@ pub unsafe fn xmlFreeDtd(dtd: *mut _xmlDtd) {
     })
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // ── Entity Exports ─────────────────────────────────────────────────────
-
-
-
 
 /// Get an entity declaration from a DTD (upstream entities.c
 /// `xmlGetDtdEntity`): searches the internal then external subset.
@@ -1358,15 +1265,9 @@ pub unsafe fn xmlFreeDtd(dtd: *mut _xmlDtd) {
 /// ```c
 /// xmlEntityPtr xmlGetDtdEntity(xmlDocPtr doc, const xmlChar *name);
 /// ```
-pub unsafe fn xmlGetDtdEntity(
-    doc: *mut _xmlDoc,
-    name: *const xmlChar,
-) -> *mut _xmlEntity {
+pub unsafe fn xmlGetDtdEntity(doc: *mut _xmlDoc, name: *const xmlChar) -> *mut _xmlEntity {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::get_dtd_entity(doc, name))
 }
-
-
-
 
 /// Encode entities for reentrant output.
 ///
@@ -1375,10 +1276,7 @@ pub unsafe fn xmlGetDtdEntity(
 /// ```c
 /// xmlChar *xmlEncodeEntitiesReentrant(xmlDocPtr doc, const xmlChar *input);
 /// ```
-pub unsafe fn xmlEncodeEntitiesReentrant(
-    doc: *mut _xmlDoc,
-    input: *const xmlChar,
-) -> *mut xmlChar {
+pub unsafe fn xmlEncodeEntitiesReentrant(doc: *mut _xmlDoc, input: *const xmlChar) -> *mut xmlChar {
     // libxml2 2.9.14's xmlEncodeEntitiesReentrant, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::encode_entities_reentrant(doc, input)
@@ -1395,10 +1293,7 @@ pub unsafe fn xmlEncodeEntitiesReentrant(
 /// ```
 ///
 /// Returns a newly allocated string (free with `xmlFree`) or NULL.
-pub unsafe fn xmlEncodeSpecialChars(
-    _doc: *const _xmlDoc,
-    input: *const xmlChar,
-) -> *mut xmlChar {
+pub unsafe fn xmlEncodeSpecialChars(_doc: *const _xmlDoc, input: *const xmlChar) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if input.is_null() {
             return ptr::null_mut();
@@ -1439,7 +1334,6 @@ pub unsafe fn xmlEncodeSpecialChars(
     })
 }
 
-
 /// Get the line number of a node.
 ///
 /// # UPSTREAM-PARITY
@@ -1477,12 +1371,6 @@ pub unsafe fn xmlNodeDump(
     })
 }
 
-
-
-
-
-
-
 /// Save a document to a file with encoding and format.
 ///
 /// # UPSTREAM-PARITY
@@ -1507,7 +1395,6 @@ pub unsafe fn xmlSaveFormatFileEnc(
 // ═══════════════════════════════════════════════════════════════════════════════
 // 7. Parser — SAX, DOM, Push, Reader
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /// Read an XML document from a file.
 ///
@@ -1585,9 +1472,6 @@ pub unsafe fn xmlReadFile(
         doc
     })
 }
-
-
-
 
 /// Read an XML document from a file (upstream parser.h).
 /// Canonically record an explicit input `encoding` on `doc->encoding` when
@@ -1708,17 +1592,6 @@ pub unsafe fn xmlReadMemory(
     })
 }
 
-
-
-
-
-
-
-
-
-
-
-
 /// Parse an XML file (DOM).
 ///
 /// # UPSTREAM-PARITY
@@ -1735,7 +1608,6 @@ pub unsafe fn xmlParseFile(filename: *const c_char) -> *mut _xmlDoc {
         xmlReadFile(filename, ptr::null(), 0)
     })
 }
-
 
 /// Create a file parser context.
 ///
@@ -1786,7 +1658,6 @@ pub unsafe fn xmlCreateFileParserCtxt(filename: *const c_char) -> *mut _xmlParse
         ctxt
     })
 }
-
 
 /// Parse a document using an existing parser context.
 ///
@@ -2101,7 +1972,6 @@ pub unsafe fn xmlOutputBufferCreateFilename(
     })
 }
 
-
 /// Create an output buffer from I/O callbacks.
 ///
 /// # UPSTREAM-PARITY
@@ -2188,7 +2058,6 @@ pub unsafe fn xmlOutputBufferWrite(
     })
 }
 
-
 /// Allocate an output buffer with no I/O target (upstream xmlAllocOutputBuffer).
 ///
 /// # UPSTREAM-PARITY
@@ -2204,8 +2073,6 @@ pub unsafe fn xmlAllocOutputBuffer(encoder: *mut c_void) -> *mut _xmlOutputBuffe
         out
     })
 }
-
-
 
 /// Get the current content of an output buffer (upstream xmlOutputBufferGetContent).
 ///
@@ -2228,7 +2095,6 @@ pub unsafe fn xmlOutputBufferGetContent(out: *mut _xmlOutputBuffer) -> *const c_
 pub unsafe fn xmlOutputBufferGetSize(out: *mut _xmlOutputBuffer) -> usize {
     crate::libxml2::c_heap(|| crate::libxml2::xml::io::output_buffer_get_size(out))
 }
-
 
 /// Set/query the default output-buffer filename callback
 /// (upstream xmlOutputBufferCreateFilenameDefault).
@@ -2313,7 +2179,6 @@ pub fn xmlDictCreate() -> *mut c_void {
     })
 }
 
-
 /// Look up a string in the dictionary.
 ///
 /// # UPSTREAM-PARITY
@@ -2325,11 +2190,7 @@ pub fn xmlDictCreate() -> *mut c_void {
 /// Returns an interned string pointer (valid as long as the dictionary exists).
 /// - If `len` < 0, `name` must be null-terminated.
 /// - If `len` >= 0, exactly `len` bytes are used.
-pub unsafe fn xmlDictLookup(
-    dict: *mut c_void,
-    name: *const xmlChar,
-    len: c_int,
-) -> *const xmlChar {
+pub unsafe fn xmlDictLookup(dict: *mut c_void, name: *const xmlChar, len: c_int) -> *const xmlChar {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::dictionary::dict_lookup(
             dict as *mut crate::libxml2::xml::dictionary::Dict,
@@ -2338,8 +2199,6 @@ pub unsafe fn xmlDictLookup(
         )
     })
 }
-
-
 
 /// Free a dictionary.
 ///
@@ -2395,7 +2254,6 @@ pub fn xmlDictSetLimit(dict: *mut c_void, limit: usize) -> usize {
     })
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 10. Hash Table
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2411,7 +2269,6 @@ pub fn xmlHashCreate(size: c_int) -> *mut c_void {
     crate::libxml2::c_heap(|| crate::libxml2::xml::hash::hash_create(size) as *mut c_void)
 }
 
-
 /// Free a hash table.
 ///
 /// # UPSTREAM-PARITY
@@ -2419,10 +2276,7 @@ pub fn xmlHashCreate(size: c_int) -> *mut c_void {
 /// ```c
 /// void xmlHashFree(xmlHashTablePtr table, xmlHashDeallocator f);
 /// ```
-pub fn xmlHashFree(
-    table: *mut c_void,
-    f: Option<unsafe fn(*mut c_void, *mut xmlChar)>,
-) {
+pub fn xmlHashFree(table: *mut c_void, f: Option<unsafe fn(*mut c_void, *mut xmlChar)>) {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_free(table as *mut crate::libxml2::xml::hash::HashTable, f)
     })
@@ -2498,8 +2352,6 @@ pub unsafe fn xmlHashAddEntry3(
         )
     })
 }
-
-
 
 /// Update or add a 3-key entry.
 pub unsafe fn xmlHashUpdateEntry3(
@@ -2622,7 +2474,6 @@ pub unsafe fn xmlHashRemoveEntry2(
     })
 }
 
-
 /// Scan a hash table with a scanner function.
 ///
 /// # UPSTREAM-PARITY
@@ -2641,11 +2492,7 @@ pub fn xmlHashScan(table: *mut c_void, f: Option<xmlHashScanner>, data: *mut c_v
 }
 
 /// Scan a hash table with a full scanner function.
-pub fn xmlHashScanFull(
-    table: *mut c_void,
-    f: Option<xmlHashScannerFull>,
-    data: *mut c_void,
-) {
+pub fn xmlHashScanFull(table: *mut c_void, f: Option<xmlHashScannerFull>, data: *mut c_void) {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_scan_full(
             table as *mut crate::libxml2::xml::hash::HashTable,
@@ -2655,37 +2502,9 @@ pub fn xmlHashScanFull(
     })
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 11. List
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 12. Buffer
@@ -2707,7 +2526,6 @@ pub fn xmlBufferCreate() -> *mut _xmlBuffer {
         xml_buffer_create_upstream(256)
     })
 }
-
 
 /// Upstream `xmlBufferCreateSize` body (buf.c 2.15): allocate the struct,
 /// then `size + 1` content bytes when size != 0 (zero-size buffers have a
@@ -2745,7 +2563,6 @@ fn xml_buffer_create_upstream(size: usize) -> *mut _xmlBuffer {
     ret
 }
 
-
 /// Free a buffer.
 ///
 /// # UPSTREAM-PARITY
@@ -2756,7 +2573,6 @@ fn xml_buffer_create_upstream(size: usize) -> *mut _xmlBuffer {
 pub fn xmlBufferFree(buf: *mut _xmlBuffer) {
     crate::libxml2::c_heap(|| crate::libxml2::xml::io::buf_free(buf))
 }
-
 
 /// Get buffer content.
 ///
@@ -2787,14 +2603,9 @@ pub fn xmlBufferLength(buf: *const _xmlBuffer) -> c_int {
 /// ```c
 /// int xmlBufferAdd(xmlBufferPtr buf, const xmlChar *str, int len);
 /// ```
-pub unsafe fn xmlBufferAdd(
-    buf: *mut _xmlBuffer,
-    str: *const xmlChar,
-    len: c_int,
-) -> c_int {
+pub unsafe fn xmlBufferAdd(buf: *mut _xmlBuffer, str: *const xmlChar, len: c_int) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::io::buf_add(buf, str, len))
 }
-
 
 /// Write a C string to a buffer.
 ///
@@ -2813,15 +2624,9 @@ pub unsafe fn xmlBufferCat(buf: *mut _xmlBuffer, str: *const xmlChar) -> c_int {
     })
 }
 
-
-
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 13. Encoding
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /// Find an encoding handler.
 ///
@@ -2887,8 +2692,6 @@ pub fn xmlCharEncCloseFunc(handler: *mut c_void) -> c_int {
     })
 }
 
-
-
 /// Return the name of a character encoding (upstream encoding.h).
 ///
 /// # UPSTREAM-PARITY
@@ -2931,22 +2734,6 @@ pub fn xmlParseCharEncoding(name: *const c_char) -> c_int {
         crate::libxml2::abi::port_bridge::parse_char_encoding(name)
     })
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // URI
@@ -3052,10 +2839,7 @@ pub unsafe fn xmlNormalizeURIPath(path: *mut c_char) -> c_int {
 /// ```c
 /// xmlChar *xmlURIEscapeStr(const xmlChar *str, const xmlChar *list);
 /// ```
-pub unsafe fn xmlURIEscapeStr(
-    str: *const xmlChar,
-    list: *const xmlChar,
-) -> *mut xmlChar {
+pub unsafe fn xmlURIEscapeStr(str: *const xmlChar, list: *const xmlChar) -> *mut xmlChar {
     // libxml2 2.9.14's xmlURIEscapeStr, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::uri_escape_str(str, list)
@@ -3258,6 +3042,22 @@ fn next_compiled_key() -> u64 {
     key
 }
 
+/// The expression `comp` is the handle of; None for a stream-compiled one.
+///
+/// # Safety
+///
+/// `comp` must stay registered while the reference is used: its owner frees
+/// it only after the evaluation using it returns.
+pub(crate) unsafe fn compiled_expression<'a>(comp: *mut c_void) -> Option<&'a CompiledExpr> {
+    let compiled: *const CompiledExpr = COMPILED_EXPRS
+        .lock()
+        .get(&(comp as u64))
+        .map_or(ptr::null(), |c| &raw const **c);
+    // SAFETY: each expression is boxed, so its address holds while it stays
+    // registered.
+    compiled.as_ref()
+}
+
 /// Accessor for the compiled-expression registry (used by the XPath export
 /// bridge for `xmlXPathCompiledEval` / `xmlXPathCompiledEvalToBoolean`).
 pub(crate) fn xpath_compiled_registry() -> &'static Mutex<HashMap<u64, Box<CompiledExpr>>> {
@@ -3294,7 +3094,6 @@ pub(crate) fn xpath_cfunc_lookup(extra: *mut c_void, qualified: &str) -> Option<
         .get(&(SendSyncPtr(extra), qualified.to_string()))
         .copied()
 }
-
 
 /// Build the Rust-side closure that bridges a C-registered XPath function
 /// into the Rust evaluator (see `c_func_call_bridge`). Returns a
@@ -3513,6 +3312,16 @@ pub(crate) unsafe fn call_xslt_ext_function(
             xpath_ctxt as *const libc::c_void,
             core::mem::size_of::<_xmlXPathContext>(),
         );
+        // The function sees the node being tested, not the one the whole
+        // expression is evaluated on: a predicate's calls (generate-id(),
+        // document()) are about the predicate's node.
+        let internal = (*xpath_ctxt).extra.cast::<XPathContext>();
+        if !internal.is_null() {
+            (*mirror).node = (*internal).context_node;
+            (*mirror).doc = (*internal).document;
+            (*mirror).contextSize = (*internal).context_size;
+            (*mirror).proximityPosition = (*internal).proximity_position;
+        }
         (*mirror).extra = tctxt as *mut c_void;
         let pc =
             crate::libxml2::xml::xpath::parser_context::new_parser_context(ptr::null(), mirror);
@@ -3630,8 +3439,8 @@ pub unsafe fn xmlXPathNewContext(doc: *mut _xmlDoc) -> *mut _xmlXPathContext {
         internal.proximity_position = -1;
         // UPSTREAM-PARITY: the standard function library is implicitly available
         // in every context (upstream compiles it in; xmlXPathRegisterAllFunctions
-        // is a no-op since 2.14.0). Core built-ins are served by the static
-        // lookup_core_function table (Phase 16.5.9) — no per-context copy.
+        // is a no-op since 2.14.0). A compiled expression calls the core
+        // built-ins directly (lower.rs) — no per-context copy.
         internal.c_context = ctxt;
         (*ctxt).extra = Box::into_raw(internal) as *mut c_void;
 
@@ -3711,6 +3520,66 @@ pub(crate) unsafe fn xslt_eval_expression(
     eval_expression(str_, ctxt, false)
 }
 
+/// Whether the evaluator gives for the expression exactly what 2.9.14's
+/// streaming of it gives, so that the pattern need not be compiled: `.`, or
+/// a path of names, `*`, `/` and `//`.
+pub(crate) fn walks_as_stream(compiled: &CompiledExpr) -> bool {
+    use crate::libxml2::xml::xpath::ast::{Axis, Expr, NodeTest, Walk};
+    let Expr::Path(path) = &compiled.expr else {
+        return false;
+    };
+    // The streaming compiler has ideas of its own about a `.` in a path.
+    (compiled.original == "." || !compiled.original.contains('.'))
+        && path.walk != Walk::No
+        && path.steps.iter().all(|step| {
+            matches!(step.axis, Axis::Child | Axis::Descendant)
+                && matches!(
+                    step.node_test,
+                    NodeTest::NameTest(_) | NodeTest::Wildcard | NodeTest::NsWildcard(_)
+                )
+        })
+}
+
+/// How many expressions [`recent_expr`] remembers, and the longest one.
+const RECENT_EXPRS: usize = 16;
+const RECENT_EXPR_LEN: usize = 256;
+
+thread_local! {
+    /// Expressions evaluated from their text, by a hash of it: a script asks
+    /// for the same few again and again.
+    static RECENT: RefCell<[Option<Rc<CompiledExpr>>; RECENT_EXPRS]> =
+        const { RefCell::new([const { None }; RECENT_EXPRS]) };
+}
+
+/// The slot of an expression in [`RECENT`].
+fn recent_slot(expr: &str) -> usize {
+    expr.bytes().fold(expr.len(), |h, b| {
+        h.wrapping_mul(31).wrapping_add(usize::from(b))
+    }) % RECENT_EXPRS
+}
+
+/// The compiled form of an expression evaluated a short while ago.
+fn recent_expr(expr: &str) -> Option<Rc<CompiledExpr>> {
+    if expr.len() > RECENT_EXPR_LEN {
+        return None;
+    }
+    RECENT.with(|r| {
+        r.borrow()[recent_slot(expr)]
+            .as_ref()
+            .filter(|c| c.original == expr)
+            .cloned()
+    })
+}
+
+/// Remember a compiled expression.
+fn keep_expr(compiled: &Rc<CompiledExpr>) {
+    if compiled.original.len() <= RECENT_EXPR_LEN {
+        let slot = recent_slot(&compiled.original);
+        let old = RECENT.with(|r| r.borrow_mut()[slot].replace(Rc::clone(compiled)));
+        drop(old);
+    }
+}
+
 /// `xmlXPathEval`: the stream compile resolves prefixes through `ctxt`'s
 /// namespaces when `ctxt_namespaces` is set, else through none.
 unsafe fn eval_expression(
@@ -3731,18 +3600,31 @@ unsafe fn eval_expression(
             return ptr::null_mut();
         }
         let internal = &mut *internal;
+        let cached = recent_expr(expr_str);
+        let is_new = cached.is_none();
+        let compiled = match cached {
+            Some(compiled) => Ok(compiled),
+            None => crate::libxml2::xml::xpath::compile_result(expr_str).map(Rc::new),
+        };
         // 2.9.14 xmlXPathEvalExpr: an expression that compiles to a
         // streamable pattern is evaluated by walking the context node's
         // subtree, the result left unsorted.
-        let stream_ctxt = if ctxt_namespaces {
-            ctxt.cast_const()
-        } else {
-            ptr::null()
-        };
-        if let Some(stream) =
-            crate::libxml2::xml::xpath::stream::try_stream_compile(stream_ctxt, expr_str)
-        {
-            return stream_result_object(ctxt, &stream);
+        if !matches!(&compiled, Ok(c) if walks_as_stream(c)) {
+            let stream_ctxt = if ctxt_namespaces {
+                ctxt.cast_const()
+            } else {
+                ptr::null()
+            };
+            if let Some(stream) =
+                crate::libxml2::xml::xpath::stream::try_stream_compile(stream_ctxt, expr_str)
+            {
+                return stream_result_object(ctxt, &stream);
+            }
+        }
+        if is_new {
+            if let Ok(compiled) = &compiled {
+                keep_expr(compiled);
+            }
         }
         // UPSTREAM-PARITY (xpath.c xmlXPathEvalExpression): the evaluation
         // context node and position come from the C context fields — consumers
@@ -3768,7 +3650,14 @@ unsafe fn eval_expression(
         // its own failure message (the XSLT layer surfaces it verbatim).
         internal.clear_error();
 
-        let result = match crate::libxml2::xml::xpath::evaluate_str(expr_str, internal) {
+        let value = match &compiled {
+            Ok(compiled) => crate::libxml2::xml::xpath::evaluate(compiled, internal),
+            Err(e) => {
+                crate::libxml2::xml::xpath::record_parse_error(internal, e);
+                None
+            }
+        };
+        let result = match value {
             Some(mut val) => {
                 crate::libxml2::xml::xpath::sort_result(&mut val);
                 xpath_to_object(val)
@@ -3780,6 +3669,41 @@ unsafe fn eval_expression(
                 // _receiveXPathError receive the specific message.
                 raise_internal_xpath_error(ctxt, internal, expr_str);
                 ptr::null_mut()
+            }
+        };
+        leave_xpath_eval(internal, state);
+        result
+    })
+}
+
+/// Evaluate a compiled expression on `ctxt` as `run` asks for it (one of
+/// the evaluators of eval.rs): the context's node, document, position, size
+/// and namespaces are set as for [`xmlXPathEvalExpression`], and a failure
+/// is raised through the context, the result then being None.
+///
+/// # Safety
+///
+/// `ctxt` must be a valid context, which `run` may use only through the
+/// context it is given.
+pub(crate) unsafe fn eval_compiled_as<T>(
+    ctxt: *mut _xmlXPathContext,
+    compiled: &CompiledExpr,
+    run: impl FnOnce(&mut XPathContext, &crate::libxml2::xml::xpath::ast::Expr) -> Result<T, String>,
+) -> Option<T> {
+    crate::libxml2::c_heap(|| {
+        let internal = (*ctxt).extra.cast::<XPathContext>();
+        if internal.is_null() {
+            return None;
+        }
+        let internal = &mut *internal;
+        let state = enter_xpath_eval(ctxt, internal);
+        internal.clear_error();
+        let result = match run(internal, &compiled.expr) {
+            Ok(value) => Some(value),
+            Err(message) => {
+                internal.set_error(&message);
+                raise_internal_xpath_error(ctxt, internal, &compiled.original);
+                None
             }
         };
         leave_xpath_eval(internal, state);
@@ -3831,7 +3755,9 @@ pub(crate) unsafe fn raise_internal_xpath_error(
         // "xmlXPathCompOpEval: function %s bound to undefined prefix %s\n")`
         // and `ctxt->error = XPATH_UNDEF_PREFIX_ERROR`, nothing raised.
         Some(m) if m.starts_with("function ") && m.contains(" bound to undefined prefix ") => {
-            { xpath_generic_error(&format!("xmlXPathCompOpEval: {m}\n")) };
+            {
+                xpath_generic_error(&format!("xmlXPathCompOpEval: {m}\n"))
+            };
             return;
         }
         // xmlXPathCompOpEval: "xmlXPathCompOpEval: function %s not found\n"
@@ -3852,7 +3778,9 @@ pub(crate) unsafe fn raise_internal_xpath_error(
         // undefined prefix %s\n" through xmlGenericError and
         // XPATH_UNDEF_PREFIX_ERROR, nothing raised.
         Some(m) if m.starts_with("variable ") && m.contains(" bound to undefined prefix ") => {
-            { xpath_generic_error(&format!("xmlXPathCompOpEval: {m}\n")) };
+            {
+                xpath_generic_error(&format!("xmlXPathCompOpEval: {m}\n"))
+            };
             return;
         }
         Some(m) if m.starts_with("Undefined variable") => {
@@ -3936,13 +3864,11 @@ pub(crate) fn xpath_generic_error(msg: &str) {
 pub(crate) struct XPathEvalState {
     document: *mut _xmlDoc,
     context_node: *mut _xmlNode,
-    context_list: Vec<*mut _xmlNode>,
     context_position: c_int,
     context_size: c_int,
     proximity_position: c_int,
-    /// Each prefix the namespace array overlaid: its previous binding and
-    /// the URI the overlay gave it.
-    overlay: Vec<(String, Option<String>, String)>,
+    /// The bindings before and with the namespace array laid over them.
+    namespaces: Option<(NsMap, NsMap)>,
 }
 
 /// Save `internal`'s evaluation state, then mirror the C context's document,
@@ -3959,11 +3885,10 @@ pub(crate) unsafe fn enter_xpath_eval(
     let mut state = XPathEvalState {
         document: internal.document,
         context_node: internal.context_node,
-        context_list: core::mem::take(&mut internal.context_list),
         context_position: internal.context_position,
         context_size: internal.context_size,
         proximity_position: internal.proximity_position,
-        overlay: Vec::new(),
+        namespaces: None,
     };
     unsafe {
         internal.document = (*ctxt).doc;
@@ -3976,21 +3901,32 @@ pub(crate) unsafe fn enter_xpath_eval(
         if tab.is_null() {
             return state;
         }
-        for i in 0..count {
-            let ns = *tab.add(i);
+        let entries = core::slice::from_raw_parts(tab, count);
+        for (i, &ns) in entries.iter().enumerate() {
             if ns.is_null() || (*ns).prefix.is_null() || (*ns).href.is_null() {
                 continue;
             }
-            let prefix = String::from_utf8_lossy(CStr::from_ptr((*ns).prefix.cast()).to_bytes())
-                .into_owned();
-            // xmlXPathNsLookup returns the first entry with the prefix.
-            if state.overlay.iter().any(|(p, _, _)| *p == prefix) {
+            let prefix = xmlstr_lossy((*ns).prefix);
+            let href = xmlstr_lossy((*ns).href);
+            if internal.namespaces.get(&prefix) == Some(&*href) {
                 continue;
             }
-            let href =
-                String::from_utf8_lossy(CStr::from_ptr((*ns).href.cast()).to_bytes()).into_owned();
-            let previous = internal.namespaces.insert(prefix.clone(), href.clone());
-            state.overlay.push((prefix, previous, href));
+            // xmlXPathNsLookup returns the first entry with the prefix.
+            if entries[..i].iter().any(|&e| {
+                !e.is_null() && !(*e).href.is_null() && xmlstr_is((*e).prefix, prefix.as_bytes())
+            }) {
+                continue;
+            }
+            if state.namespaces.is_none() {
+                let before = internal.namespaces.clone();
+                state.namespaces = Some((before, NsMap::new()));
+            }
+            internal
+                .namespaces
+                .insert(prefix.into_owned(), href.into_owned());
+        }
+        if let Some((_, during)) = &mut state.namespaces {
+            *during = internal.namespaces.clone();
         }
     }
     state
@@ -4002,21 +3938,28 @@ pub(crate) unsafe fn enter_xpath_eval(
 pub(crate) fn leave_xpath_eval(internal: &mut XPathContext, state: XPathEvalState) {
     internal.document = state.document;
     internal.context_node = state.context_node;
-    internal.context_list = state.context_list;
     internal.context_position = state.context_position;
     internal.context_size = state.context_size;
     internal.proximity_position = state.proximity_position;
-    for (prefix, previous, href) in state.overlay.into_iter().rev() {
-        if internal.namespaces.get(&prefix) != Some(&href) {
+    let Some((before, during)) = state.namespaces else {
+        return;
+    };
+    if internal.namespaces.is_same(&during) {
+        internal.namespaces = before;
+        return;
+    }
+    for (prefix, href) in during.iter() {
+        let previous = before.get(prefix);
+        if previous == Some(href) || internal.namespaces.get(prefix) != Some(href) {
             continue;
         }
         match previous {
             Some(uri) => {
-                internal.namespaces.insert(prefix, uri);
+                internal
+                    .namespaces
+                    .insert(prefix.to_owned(), uri.to_owned());
             }
-            None => {
-                internal.namespaces.remove(&prefix);
-            }
+            None => internal.namespaces.remove(prefix),
         }
     }
 }
@@ -4540,7 +4483,6 @@ pub unsafe fn xmlXPathFreeNodeSet(ns: *mut _xmlNodeSet) {
     })
 }
 
-
 /// [`xpath_compile_store`] for a context with `XML_XPATH_NOVAR` set when
 /// `novar` is true.
 pub(crate) fn xpath_compile_store_flags(
@@ -4563,12 +4505,16 @@ pub(crate) unsafe fn xpath_compile_store_ctxt(
     expr_str: &str,
     novar: bool,
 ) -> Result<*mut c_void, crate::libxml2::xml::xpath::parser::ParseError> {
-    if let Some(stream) = crate::libxml2::xml::xpath::stream::try_stream_compile(ctxt, expr_str) {
-        let key = next_compiled_key();
-        STREAM_EXPRS.lock().insert(key, stream);
-        return Ok(key as *mut c_void);
+    let compiled = crate::libxml2::xml::xpath::compile_result_flags(expr_str, novar);
+    if !matches!(&compiled, Ok(c) if walks_as_stream(c)) {
+        if let Some(stream) = crate::libxml2::xml::xpath::stream::try_stream_compile(ctxt, expr_str)
+        {
+            let key = next_compiled_key();
+            STREAM_EXPRS.lock().insert(key, stream);
+            return Ok(key as *mut c_void);
+        }
     }
-    match crate::libxml2::xml::xpath::compile_result_flags(expr_str, novar) {
+    match compiled {
         Ok(compiled) => {
             let key = next_compiled_key();
             COMPILED_EXPRS.lock().insert(key, Box::new(compiled));
@@ -4577,7 +4523,6 @@ pub(crate) unsafe fn xpath_compile_store_ctxt(
         Err(e) => Err(e),
     }
 }
-
 
 /// Free a compiled XPath expression.
 ///
@@ -4758,7 +4703,6 @@ pub unsafe fn xmlXPathRegisterFuncNS(
     })
 }
 
-
 /// Create an XPath object wrapping a single node in a node-set.
 ///
 /// # UPSTREAM-PARITY
@@ -4823,11 +4767,9 @@ pub fn xmlXPathNewBoolean(val: c_int) -> *mut _xmlXPathObject {
 // 14.5. XPointer
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 15. XInclude
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /// Process XInclude nodes with flags.
 ///
@@ -4846,13 +4788,9 @@ pub unsafe fn xmlXIncludeProcessFlags(doc: *mut _xmlDoc, flags: c_int) -> c_int 
 // 16. Catalog
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 17. HTML
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
-
 
 /// Create an HTML parser context.
 ///
@@ -4869,8 +4807,6 @@ pub unsafe fn xmlXIncludeProcessFlags(doc: *mut _xmlDoc, flags: c_int) -> c_int 
 pub fn htmlFreeParserCtxt(ctxt: *mut c_void) {
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::xml::html::free_parser_ctxt(ctxt) })
 }
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 17.5. Validation (DTD)
@@ -4900,7 +4836,6 @@ pub unsafe fn xmlFreeValidCtxt(ctxt: *mut _xmlValidCtxt) {
     })
 }
 
-
 /// Validate a document against its DTD.
 ///
 /// # UPSTREAM-PARITY
@@ -4919,14 +4854,6 @@ pub unsafe fn xmlValidateDocument(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -
         crate::libxml2::xml::validation::validate_document(ctxt, doc)
     })
 }
-
-
-
-
-
-
-
-
 
 /// Validate an NCName value (modern 2-arg form, upstream tree.c).
 ///
@@ -4977,20 +4904,6 @@ pub unsafe fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int {
     })
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 /// Add an attribute to the document's ID table.
 ///
 /// # UPSTREAM-PARITY
@@ -5021,11 +4934,6 @@ pub unsafe fn xmlRemoveID(doc: *mut _xmlDoc, attr: *mut _xmlAttr) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::validation::remove_id(doc, attr))
 }
 
-
-
-
-
-
 /// Look up the attribute holding an ID.
 ///
 /// # UPSTREAM-PARITY
@@ -5037,7 +4945,6 @@ pub unsafe fn xmlGetID(doc: *mut _xmlDoc, id: *const xmlChar) -> *mut _xmlAttr {
     crate::libxml2::c_heap(|| crate::libxml2::xml::validation::get_id(doc, id))
 }
 
-
 /// Is this attribute an ID?
 ///
 /// # UPSTREAM-PARITY
@@ -5045,15 +4952,9 @@ pub unsafe fn xmlGetID(doc: *mut _xmlDoc, id: *const xmlChar) -> *mut _xmlAttr {
 /// ```c
 /// int xmlIsID(xmlDocPtr doc, xmlNodePtr elem, xmlAttrPtr attr);
 /// ```
-pub unsafe fn xmlIsID(
-    doc: *mut _xmlDoc,
-    elem: *mut _xmlNode,
-    attr: *mut _xmlAttr,
-) -> c_int {
+pub unsafe fn xmlIsID(doc: *mut _xmlDoc, elem: *mut _xmlNode, attr: *mut _xmlAttr) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::validation::is_id(doc, elem, attr))
 }
-
-
 
 /// Search a DTD for an attribute declaration (with QName splitting).
 ///
@@ -5071,7 +4972,6 @@ pub unsafe fn xmlGetDtdAttrDesc(
 ) -> *mut _xmlAttribute {
     crate::libxml2::c_heap(|| crate::libxml2::xml::validation::get_dtd_attr_desc(dtd, elem, name))
 }
-
 
 /// Search a DTD for a qualified attribute declaration.
 ///
@@ -5094,19 +4994,9 @@ pub unsafe fn xmlGetDtdQAttrDesc(
     })
 }
 
-
-
-
-
-
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 18. Debug / Miscellaneous
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SAX2 default callback entry points (upstream SAX2.c)
@@ -5130,8 +5020,6 @@ pub unsafe fn xmlSAX2EndDocument(ctx: *mut c_void) {
         crate::libxml2::xml::sax::default::default_sax_handler::endDocument(ctx)
     })
 }
-
-
 
 /// Upstream SAX2.c `xmlSAX2Characters` — public entry point of the default handler.
 pub unsafe fn xmlSAX2Characters(ctx: *mut c_void, ch: *const xmlChar, len: c_int) {
@@ -5161,11 +5049,7 @@ pub unsafe fn xmlSAX2Characters(ctx: *mut c_void, ch: *const xmlChar, len: c_int
 /// only invokes the `ignorableWhitespace` slot when it differs from
 /// `characters`, so delegating to `characters` here (as an earlier revision
 /// did) would resurrect exactly the text the sentinel exists to drop.
-pub unsafe fn xmlSAX2IgnorableWhitespace(
-    _ctx: *mut c_void,
-    _ch: *const xmlChar,
-    _len: c_int,
-) {
+pub unsafe fn xmlSAX2IgnorableWhitespace(_ctx: *mut c_void, _ch: *const xmlChar, _len: c_int) {
     crate::libxml2::c_heap(|| {})
 }
 

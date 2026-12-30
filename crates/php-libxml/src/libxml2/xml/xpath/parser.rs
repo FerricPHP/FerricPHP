@@ -93,6 +93,9 @@ use crate::libxml2::xml::xpath::ast::*;
 use crate::libxml2::xml::xpath::lexer::Token;
 use std::os::raw::c_int;
 
+/// What follows the last token.
+static END: Token = Token::Eof;
+
 /// Errors that can occur during parsing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
@@ -170,19 +173,16 @@ impl Parser {
     // ── Current token helpers ────────────────────────────────────────────
 
     fn current(&self) -> Token {
-        if self.pos < self.tokens.len() {
-            self.tokens[self.pos].clone()
-        } else {
-            Token::Eof
-        }
+        self.cur().clone()
     }
 
-    fn peek(&self) -> Token {
-        if self.pos + 1 < self.tokens.len() {
-            self.tokens[self.pos + 1].clone()
-        } else {
-            Token::Eof
-        }
+    /// [`Self::current`], borrowed.
+    fn cur(&self) -> &Token {
+        self.tokens.get(self.pos).unwrap_or(&END)
+    }
+
+    fn peek(&self) -> &Token {
+        self.tokens.get(self.pos + 1).unwrap_or(&END)
     }
 
     const fn advance(&mut self) {
@@ -192,7 +192,7 @@ impl Parser {
     }
 
     fn is_eof(&self) -> bool {
-        matches!(self.current(), Token::Eof)
+        matches!(self.cur(), Token::Eof)
     }
 
     const fn error(&self, msg: String) -> ParseError {
@@ -219,7 +219,7 @@ impl Parser {
 
     /// Check if the current token matches the given token.
     fn at(&self, token: &Token) -> bool {
-        std::mem::discriminant(&self.current()) == std::mem::discriminant(token)
+        std::mem::discriminant(self.cur()) == std::mem::discriminant(token)
     }
 
     /// Expect and consume a specific token.
@@ -252,7 +252,7 @@ impl Parser {
 
     fn parse_or_expr_body(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_and_expr()?;
-        while matches!(self.current(), Token::Or) {
+        while matches!(self.cur(), Token::Or) {
             self.advance();
             let right = self.parse_and_expr()?;
             left = Expr::BinaryOp {
@@ -267,7 +267,7 @@ impl Parser {
     /// AndExpr ::= EqualityExpr ('and' EqualityExpr)*
     fn parse_and_expr(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_equality_expr()?;
-        while matches!(self.current(), Token::And) {
+        while matches!(self.cur(), Token::And) {
             self.advance();
             let right = self.parse_equality_expr()?;
             left = Expr::BinaryOp {
@@ -366,13 +366,17 @@ impl Parser {
     /// UnaryExpr ::= '-'* UnionExpr
     fn parse_unary_expr(&mut self) -> Result<Expr, ParseError> {
         let mut minus_count = 0;
-        while matches!(self.current(), Token::Minus) {
+        while matches!(self.cur(), Token::Minus) {
             self.advance();
             minus_count += 1;
         }
         let mut expr = self.parse_union_expr()?;
-        if minus_count % 2 == 1 {
+        // An even number of them still makes the operand a number.
+        if minus_count > 0 {
             expr = Expr::UnaryMinus(Box::new(expr));
+            if minus_count % 2 == 0 {
+                expr = Expr::UnaryMinus(Box::new(expr));
+            }
         }
         Ok(expr)
     }
@@ -380,7 +384,7 @@ impl Parser {
     /// UnionExpr ::= PathExpr ('|' PathExpr)*
     fn parse_union_expr(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_path_expr()?;
-        while matches!(self.current(), Token::Pipe) {
+        while matches!(self.cur(), Token::Pipe) {
             self.advance();
             let right = self.parse_path_expr()?;
             left = Expr::Union(Box::new(left), Box::new(right));
@@ -480,7 +484,7 @@ impl Parser {
     /// is "//r"), where a '/' takes a RelativeLocationPath only before an
     /// ASCII letter, '_', '.', '@' or '*'.
     fn parse_location_path(&mut self) -> Result<Expr, ParseError> {
-        if !matches!(self.current(), Token::Slash | Token::DoubleSlash) {
+        if !matches!(self.cur(), Token::Slash | Token::DoubleSlash) {
             return self.parse_relative_location_path();
         }
         let mut path: Option<Expr> = None;
@@ -645,7 +649,7 @@ impl Parser {
 
         // Parse predicates
         let mut predicates = Vec::new();
-        while matches!(self.current(), Token::LBracket) {
+        while matches!(self.cur(), Token::LBracket) {
             self.advance(); // consume '['
             let pred = self.parse_or_expr()?;
             self.expect(&Token::RBracket)
@@ -663,7 +667,7 @@ impl Parser {
     /// AxisSpecifier ::= AxisName '::' | '@'?
     fn parse_axis_specifier(&mut self) -> Axis {
         // Check for @ (attribute axis shorthand)
-        if matches!(self.current(), Token::At) {
+        if matches!(self.cur(), Token::At) {
             self.advance();
             return Axis::Attribute;
         }
@@ -780,7 +784,7 @@ impl Parser {
                             self.advance(); // name
                             self.advance(); // (
                                             // Check for optional string argument
-                            let target = if matches!(self.current(), Token::StringLiteral(_)) {
+                            let target = if matches!(self.cur(), Token::StringLiteral(_)) {
                                 if let Token::StringLiteral(s) = self.current() {
                                     self.advance();
                                     Some(s)
@@ -823,7 +827,7 @@ impl Parser {
 
         // Predicates after primary
         let mut predicates = Vec::new();
-        while matches!(self.current(), Token::LBracket) {
+        while matches!(self.cur(), Token::LBracket) {
             self.advance(); // consume '['
             let pred = self.parse_or_expr()?;
             self.expect(&Token::RBracket)
@@ -880,9 +884,9 @@ impl Parser {
                     self.advance(); // function name
                     self.advance(); // (
                     let mut args = Vec::new();
-                    if !matches!(self.current(), Token::RParen) {
+                    if !matches!(self.cur(), Token::RParen) {
                         args.push(self.parse_or_expr()?);
-                        while matches!(self.current(), Token::Comma) {
+                        while matches!(self.cur(), Token::Comma) {
                             self.advance();
                             args.push(self.parse_or_expr()?);
                         }
@@ -906,7 +910,6 @@ impl Parser {
 // ═══════════════════════════════════════════════════════════════════════════════
 // Convenience function
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /// [`parse_xpath`] for a context whose flags hold `XML_XPATH_NOVAR` when
 /// `novar` is set: a variable reference fails with "Forbidden variable".
@@ -955,4 +958,3 @@ pub fn parse_xpath_flags(input: &str, novar: bool) -> Result<Expr, ParseError> {
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
-

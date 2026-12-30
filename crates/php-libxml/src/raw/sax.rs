@@ -12,6 +12,7 @@
 //! handler suppresses the default-handler fallback even when the user
 //! callable behind it is unset.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
@@ -54,8 +55,9 @@ pub mod slot {
 /// uninstalled slots when the default slot is installed.
 pub trait ExpatSink {
     /// `h_start_element(name, attrs)`; attributes are `(name, value)`
-    /// pairs, namespace-qualified in namespace mode.
-    fn start_element(&mut self, name: &[u8], attrs: &[(Vec<u8>, Vec<u8>)]);
+    /// pairs, namespace-qualified in namespace mode, of the parser's own
+    /// strings where they need no qualifying.
+    fn start_element(&mut self, name: &[u8], attrs: &[(Cow<'_, [u8]>, &[u8])]);
     /// `h_end_element(name)`.
     fn end_element(&mut self, name: &[u8]);
     /// `h_cdata(data)`.
@@ -116,7 +118,7 @@ impl CompatState {
         self.installed.get() & slot != 0
     }
 
-    fn qualify(&self, name: &[u8], uri: Option<&[u8]>) -> Vec<u8> {
+    fn qualify<'n>(&self, name: &'n [u8], uri: Option<&[u8]>) -> Cow<'n, [u8]> {
         match uri {
             Some(uri) => {
                 let sep = self.ns_separator.as_deref().unwrap_or_default();
@@ -124,9 +126,9 @@ impl CompatState {
                 out.extend_from_slice(uri);
                 out.extend_from_slice(sep);
                 out.extend_from_slice(name);
-                out
+                Cow::Owned(out)
             }
-            None => name.to_vec(),
+            None => Cow::Borrowed(name),
         }
     }
 }
@@ -195,11 +197,7 @@ fn emit_default_start(state: &CompatState, sink: &mut dyn ExpatSink) {
     sink.default_data(&bytes);
 }
 
-unsafe fn start_element_handler(
-    user: *mut c_void,
-    name: *const u8,
-    attributes: *mut *const u8,
-) {
+unsafe fn start_element_handler(user: *mut c_void, name: *const u8, attributes: *mut *const u8) {
     // SAFETY: SAX contract: name is a C string; attributes is NULL or a
     // NULL-terminated array of name/value C strings.
     unsafe {
@@ -212,9 +210,9 @@ unsafe fn start_element_handler(
             if !attributes.is_null() {
                 let mut p = attributes;
                 while !(*p).is_null() {
-                    let k = opt_slice(*p).unwrap_or_default().to_vec();
-                    let v = opt_slice(*p.add(1)).unwrap_or_default().to_vec();
-                    attrs.push((k, v));
+                    let k = opt_slice(*p).unwrap_or_default();
+                    let v = opt_slice(*p.add(1)).unwrap_or_default();
+                    attrs.push((Cow::Borrowed(k), v));
                     if sink.aborted() {
                         return;
                     }
@@ -258,21 +256,23 @@ unsafe fn start_element_handler_ns(
             let qualified = state.qualify(opt_slice(name).unwrap_or_default(), opt_slice(uri));
             let mut attrs = Vec::new();
             if !attributes.is_null() {
-                for i in 0..usize::try_from(nb_attributes).unwrap_or(0) {
+                let count = usize::try_from(nb_attributes).unwrap_or(0);
+                attrs.reserve_exact(count);
+                for i in 0..count {
                     let a = attributes.add(5 * i);
                     let local = opt_slice(*a).unwrap_or_default();
                     let key = if (*a.add(1)).is_null() {
-                        local.to_vec()
+                        Cow::Borrowed(local)
                     } else {
                         state.qualify(local, opt_slice(*a.add(2)))
                     };
                     let start = *a.add(3);
                     let end = *a.add(4);
-                    let value = if start.is_null() || end.is_null() {
-                        Vec::new()
+                    let value: &[u8] = if start.is_null() || end.is_null() {
+                        &[]
                     } else {
                         let len = usize::try_from(end.offset_from(start)).unwrap_or(0);
-                        std::slice::from_raw_parts(start, len).to_vec()
+                        std::slice::from_raw_parts(start, len)
                     };
                     attrs.push((key, value));
                     if sink.aborted() {

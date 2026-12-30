@@ -79,6 +79,7 @@ use crate::libxml2::abi::types::xmlChar;
 use crate::libxml2::xml::xpath::types::XPathValue;
 use std::collections::HashMap;
 use std::os::raw::c_void;
+use std::rc::Rc;
 
 /// First 8 bytes of every internal `XPathContext` allocation (`#[repr(C)]`
 /// guarantees `signature` sits at offset 0). C-interop helpers that receive a
@@ -105,7 +106,6 @@ pub const fn has_signature(ptr: *const c_void) -> bool {
 // ═══════════════════════════════════════════════════════════════════════════════
 // Type Aliases
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /// A boxed, capture-capable XPath function implementation.
 ///
@@ -148,12 +148,81 @@ pub type VarLookupFunc =
 /// Returns an opaque pointer to a function implementation, or null if the
 /// function is not found. The interpretation of the returned pointer is
 /// defined by the caller that registered the callback.
-pub type FuncLookupFunc =
-    unsafe fn(*mut c_void, *const xmlChar, *const xmlChar) -> *mut c_void;
+pub type FuncLookupFunc = unsafe fn(*mut c_void, *const xmlChar, *const xmlChar) -> *mut c_void;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // XPathContext
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/// Namespace bindings (prefix → URI) of a context: shared until one of its
+/// holders changes them, so that a stylesheet instruction hands the
+/// bindings of its element to an evaluation without a copy. Contexts have a
+/// handful of them, which a search finds faster than a hash.
+#[derive(Debug, Clone, Default)]
+pub struct NsMap(Option<Rc<Vec<(String, String)>>>);
+
+impl NsMap {
+    /// No bindings.
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    /// The bindings, in no order a caller may rely on.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .flat_map(|v| v.iter())
+            .map(|(p, u)| (p.as_str(), u.as_str()))
+    }
+
+    /// The URI `prefix` is bound to.
+    pub fn get(&self, prefix: &str) -> Option<&str> {
+        self.iter().find(|(p, _)| *p == prefix).map(|(_, u)| u)
+    }
+
+    /// Whether `prefix` is bound.
+    pub fn contains_key(&self, prefix: &str) -> bool {
+        self.get(prefix).is_some()
+    }
+
+    /// Whether there is no binding.
+    pub fn is_empty(&self) -> bool {
+        self.0.as_ref().is_none_or(|v| v.is_empty())
+    }
+
+    /// Bind `prefix` to `uri`, and give the URI it was bound to.
+    pub fn insert(&mut self, prefix: String, uri: String) -> Option<String> {
+        let bindings = Rc::make_mut(self.0.get_or_insert_with(Rc::default));
+        if let Some((_, bound)) = bindings.iter_mut().find(|(p, _)| *p == prefix) {
+            return Some(std::mem::replace(bound, uri));
+        }
+        bindings.push((prefix, uri));
+        None
+    }
+
+    /// Take the binding of `prefix` away.
+    pub fn remove(&mut self, prefix: &str) {
+        if let Some(shared) = &mut self.0 {
+            if let Some(i) = shared.iter().position(|(p, _)| p == prefix) {
+                Rc::make_mut(shared).swap_remove(i);
+            }
+        }
+    }
+
+    /// Whether the two are one map, neither changed since it was cloned.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Take every binding away.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
 
 /// XPath 1.0 evaluation context.
 ///
@@ -203,7 +272,7 @@ pub struct XPathContext {
     pub variable_shadow: HashMap<String, Vec<XPathValue>>,
 
     /// Namespace bindings (prefix → URI).
-    pub namespaces: HashMap<String, String>,
+    pub namespaces: NsMap,
 
     /// Registered extension functions (name → function).
     pub functions: HashMap<String, BoxedXPathFunction>,
@@ -217,9 +286,6 @@ pub struct XPathContext {
 
     /// Current proximity position (for `last()` / `position()`).
     pub proximity_position: i32,
-
-    /// The context list for `position()` / `last()`.
-    pub context_list: Vec<*mut _xmlNode>,
 
     /// Recursion depth counter (to prevent infinite recursion).
     pub recursion_depth: u32,
@@ -279,7 +345,6 @@ impl Clone for XPathContext {
         cloned.namespaces = self.namespaces.clone();
         cloned.error = self.error.clone();
         cloned.proximity_position = self.proximity_position;
-        cloned.context_list = self.context_list.clone();
         cloned.recursion_depth = self.recursion_depth;
         cloned.xslt_ctxt = self.xslt_ctxt;
         cloned.var_lookup_func = self.var_lookup_func;
@@ -301,7 +366,6 @@ impl XPathContext {
     /// * Empty variable, namespace, and function tables.
     /// * No error.
     /// * Proximity position = 1.
-    /// * Empty context list.
     /// * Recursion depth = 0.
     /// * No C callbacks registered.
     /// * Callback data pointers set to null.
@@ -314,12 +378,11 @@ impl XPathContext {
             context_size: 1,
             variables: HashMap::new(),
             variable_shadow: HashMap::new(),
-            namespaces: HashMap::new(),
+            namespaces: NsMap::new(),
             functions: HashMap::new(),
             function_lookup: None,
             error: None,
             proximity_position: 1,
-            context_list: Vec::new(),
             recursion_depth: 0,
             xslt_ctxt: std::ptr::null_mut(),
             var_lookup_func: None,
@@ -330,30 +393,14 @@ impl XPathContext {
         }
     }
 
-    /// Set the context node and update context position / size.
-    ///
-    /// If `node` is non-null, the context list is set to a single-element
-    /// list containing only that node, and both `context_position` and
-    /// `context_size` are set to 1.
-    ///
-    /// If `node` is null, the context list is cleared and both
-    /// `context_position` and `context_size` are set to 1.
+    /// Make `node` the context node, alone in its context (`position()` and
+    /// `last()` are 1).
     pub fn set_context_node(&mut self, node: *mut _xmlNode) {
         self.context_node = node;
-        if node.is_null() {
-            self.context_list.clear();
-            self.context_position = 1;
-            self.context_size = 1;
-            self.proximity_position = 1;
-        } else {
-            self.context_list = vec![node];
-            self.context_position = 1;
-            self.context_size = 1;
-            self.proximity_position = 1;
-        }
+        self.context_position = 1;
+        self.context_size = 1;
+        self.proximity_position = 1;
     }
-
-
 
     /// Look up a variable by expanded name, as 2.9.14's
     /// xmlXPathVariableLookupNS: the registered lookup function first
@@ -400,7 +447,7 @@ impl XPathContext {
     pub fn resolve_namespace(&self, prefix: &str) -> Option<String> {
         // Check local bindings first.
         if let Some(uri) = self.namespaces.get(prefix) {
-            return Some(uri.clone());
+            return Some(uri.to_owned());
         }
 
         // Fall back to scanning the node's namespace definitions.
@@ -452,8 +499,9 @@ impl XPathContext {
 
     /// Look up a registered extension function by name.
     ///
-    /// Checks the local `functions` map first. If not found, and a
-    /// `func_lookup_func` callback is registered, the callback is invoked.
+    /// Checks the local `functions` map first, then `function_lookup`. The
+    /// core library is not looked up: a compiled expression calls it
+    /// directly (see lower.rs).
     ///
     /// Returns `None` if no such function is registered.
     pub fn lookup_function(&mut self, name: &str) -> Option<&BoxedXPathFunction> {
@@ -462,13 +510,6 @@ impl XPathContext {
         // may register a same-named function that shadows a built-in).
         if self.functions.contains_key(name) {
             return self.functions.get(name);
-        }
-
-        // Core XPath 1.0 built-ins (static, allocation-free — Phase 16.5.9).
-        // The ordinary context no longer copies ~27 core functions into its
-        // own map at creation.
-        if let Some(f) = crate::libxml2::xml::xpath::functions::lookup_core_function(name) {
-            return Some(f);
         }
 
         // Namespaced fallback (XSLT extension functions, EXSLT, ...): the
@@ -503,10 +544,6 @@ impl XPathContext {
     {
         self.functions.insert(name.to_string(), Box::new(func));
     }
-
-
-
-
 
     /// Register a namespace binding.
     ///
@@ -561,8 +598,6 @@ impl XPathContext {
         self.recursion_depth -= 1;
     }
 
-
-
     /// Returns the current proximity position (1-based).
     ///
     /// Equivalent to the XPath `position()` function.
@@ -576,8 +611,6 @@ impl XPathContext {
     pub const fn last(&self) -> i32 {
         self.context_size
     }
-
-
 }
 
 impl Default for XPathContext {
@@ -594,3 +627,27 @@ impl Default for XPathContext {
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[cfg(test)]
+mod tests {
+    use super::NsMap;
+
+    #[test]
+    fn bindings_are_shared_until_changed() {
+        let mut a = NsMap::new();
+        assert!(a.is_empty());
+        assert_eq!(a.insert("p".into(), "urn:1".into()), None);
+        let b = a.clone();
+        assert!(a.is_same(&b));
+        assert_eq!(a.insert("p".into(), "urn:2".into()), Some("urn:1".into()));
+        assert_eq!(a.insert("q".into(), "urn:3".into()), None);
+        assert_eq!(a.get("p"), Some("urn:2"));
+        assert_eq!(b.get("p"), Some("urn:1"));
+        assert!(!b.contains_key("q"));
+        assert!(!a.is_same(&b));
+        a.remove("p");
+        assert_eq!(a.iter().collect::<Vec<_>>(), [("q", "urn:3")]);
+        a.clear();
+        assert!(a.is_empty());
+        assert!(!b.is_empty());
+    }
+}

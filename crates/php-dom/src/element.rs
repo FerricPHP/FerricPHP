@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! `DOMElement` / `Dom\Element` / `Dom\HTMLElement` (`element.c`).
 
+use std::borrow::Cow;
 use std::ptr;
 
 use crate::error::{throw, DomError, DomExceptionCode as C, DomResult};
@@ -14,9 +15,10 @@ use crate::lists::{new_list, MapKind, NodeList};
 use crate::node::set_document_ref_pointers_attr;
 use crate::ns::{self, ns_is_fast, ns_is_fast_ex, HTML_TOKEN, XMLNS_TOKEN};
 use crate::object::{node_list_unlink, remove_all_children, set_old_ns, DocRef, Node};
-use crate::raw::{c_len, cs, str_eq, Ns, N};
+use crate::raw::{c_len, cs, str_eq, CBuf, Ns, N};
 use crate::tree::{self, NodeOrString};
 use crate::value::{DomValue, NamespaceInfo};
+use php_runtime::ZStr;
 
 /// `xmlHasNsProp(node, name, ns)`.
 pub(crate) fn has_ns_prop(node: N, name: &[u8], ns: Option<&[u8]>) -> Option<N> {
@@ -125,15 +127,15 @@ fn set_attribute_id(attr: N, is_id: bool, doc: Option<&DocRef>) {
 
 /// `dom_create_attribute`.
 fn create_attribute(node: N, name: &[u8], value: &[u8]) -> Option<AttrOrNs> {
-    let v = cs(value);
+    let v = CBuf::new(value);
     if name == b"xmlns" {
         // SAFETY: live element.
-        let ns = unsafe { ffi::xmlNewNs(node.p(), v.as_ptr().cast(), ptr::null()) };
+        let ns = unsafe { ffi::xmlNewNs(node.p(), v.as_ptr(), ptr::null()) };
         Ns::new(ns).map(AttrOrNs::Ns)
     } else {
-        let n = cs(name);
+        let n = CBuf::new(name);
         // SAFETY: live element.
-        N::from_attr(unsafe { ffi::xmlSetProp(node.p(), n.as_ptr().cast(), v.as_ptr().cast()) })
+        N::from_attr(unsafe { ffi::xmlSetProp(node.p(), n.as_ptr(), v.as_ptr()) })
             .map(AttrOrNs::Attr)
     }
 }
@@ -445,7 +447,9 @@ impl Node {
     /// `$firstElementChild`.
     pub fn first_element_child(&self) -> DomResult<Option<Node>> {
         let n = self.prop_node()?;
-        Ok(n.child_iter().find(|c| c.is_element()).map(Node::wrap))
+        Ok(n.child_iter()
+            .find(|c| c.is_element())
+            .map(|c| self.near(c)))
     }
 
     /// `$lastElementChild`.
@@ -454,7 +458,7 @@ impl Node {
         let mut cur = n.last();
         while let Some(c) = cur {
             if c.is_element() {
-                return Ok(Some(Node::wrap(c)));
+                return Ok(Some(self.near(c)));
             }
             cur = c.prev();
         }
@@ -469,27 +473,38 @@ impl Node {
 
     /// `getAttribute($name)`: `None` → `""` (legacy) / `null` (modern).
     pub fn get_attribute(&self, name: &[u8]) -> DomResult<Option<Vec<u8>>> {
+        Ok(self.get_attribute_str(name)?.map(|v| v.as_bytes().to_vec()))
+    }
+
+    /// [`Node::get_attribute`] into a PHP string.
+    pub fn get_attribute_str(&self, name: &[u8]) -> DomResult<Option<ZStr>> {
         let n = self.node()?;
         let value = match self.get_attribute_or_nsdecl(n, name) {
             Some(AttrOrNs::Attr(a)) if a.t() == ffi::XML_ATTRIBUTE_NODE => {
-                // SAFETY: live attribute.
-                unsafe {
-                    php_libxml::raw::tree::node_list_get_string(
-                        a.children()
-                            .map_or(ptr::null(), |c| c.p().cast_const().cast()),
-                    )
+                if let Some(text) = tree::only_text(a) {
+                    // (`xmlNodeListGetString` of a single text node.)
+                    Some(ZStr::from(text))
+                } else {
+                    // SAFETY: live attribute.
+                    unsafe {
+                        php_libxml::raw::tree::node_list_get_string(
+                            a.children()
+                                .map_or(ptr::null(), |c| c.p().cast_const().cast()),
+                        )
+                    }
+                    .map(ZStr::from)
                 }
             }
-            Some(AttrOrNs::Ns(ns)) => Some(ns.href().to_vec()),
+            Some(AttrOrNs::Ns(ns)) => Some(ZStr::from(ns.href())),
             Some(AttrOrNs::Attr(decl)) => {
                 // SAFETY: attribute declaration layout.
                 let dv = unsafe { (*decl.p().cast::<ffi::xmlAttribute>()).defaultValue };
-                crate::raw::opt_cstr(dv).map(<[u8]>::to_vec)
+                crate::raw::opt_cstr(dv).map(ZStr::from)
             }
             None => None,
         };
         if value.is_none() && !self.is_modern() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(ZStr::empty()));
         }
         Ok(value)
     }
@@ -531,30 +546,25 @@ impl Node {
         self.check_writable()?;
         if self.is_modern() {
             let processed = if ns::is_html_and_document_is_html(nodep) {
-                name.to_ascii_lowercase()
+                Cow::Owned(name.to_ascii_lowercase())
             } else {
-                name.to_vec()
+                Cow::Borrowed(name)
             };
             if let Some(attr) = tree::get_attribute_node(nodep, name) {
                 crate::attr::value_will_change(self, attr);
                 remove_all_children(attr);
-                let v = cs(value);
+                let v = CBuf::new(value);
                 // SAFETY: live attribute.
                 unsafe {
-                    let text = ffi::xmlNewDocText(attr.doc_ptr(), v.as_ptr().cast());
+                    let text = ffi::xmlNewDocText(attr.doc_ptr(), v.as_ptr());
                     ffi::xmlAddChild(attr.p(), text);
                 }
             } else {
-                let p = cs(&processed);
-                let v = cs(value);
+                let p = CBuf::new(&processed);
+                let v = CBuf::new(value);
                 // SAFETY: live element.
                 let attr = N::from_attr(unsafe {
-                    ffi::xmlSetNsProp(
-                        nodep.p(),
-                        ptr::null_mut(),
-                        p.as_ptr().cast(),
-                        v.as_ptr().cast(),
-                    )
+                    ffi::xmlSetNsProp(nodep.p(), ptr::null_mut(), p.as_ptr(), v.as_ptr())
                 });
                 if let Some(a) = attr {
                     check_register_attribute_id(a, self.doc_ref().as_ref());
@@ -577,7 +587,7 @@ impl Node {
         match create_attribute(nodep, name, value) {
             None => Err(DomError::arg_value(1, "must be a valid XML attribute")),
             Some(AttrOrNs::Ns(_)) => Ok(DomValue::Bool(true)),
-            Some(AttrOrNs::Attr(a)) => Ok(DomValue::Node(Node::wrap(a))),
+            Some(AttrOrNs::Attr(a)) => Ok(DomValue::Node(self.near(a))),
         }
     }
 

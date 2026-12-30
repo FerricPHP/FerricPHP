@@ -169,3 +169,43 @@ fn uninitialized_complex_write_chains_both_errors() {
         "TypeError: It's not possible to assign a complex type to properties, array given / SimpleXMLElement is not properly initialized|Error: SimpleXMLElement is not properly initialized / NULL"
     );
 }
+
+// Expected values below: PHP 8.5.13.
+
+#[test]
+fn methods_and_children_of_a_small_tree() {
+    assert_eq!(
+        run(
+            r#"$x = simplexml_load_string('<r a="1"><i>one</i><i>two</i><j><k/></j></r>');
+            echo $x->count(), count($x->i), $x->getName(), $x->i[1]->getName(), '|', isset($x->i[1]), isset($x->i[2]) ? 'y' : 'n', '|', (string) $x['a'], '|';
+            foreach ($x->children() as $n => $c) { echo $n, '=', $c, ','; }"#
+        ),
+        "32ri|1n|1|i=one,i=two,j=,"
+    );
+}
+
+#[test]
+fn unset_below_a_missing_name_creates_the_element() {
+    // `sxe_property_get_adr` writes the element before `unset` looks for
+    // the attribute; an element unset by number is removed again.
+    assert_eq!(
+        run(
+            r"$x = simplexml_load_string('<r><i/></r>'); unset($x->p['z']); echo $x->saveXML();
+            $x = simplexml_load_string('<r><i/></r>'); unset($x->p[0]); unset($x->q); echo $x->saveXML();"
+        ),
+        "<?xml version=\"1.0\"?>\n<r><i/><p/></r>\n<?xml version=\"1.0\"?>\n<r><i/></r>\n"
+    );
+}
+
+#[test]
+fn an_unset_element_declares_no_namespace() {
+    assert_eq!(
+        run(
+            r#"$x = simplexml_load_string('<r xmlns:p="urn:p"><p:a p:b="1"/><i/></r>');
+            $a = $x->children('urn:p')->a; $k = $a[0];
+            unset($x->children('urn:p')->a[0]);
+            echo $k->asXML(), $x->asXML();"#
+        ),
+        "<p:a p:b=\"1\"/><?xml version=\"1.0\"?>\n<r xmlns:p=\"urn:p\"><i/></r>\n"
+    );
+}

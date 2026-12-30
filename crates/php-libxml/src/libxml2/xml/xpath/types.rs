@@ -76,6 +76,8 @@
 use crate::libxml2::abi::structs::{_xmlNode, _xmlNs};
 use crate::libxml2::abi::types::xmlChar;
 use crate::libxml2::abi::types::xmlElementType;
+use crate::libxml2::xml::string::xmlstr_lossy;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ffi::c_int;
@@ -125,12 +127,12 @@ impl std::hash::Hash for XPathNode {
 }
 
 /// An XPath node-set.
-///
-/// Internally stored as a sorted, deduplicated Vec of node pointers
-/// in document order.
 #[derive(Debug, Clone)]
 pub struct NodeSet {
     nodes: Vec<XPathNode>,
+    /// Whether the nodes are known to be in document order, each once, so
+    /// that [`sort`](Self::sort) has nothing to do.
+    ordered: bool,
     /// Whether this is a result tree fragment (`XPATH_XSLT_TREE`), the
     /// document of which is the one node: a type of its own, which only
     /// `exsl:node-set` makes a node-set.
@@ -142,6 +144,7 @@ impl NodeSet {
     pub const fn new() -> Self {
         Self {
             nodes: Vec::new(),
+            ordered: true,
             tree: false,
         }
     }
@@ -150,6 +153,7 @@ impl NodeSet {
     pub fn singleton(node: *mut _xmlNode) -> Self {
         Self {
             nodes: vec![XPathNode(node)],
+            ordered: true,
             tree: false,
         }
     }
@@ -158,6 +162,7 @@ impl NodeSet {
     pub fn tree(doc: *mut _xmlNode) -> Self {
         Self {
             nodes: vec![XPathNode(doc)],
+            ordered: true,
             tree: true,
         }
     }
@@ -182,12 +187,10 @@ impl NodeSet {
         self.nodes.iter().map(|n| n.0)
     }
 
-
     /// Return the first node in document order.
     pub fn first(&self) -> Option<*mut _xmlNode> {
         self.nodes.first().map(|n| n.0)
     }
-
 
     /// Return `true` if the given node is in the node-set.
     pub fn contains(&self, node: *mut _xmlNode) -> bool {
@@ -204,14 +207,33 @@ impl NodeSet {
     /// cliff (`count(//item)` was ~1000× slower than the oracle because every
     /// push re-sorted the growing set).
     pub fn push(&mut self, node: *mut _xmlNode) {
+        self.ordered = self.nodes.is_empty();
         self.nodes.push(XPathNode(node));
+    }
+
+    /// The nodes as an array. Whoever changes it calls
+    /// [`set_ordered`](Self::set_ordered) afterwards.
+    pub(crate) fn nodes_mut(&mut self) -> &mut Vec<XPathNode> {
+        &mut self.nodes
+    }
+
+    /// The node at `index`.
+    pub(crate) fn get(&self, index: usize) -> Option<*mut _xmlNode> {
+        self.nodes.get(index).map(|n| n.0)
+    }
+
+    /// Say whether the nodes are in document order, each once.
+    pub(crate) fn set_ordered(&mut self, ordered: bool) {
+        self.ordered = ordered || self.nodes.len() < 2;
     }
 
     /// Extend with another node-set.
     pub fn extend(&mut self, other: &NodeSet) {
-        for node in other.iter() {
-            self.push(node);
+        if other.is_empty() {
+            return;
         }
+        self.ordered = self.nodes.is_empty() && other.ordered;
+        self.nodes.extend_from_slice(&other.nodes);
     }
 
     /// Sort nodes in document order.
@@ -232,7 +254,9 @@ impl NodeSet {
         // oracle-observed symptom was reordered extension-function results.
         //
         // SAFETY: the node-set entries are live nodes owned by their documents.
-        { sort_nodeset_upstream(&mut self.nodes) };
+        if !self.ordered {
+            self.ordered = sort_nodeset_upstream(&mut self.nodes);
+        }
     }
 
     /// Convert to raw C ABI node-set.
@@ -314,7 +338,6 @@ pub enum XPathValue {
 }
 
 impl XPathValue {
-
     /// Convert to boolean (XPath 1.0 §3.4).
     pub fn as_boolean(&self) -> bool {
         match self {
@@ -331,12 +354,7 @@ impl XPathValue {
         match self {
             XPathValue::NodeSet(ns) => {
                 // Convert string value of first node to number
-                if let Some(node) = ns.first() {
-                    let s = node_string_value(node);
-                    string_to_number(&s)
-                } else {
-                    f64::NAN
-                }
+                ns.first().map_or(f64::NAN, node_number)
             }
             XPathValue::String(s) => string_to_number(s),
             XPathValue::Number(n) => *n,
@@ -363,8 +381,6 @@ impl XPathValue {
             XPathValue::External(_) => String::new(),
         }
     }
-
-
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -384,12 +400,61 @@ impl XPathValue {
 /// - `node` must be NULL or a valid `_xmlNode` (or `_xmlNs` for a namespace
 ///   node) that stays alive for the call, with a well-formed tree below it.
 pub fn node_string_value(node: *mut _xmlNode) -> String {
-    let mut out = Vec::new();
+    // SAFETY: the caller's guarantee; the value is copied before anything
+    // else can touch the tree.
+    unsafe { node_str(node) }.into_owned()
+}
+
+/// The number a node's string value stands for.
+///
+/// # Safety
+///
+/// As for [`node_string_value`].
+pub fn node_number(node: *mut _xmlNode) -> f64 {
     // SAFETY: the caller's guarantee.
-    unsafe { buf_node_content(&mut out, node, 0) };
-    match String::from_utf8(out) {
-        Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    string_bytes_to_number(unsafe { node_str(node) }.as_bytes())
+}
+
+/// [`node_string_value`], borrowed from the tree when one node of it holds
+/// the whole value: a text, CDATA, comment or processing instruction node,
+/// an element or attribute with one text child, a namespace.
+///
+/// # Safety
+///
+/// - as for [`node_string_value`], and the content of the node must neither
+///   be changed nor freed during `'a`.
+pub unsafe fn node_str<'a>(node: *mut _xmlNode) -> Cow<'a, str> {
+    const ELEMENT: c_int = 1;
+    const ATTRIBUTE: c_int = 2;
+    const TEXT: c_int = 3;
+    const CDATA: c_int = 4;
+    const PI: c_int = 7;
+    const COMMENT: c_int = 8;
+    const NAMESPACE: c_int = 18;
+    if node.is_null() {
+        return Cow::Borrowed("");
+    }
+    unsafe {
+        match (*node).type_ {
+            ELEMENT | ATTRIBUTE => {
+                let child = (*node).children;
+                if child.is_null() {
+                    return Cow::Borrowed("");
+                }
+                if (*child).next.is_null() && matches!((*child).type_, TEXT | CDATA) {
+                    return xmlstr_lossy((*child).content);
+                }
+            }
+            TEXT | CDATA | PI | COMMENT => return xmlstr_lossy((*node).content),
+            NAMESPACE => return xmlstr_lossy((*node.cast::<_xmlNs>()).href),
+            _ => {}
+        }
+        let mut out = Vec::new();
+        buf_node_content(&mut out, node, 0);
+        Cow::Owned(match String::from_utf8(out) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        })
     }
 }
 
@@ -671,8 +736,6 @@ pub fn number_to_string(n: f64) -> String {
 // Node comparison for document order
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
-
 /// Upstream `xmlXPathCmpNodes` (xpath.c) as a raw `int` result.
 ///
 /// Returns `-1` when `node1` precedes `node2` in document order, `1` when it
@@ -925,12 +988,28 @@ fn rebuild_doc_order(nodes: &[XPathNode]) -> Option<Vec<XPathNode>> {
 /// # SAFETY
 ///
 /// - every entry must be a valid `_xmlNode` pointer or NULL.
-pub fn sort_nodeset_upstream(nodes: &mut Vec<XPathNode>) {
+///
+/// Returns whether the nodes are known to be in document order, each once.
+pub fn sort_nodeset_upstream(nodes: &mut Vec<XPathNode>) -> bool {
+    if nodes.len() < 2 {
+        return true;
+    }
+    // Every node after the one before it, and all in one tree: nothing to
+    // drop and nothing to move. (A namespace node follows whatever it is
+    // compared with, so a set with one is looked at closely.)
+    // SAFETY: the entries are live nodes, or NULL, which compares as -2.
+    if nodes
+        .windows(2)
+        .all(|w| unsafe { !is_namespace(w[1].0) && cmp_nodes(w[0].0, w[1].0) == 1 })
+        && !unsafe { is_namespace(nodes[0].0) }
+    {
+        return true;
+    }
     let mut seen: HashSet<usize> = HashSet::with_capacity(nodes.len());
     nodes.retain(|n| seen.insert(n.0 as usize));
     let len = nodes.len();
     if len < 2 {
-        return;
+        return true;
     }
     // PERF (Phase 16 F4), fast path 1: the set is very often ALREADY in
     // document order (a forward-axis step is, and so is the concatenation of
@@ -948,13 +1027,13 @@ pub fn sort_nodeset_upstream(nodes: &mut Vec<XPathNode>) {
         }
     }
     if sorted {
-        return;
+        return false;
     }
     // Fast path 2: rebuild in document order by walking the document.
     if len >= DOC_ORDER_REBUILD_MIN {
         if let Some(rebuilt) = rebuild_doc_order(nodes) {
             *nodes = rebuilt;
-            return;
+            return true;
         }
     }
     // Fallback: the upstream Shell sort.
@@ -977,6 +1056,17 @@ pub fn sort_nodeset_upstream(nodes: &mut Vec<XPathNode>) {
         }
         incr /= 2;
     }
+    false
+}
+
+/// Whether the entry is a namespace node.
+///
+/// # Safety
+///
+/// `node` is NULL or a live node.
+unsafe fn is_namespace(node: *mut _xmlNode) -> bool {
+    // SAFETY: a namespace has its type where a node has it.
+    !node.is_null() && unsafe { (*node).type_ } == xmlElementType::XML_NAMESPACE_DECL as c_int
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1045,5 +1135,24 @@ mod tests {
         let ns = NodeSet::new();
         assert!(ns.is_empty());
         assert_eq!(ns.len(), 0);
+    }
+
+    #[test]
+    fn a_set_knows_when_it_is_in_order() {
+        let mut set = NodeSet::new();
+        assert!(set.ordered);
+        set.push(ptr::null_mut());
+        assert!(set.ordered);
+        set.push(ptr::null_mut());
+        assert!(!set.ordered);
+        let mut other = NodeSet::new();
+        other.extend(&set);
+        assert!(!other.ordered);
+        other.extend(&NodeSet::new());
+        assert_eq!(other.len(), 2);
+        // Equal nodes are one node.
+        other.sort();
+        assert_eq!(other.len(), 1);
+        assert!(other.ordered);
     }
 }

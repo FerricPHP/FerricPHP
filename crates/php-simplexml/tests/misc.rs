@@ -356,7 +356,7 @@ fn current_and_key_errors() {
             if name == "current_error" {
                 Sxe::current(&sx)
             } else {
-                Sxe::key(&sx, &mut t.h).map(|k| Value::Str(k.into()))
+                Sxe::key(&sx, &mut t.h).map(Value::Str)
             }
         };
         // The caught exception object stays alive in `$exception`.
@@ -368,7 +368,7 @@ fn current_and_key_errors() {
         while Sxe::valid(&sx) {
             let k = Sxe::key(&sx, &mut t.h).unwrap();
             let c = Sxe::current(&sx).unwrap();
-            t.var_dump(&Value::Str(k.into()));
+            t.var_dump(&Value::Str(k));
             t.var_dump(&c);
             drop(c);
             Sxe::next(&sx, &mut t.h).unwrap();
@@ -573,7 +573,7 @@ fn from_document_node_sits_on_the_document() {
     .expect("parse");
     let v = Sxe::from_document_node(&mut t.h, doc, None).unwrap();
     let sx = t.sxe(&v);
-    assert_eq!(Sxe::get_name(&sx).unwrap(), b"");
+    assert!(Sxe::get_name(&sx).unwrap().is_empty());
     let children = Sxe::properties(&sx, &mut t.h, true).unwrap();
     assert!(children.get_str(b"h1").is_some());
 }

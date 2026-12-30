@@ -224,7 +224,7 @@ fn register_class(vm: &mut Vm, c: &ClassInfo) {
         if m.is_abstract || c.kind == ClassKind::Interface {
             b = b.abstract_method(sig, mf);
         } else {
-            b = b.method(sig, mf, methods::method);
+            b = b.method(sig, mf, methods::handler(m.name));
         }
     }
     if c.kind == ClassKind::Class && c.name != "DOMException" && c.name != "Dom\\NamespaceInfo" {
@@ -310,6 +310,7 @@ impl Extension for Dom {
         );
         #[cfg(feature = "xsl")]
         php_ext_xsl::access::register(&xsl::ACCESS);
+        m.quick_calls(methods::quick_call);
         methods::reset_meta_cache();
         // The class cache of the object hooks is the request's (class
         // addresses are reused from one request to the next).

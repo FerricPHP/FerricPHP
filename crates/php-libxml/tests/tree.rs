@@ -192,16 +192,13 @@ fn detached_nodes_survive_their_parents() {
     let text = b.first_child().expect("t");
     a.unlink();
     drop(root);
-    // Dropping `a` frees it, but `b` (referenced) is rescued with its
-    // namespace reconciled; the attribute keeps a valid namespace.
+    // Dropping `a` frees it, but `b` (referenced) is rescued and, like the
+    // attribute, keeps its namespace, declared nowhere any more.
     drop(a);
     assert!(!b.is_attached());
     assert_eq!(b.namespace().expect("ns").href, b"urn:n");
     assert_eq!(at.namespace().expect("ns").href, b"urn:n");
-    assert_eq!(
-        b.dump(false, None),
-        b"<n:b xmlns:n=\"urn:n\" n:at=\"1\">t</n:b>"
-    );
+    assert_eq!(b.dump(false, None), b"<n:b n:at=\"1\">t</n:b>");
     // set_content replaces children, but the referenced text node survives.
     b.set_content(b"new");
     assert!(!text.is_attached());
@@ -223,6 +220,35 @@ fn detached_nodes_survive_their_parents() {
     drop(doc);
     // Handles keep the document alive.
     assert_eq!(root.children().len(), 1);
+}
+
+/// What PHP 8.5 shows of a `SimpleXMLElement` whose ancestors are gone:
+/// `simplexml_load_string('<r xmlns="urn:d" xmlns:p="urn:p"><c><p:b p:x="1"/>
+/// </c></r>')`, its `p:b` held while the root's content is replaced.
+#[test]
+fn unlinked_nodes_keep_their_namespaces_undeclared() {
+    let doc = Document::parse_memory(
+        b"<r xmlns=\"urn:d\" xmlns:p=\"urn:p\"><c xmlns:q=\"urn:q\"><p:b p:x=\"1\"><q:a/></p:b></c></r>",
+        &ParseOptions::default(),
+    )
+    .expect("parse");
+    let c = doc.root().expect("root").first_child().expect("c");
+    let b = c.first_child().expect("b");
+    let a = b.first_child().expect("a");
+    c.unlink_as_is();
+    assert!(!c.is_attached());
+    assert_eq!(
+        c.dump(false, None),
+        b"<c xmlns:q=\"urn:q\"><p:b p:x=\"1\"><q:a/></p:b></c>"
+    );
+    // `c`, which declares `q`, is freed; then `b` around `a`.
+    drop(c);
+    assert_eq!(b.dump(false, None), b"<p:b p:x=\"1\"><q:a/></p:b>");
+    drop(b);
+    assert_eq!(a.dump(false, None), b"<q:a/>");
+    assert_eq!(a.namespace().expect("ns").href, b"urn:q");
+    drop(doc);
+    assert_eq!(a.namespace().expect("ns").href, b"urn:q");
 }
 
 #[test]

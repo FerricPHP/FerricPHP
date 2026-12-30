@@ -20,6 +20,7 @@
 //! (user callbacks may modify them mid-parse); [`StructBuilder`] is a
 //! self-contained implementation producing [`StructEntry`] values.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -453,7 +454,7 @@ pub trait XmlHandlers {
         false
     }
     /// Start element handler: `($parser, $name, $attribs)`.
-    fn start_element(&mut self, name: &[u8], attributes: &[(Vec<u8>, Vec<u8>)]) {}
+    fn start_element(&mut self, name: &[u8], attributes: Attributes<'_>) {}
     /// End element handler: `($parser, $name)`.
     fn end_element(&mut self, name: &[u8]) {}
     /// Character data handler: `($parser, $data)`.
@@ -727,35 +728,70 @@ impl StructSink for StructBuilder {
     }
 }
 
-/// Builds the PHP attribute array for one start-element event: keys are
-/// decoded (and case-folded), duplicates keep their first position with the
-/// last value (`zend_hash_update`). Linear in the number of attributes.
-/// The decoded attribute list (later duplicates overwrite earlier ones, as
-/// `zend_hash_update` does); `None` once the handlers abort mid-way
-/// (`ZEND_HAS_OOM()` between attributes). The tables grow with the list,
-/// like the PHP array, so the abort comes before a large up-front
-/// allocation could cross the hard memory limit.
-fn decode_attrs(
-    p: &XmlParser,
-    attrs: &[(Vec<u8>, Vec<u8>)],
-    handlers: &dyn XmlHandlers,
-) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
-    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let mut positions: HashMap<Vec<u8>, usize> = HashMap::new();
-    for (k, v) in attrs {
-        let key = p.decode_tag(k);
-        let value = p.decode(v);
-        if let Some(&i) = positions.get(&key) {
-            out[i].1 = value;
-        } else {
-            positions.insert(key.clone(), out.len());
-            out.push((key, value));
-        }
-        if handlers.aborted() {
-            return None;
-        }
+/// The attributes of a start tag as its handler gets them, decoded one at a
+/// time: no list of them is made that the handler would copy again.
+#[derive(Clone, Copy)]
+pub struct Attributes<'a> {
+    parser: &'a XmlParser,
+    raw: &'a [(Cow<'a, [u8]>, &'a [u8])],
+}
+
+impl std::fmt::Debug for Attributes<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.to_vec()).finish()
     }
-    Some(out)
+}
+
+impl Attributes<'_> {
+    /// Whether the tag has none.
+    pub fn is_empty(&self) -> bool {
+        self.raw.is_empty()
+    }
+
+    /// Calls `f` with each name (decoded and case-folded) and value in
+    /// document order, until it returns false; whether it never did. A name
+    /// that comes twice (`a` and `A` folded) replaces the value of the first
+    /// one in the array PHP makes of them (`zend_hash_update`).
+    pub fn each(&self, mut f: impl FnMut(&[u8], &[u8]) -> bool) -> bool {
+        let p = self.parser;
+        self.raw
+            .iter()
+            .all(|(name, value)| p.with_tag(name, |name| f(name, &p.decode(value))))
+    }
+
+    /// The `name => value` pairs of the array PHP makes of them.
+    pub fn to_vec(self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.collect(|| false).unwrap_or_default()
+    }
+
+    /// As [`Self::to_vec`]; `None` once `aborted` says so between two of
+    /// them (`ZEND_HAS_OOM()`). The tables grow with the list, like the PHP
+    /// array, so the abort comes before a large up-front allocation could
+    /// cross the hard memory limit. Linear in the number of attributes.
+    fn collect(&self, aborted: impl Fn() -> bool) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+        /// Up to this many are searched for a repeated name as they are.
+        const SCANNED: usize = 16;
+        let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut positions: HashMap<Vec<u8>, usize> = HashMap::new();
+        let scanned = self.raw.len() <= SCANNED;
+        self.each(|name, value| {
+            let at = if scanned {
+                out.iter().position(|(k, _)| k == name)
+            } else {
+                positions.get(name).copied()
+            };
+            if let Some((_, v)) = at.and_then(|i| out.get_mut(i)) {
+                *v = value.to_vec();
+            } else {
+                if !scanned {
+                    positions.insert(name.to_vec(), out.len());
+                }
+                out.push((name.to_vec(), value.to_vec()));
+            }
+            !aborted()
+        })
+        .then_some(out)
+    }
 }
 
 /// An `XMLParser` object.
@@ -993,36 +1029,44 @@ impl XmlParser {
         }
     }
 
-    /// `xml_decode_tag()`: target-encode then ASCII-uppercase when case
-    /// folding is on.
-    fn decode_tag(&self, tag: &[u8]) -> Vec<u8> {
-        let mut s = utf8_decode(tag, self.target_encoding.get());
-        if self.case_folding.get() {
-            s.make_ascii_uppercase();
+    /// `xml_decode_tag()`: hands `f` the name target-encoded, then
+    /// ASCII-uppercased when case folding is on; a short one without a copy
+    /// on the heap.
+    fn with_tag<R>(&self, tag: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
+        let decoded = self.decode(tag);
+        if !self.case_folding.get() {
+            return f(&decoded);
         }
-        s
+        let mut short = [0_u8; 64];
+        match short.get_mut(..decoded.len()) {
+            Some(folded) => {
+                for (to, from) in folded.iter_mut().zip(decoded.iter()) {
+                    *to = from.to_ascii_uppercase();
+                }
+                f(folded)
+            }
+            None => f(&decoded.to_ascii_uppercase()),
+        }
     }
 
-    fn decode(&self, s: &[u8]) -> Vec<u8> {
-        utf8_decode(s, self.target_encoding.get())
+    /// `xml_utf8_decode()`: `s` itself when the target is UTF-8.
+    fn decode<'s>(&self, s: &'s [u8]) -> Cow<'s, [u8]> {
+        match self.target_encoding.get() {
+            TargetEncoding::Utf8 => Cow::Borrowed(s),
+            target => Cow::Owned(utf8_decode(s, target)),
+        }
     }
 
-    fn decode_opt(&self, s: Option<&[u8]>) -> Option<Vec<u8>> {
+    fn decode_opt<'s>(&self, s: Option<&'s [u8]>) -> Option<Cow<'s, [u8]>> {
         s.map(|s| self.decode(s))
     }
 
     /// `xml_stripped_tag()`.
-    fn stripped(&self, tag: &[u8]) -> Vec<u8> {
-        let off = usize::try_from(self.toffset.get()).unwrap_or(usize::MAX);
-        if off >= tag.len() {
-            if off == 0 {
-                tag.to_vec()
-            } else {
-                Vec::new()
-            }
-        } else {
-            tag[off..].to_vec()
-        }
+    fn stripped<'t>(&self, tag: &'t [u8]) -> &'t [u8] {
+        usize::try_from(self.toffset.get())
+            .ok()
+            .and_then(|off| tag.get(off..))
+            .unwrap_or_default()
     }
 
     fn ltag_index(&self) -> Option<usize> {
@@ -1051,6 +1095,61 @@ impl Adapter<'_, '_, '_> {
             }
         }
     }
+
+    /// The `$values` entry of a start tag (`xml_startElementHandler()`); its
+    /// attributes are decoded again, with the options the handler left.
+    fn open_entry(&mut self, tag_name: &[u8], attributes: Attributes<'_>) {
+        let p = self.parser;
+        let level = p.level.get();
+        if level > XML_MAXLEVEL {
+            if level == XML_MAXLEVEL + 1 {
+                self.handlers.warning(MAX_DEPTH_WARNING);
+            }
+            return;
+        }
+        let stripped = p.stripped(tag_name);
+        self.add_to_info(stripped);
+        let mut entry = StructEntry::default();
+        entry.set("tag", StructValue::Str(stripped.to_vec()));
+        entry.set("type", StructValue::Str(b"open".to_vec()));
+        entry.set("level", StructValue::Int(i64::from(level)));
+        if let (Some(i), Some(ltags)) = (p.ltag_index(), p.ltags.borrow_mut().as_mut()) {
+            ltags[i] = Some(tag_name.to_vec());
+        }
+        p.last_was_open.set(true);
+        if !attributes.is_empty() {
+            let Some(list) = attributes.collect(|| self.handlers.aborted()) else {
+                return;
+            };
+            entry.set("attributes", StructValue::Attributes(list));
+        }
+        if let Some(index) = self.values.as_mut().and_then(|v| v.push(entry)) {
+            p.ctag_index.set(index);
+        }
+    }
+
+    /// The `$values` side of an end tag (`xml_endElementHandler()`).
+    fn close_entry(&mut self, tag_name: &[u8]) {
+        let p = self.parser;
+        if p.last_was_open.get() {
+            if let Some(values) = self.values.as_mut() {
+                values.mark_complete(p.ctag_index.get());
+            }
+        } else {
+            let stripped = p.stripped(tag_name);
+            self.add_to_info(stripped);
+            if let Some(values) = self.values.as_mut() {
+                if values.values_is_array() {
+                    let mut entry = StructEntry::default();
+                    entry.set("tag", StructValue::Str(stripped.to_vec()));
+                    entry.set("type", StructValue::Str(b"close".to_vec()));
+                    entry.set("level", StructValue::Int(i64::from(p.level.get())));
+                    values.push(entry);
+                }
+            }
+        }
+        p.last_was_open.set(false);
+    }
 }
 
 impl ExpatSink for Adapter<'_, '_, '_> {
@@ -1058,98 +1157,50 @@ impl ExpatSink for Adapter<'_, '_, '_> {
         self.handlers.aborted()
     }
 
-    fn start_element(&mut self, name: &[u8], attrs: &[(Vec<u8>, Vec<u8>)]) {
-        let p = self.parser;
+    fn start_element(&mut self, name: &[u8], attrs: &[(Cow<'_, [u8]>, &[u8])]) {
         if self.handlers.aborted() {
             return;
         }
+        let p = self.parser;
         p.level.set(p.level.get() + 1);
-        let tag_name = p.decode_tag(name);
-        // Decoded once and reused for the struct entry unless a callback
-        // changed the decoding options in between (PHP decodes twice).
-        let decoding = (p.case_folding.get(), p.target_encoding.get());
-        let mut decoded = None;
-        if p.has_handler(HandlerKind::StartElement) {
-            let Some(list) = decode_attrs(p, attrs, &*self.handlers) else {
-                return;
+        p.with_tag(name, |tag_name| {
+            let attributes = Attributes {
+                parser: p,
+                raw: attrs,
             };
-            self.handlers.start_element(&p.stripped(&tag_name), &list);
-            decoded = Some(list);
-        }
-        if self.values.is_none() || self.handlers.aborted() {
-            return;
-        }
-        let level = p.level.get();
-        if level <= XML_MAXLEVEL {
-            let stripped = p.stripped(&tag_name);
-            self.add_to_info(&stripped);
-            let mut entry = StructEntry::default();
-            entry.set("tag", StructValue::Str(stripped));
-            entry.set("type", StructValue::Str(b"open".to_vec()));
-            entry.set("level", StructValue::Int(i64::from(level)));
-            if let (Some(i), Some(ltags)) = (p.ltag_index(), p.ltags.borrow_mut().as_mut()) {
-                ltags[i] = Some(tag_name);
+            if p.has_handler(HandlerKind::StartElement) {
+                self.handlers
+                    .start_element(p.stripped(tag_name), attributes);
             }
-            p.last_was_open.set(true);
-            let attributes = match decoded {
-                Some(list) if decoding == (p.case_folding.get(), p.target_encoding.get()) => list,
-                _ => match decode_attrs(p, attrs, &*self.handlers) {
-                    Some(list) => list,
-                    None => return,
-                },
-            };
-            if !attributes.is_empty() {
-                entry.set("attributes", StructValue::Attributes(attributes));
+            if self.values.is_some() && !self.handlers.aborted() {
+                self.open_entry(tag_name, attributes);
             }
-            if let Some(values) = self.values.as_mut() {
-                if let Some(index) = values.push(entry) {
-                    p.ctag_index.set(index);
-                }
-            }
-        } else if level == XML_MAXLEVEL + 1 {
-            self.handlers.warning(MAX_DEPTH_WARNING);
-        }
+        });
     }
 
     fn end_element(&mut self, name: &[u8]) {
-        let p = self.parser;
         if self.handlers.aborted() {
             return;
         }
-        let tag_name = p.decode_tag(name);
-        if p.has_handler(HandlerKind::EndElement) {
-            self.handlers.end_element(&p.stripped(&tag_name));
-        }
-        // An element opened by an earlier `xml_parse()` call, before
-        // `xml_parse_into_struct()` reset the level: it has no entry to
-        // complete and no level to leave (`parser->level <= 0`).
-        if p.level.get() <= 0 {
-            return;
-        }
-        if self.values.is_some() && !self.handlers.aborted() {
-            if p.last_was_open.get() {
-                if let Some(values) = self.values.as_mut() {
-                    values.mark_complete(p.ctag_index.get());
-                }
-            } else {
-                let stripped = p.stripped(&tag_name);
-                self.add_to_info(&stripped);
-                if let Some(values) = self.values.as_mut() {
-                    if values.values_is_array() {
-                        let mut entry = StructEntry::default();
-                        entry.set("tag", StructValue::Str(stripped));
-                        entry.set("type", StructValue::Str(b"close".to_vec()));
-                        entry.set("level", StructValue::Int(i64::from(p.level.get())));
-                        values.push(entry);
-                    }
-                }
+        let p = self.parser;
+        p.with_tag(name, |tag_name| {
+            if p.has_handler(HandlerKind::EndElement) {
+                self.handlers.end_element(p.stripped(tag_name));
             }
-            p.last_was_open.set(false);
-        }
-        if let (Some(i), Some(ltags)) = (p.ltag_index(), p.ltags.borrow_mut().as_mut()) {
-            ltags[i] = None;
-        }
-        p.level.set(p.level.get() - 1);
+            // An element opened by an earlier `xml_parse()` call, before
+            // `xml_parse_into_struct()` reset the level: it has no entry to
+            // complete and no level to leave (`parser->level <= 0`).
+            if p.level.get() <= 0 {
+                return;
+            }
+            if self.values.is_some() && !self.handlers.aborted() {
+                self.close_entry(tag_name);
+            }
+            if let (Some(i), Some(ltags)) = (p.ltag_index(), p.ltags.borrow_mut().as_mut()) {
+                ltags[i] = None;
+            }
+            p.level.set(p.level.get() - 1);
+        });
     }
 
     fn character_data(&mut self, data: &[u8]) {
@@ -1191,10 +1242,10 @@ impl ExpatSink for Adapter<'_, '_, '_> {
                 .and_then(|i| p.ltags.borrow().as_ref().and_then(|l| l[i].clone()))
                 .unwrap_or_default();
             let stripped = p.stripped(&tag);
-            self.add_to_info(&stripped);
+            self.add_to_info(stripped);
             let mut entry = StructEntry::default();
-            entry.set("tag", StructValue::Str(stripped));
-            entry.set("value", StructValue::Str(decoded));
+            entry.set("tag", StructValue::Str(stripped.to_vec()));
+            entry.set("value", StructValue::Str(decoded.into_owned()));
             entry.set("type", StructValue::Str(b"cdata".to_vec()));
             entry.set("level", StructValue::Int(i64::from(level)));
             if let Some(values) = self.values.as_mut() {

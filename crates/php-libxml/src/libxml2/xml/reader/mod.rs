@@ -32,9 +32,9 @@
     non_upper_case_globals
 )]
 
-
 use core::ffi::c_void;
 use core::ptr;
+use std::borrow::Cow;
 use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::allocator::xmlFreeImpl;
@@ -50,7 +50,7 @@ use crate::libxml2::xml::parser::helpers::{
     setup_parser_input, take_stashed_input_buffer,
 };
 use crate::libxml2::xml::parser::input::{InputBuffer, InputStack};
-use crate::libxml2::xml::string::{bytes_to_xmlstr, xml_strdup};
+use crate::libxml2::xml::string::{bytes_to_xmlstr, xml_strdup, xmlstr_is};
 use crate::libxml2::xml::tree;
 use std::collections::HashSet;
 
@@ -133,6 +133,9 @@ pub enum ReadState {
     ERROR = 5,
 }
 
+/// The bit of a node's `extra` the parser sets, for a reader, on an element
+/// written as `<a/>` (xmlreader.c `NODE_IS_EMPTY`).
+pub(crate) const NODE_IS_EMPTY: u16 = 0x1;
 
 /// A traversal event in the document-order walk of the parsed tree.
 ///
@@ -145,12 +148,11 @@ struct TraversalEvent {
     node: *mut _xmlNode,
     /// Whether this is an "exit" event (END_ELEMENT).
     is_end: bool,
-    /// Whether this enters an element written as `<a/>` (NODE_IS_EMPTY).
+    /// Whether this enters an element written as `<a/>` ([`NODE_IS_EMPTY`]).
     is_empty: bool,
     /// The depth at this event (number of ancestor elements).
     depth: i32,
 }
-
 
 /// Convert an `xmlElementType` to the corresponding `ReaderNodeType`.
 const fn element_type_to_reader_type(etype: c_int) -> ReaderNodeType {
@@ -183,19 +185,235 @@ fn is_whitespace_only(text: &[u8]) -> bool {
 // XmlTextReader — Internal Rust Type
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// The internal representation of an `xmlTextReader`.
-///
-/// This struct holds all state for the reader cursor: the parsed document,
-/// the current position in the traversal, attribute navigation state, and
-/// cached information about the current node.
-/// The element the reader is currently positioned on.
-#[derive(Clone, Copy)]
+/// The attribute or namespace declaration of the current element the reader
+/// is on (`reader->curnode`), or none.
+#[derive(Debug, Clone, Copy)]
 enum AttrTarget {
     None,
     Ns(*mut crate::libxml2::abi::structs::_xmlNs),
     Prop(*mut _xmlAttr),
 }
 
+/// The namespace of namespace declarations.
+const XMLNS_URI: &[u8] = b"http://www.w3.org/2000/xmlns/";
+/// The namespace of the `xml` prefix.
+const XML_URI: &[u8] = b"http://www.w3.org/XML/1998/namespace";
+
+impl AttrTarget {
+    /// `attr`, or none for a NULL one.
+    fn of(attr: *mut _xmlAttr) -> Self {
+        if attr.is_null() {
+            Self::None
+        } else {
+            Self::Prop(attr)
+        }
+    }
+}
+
+/// The bytes of a C string, or None for a NULL one.
+///
+/// # Safety
+///
+/// `s` must be NULL or a NUL-terminated string that outlives `'a`.
+unsafe fn bytes_of<'a>(s: *const xmlChar) -> Option<&'a [u8]> {
+    (!s.is_null()).then(|| std::ffi::CStr::from_ptr(s.cast()).to_bytes())
+}
+
+/// The bytes of a string of libxml2's allocator, which is freed.
+///
+/// # Safety
+///
+/// `s` must be NULL or a NUL-terminated string from that allocator, not
+/// used afterwards.
+unsafe fn take_bytes(s: *mut xmlChar) -> Option<Vec<u8>> {
+    let bytes = bytes_of(s)?.to_vec();
+    xmlFreeImpl(s.cast::<c_void>());
+    Some(bytes)
+}
+
+/// The prefix and local part of a qualified name (xmlSplitQName2): None
+/// without a colon, or with one at the start.
+fn split_qname(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    let colon = name.iter().position(|&b| b == b':').filter(|&at| at > 0)?;
+    Some((&name[..colon], &name[colon + 1..]))
+}
+
+/// The declaration of `prefix`, or of the default namespace, on `element`.
+///
+/// # Safety
+///
+/// `element` must be a live element.
+unsafe fn declaration(element: *mut _xmlNode, prefix: Option<&[u8]>) -> AttrTarget {
+    let mut ns = (*element).nsDef;
+    while !ns.is_null() {
+        if bytes_of((*ns).prefix) == prefix {
+            return AttrTarget::Ns(ns);
+        }
+        ns = (*ns).next;
+    }
+    AttrTarget::None
+}
+
+/// The URI [`declaration`] binds.
+///
+/// # Safety
+///
+/// As for [`declaration`]; the element outlives `'a`.
+unsafe fn declared_uri<'a>(element: *mut _xmlNode, prefix: Option<&[u8]>) -> Option<Cow<'a, [u8]>> {
+    match declaration(element, prefix) {
+        AttrTarget::Ns(ns) => bytes_of((*ns).href).map(Cow::Borrowed),
+        _ => None,
+    }
+}
+
+/// The first attribute of `element` that `matches` holds for.
+///
+/// # Safety
+///
+/// `element` must be a live element.
+unsafe fn find_attribute(
+    element: *mut _xmlNode,
+    matches: impl Fn(*mut _xmlAttr) -> bool,
+) -> AttrTarget {
+    let mut attr = (*element).properties;
+    while !attr.is_null() && !matches(attr) {
+        attr = (*attr).next;
+    }
+    AttrTarget::of(attr)
+}
+
+/// The attribute at `index`, the namespace declarations being the first; a
+/// negative one is 0, as in xmlTextReaderGetAttributeNo.
+///
+/// # Safety
+///
+/// `element` must be a live element.
+unsafe fn attribute_at(element: *mut _xmlNode, index: c_int) -> AttrTarget {
+    let mut left = index;
+    let mut ns = (*element).nsDef;
+    while !ns.is_null() {
+        if left <= 0 {
+            return AttrTarget::Ns(ns);
+        }
+        left -= 1;
+        ns = (*ns).next;
+    }
+    let mut attr = (*element).properties;
+    while !attr.is_null() && left > 0 {
+        left -= 1;
+        attr = (*attr).next;
+    }
+    AttrTarget::of(attr)
+}
+
+/// The value of `attr`, its entity references resolved.
+///
+/// # Safety
+///
+/// `attr` must be a live attribute that outlives `'a`.
+unsafe fn attribute_value<'a>(attr: *mut _xmlAttr) -> Cow<'a, [u8]> {
+    let text = (*attr).children;
+    if text.is_null() {
+        return Cow::Borrowed(b"");
+    }
+    if (*text).type_ == XML_TEXT_NODE as c_int && (*text).next.is_null() {
+        return Cow::Borrowed(bytes_of((*text).content).unwrap_or_default());
+    }
+    let value = crate::libxml2::abi::exports_treedump::xmlNodeListGetString((*attr).doc, text, 1);
+    Cow::Owned(take_bytes(value).unwrap_or_default())
+}
+
+/// The value of the attribute `local` of `element` in the namespace `uri`,
+/// or in none (xmlGetNsProp, xmlGetNoNsProp).
+///
+/// # Safety
+///
+/// `element` must be a live element that outlives `'a`.
+unsafe fn attribute_in<'a>(
+    element: *mut _xmlNode,
+    local: &[u8],
+    uri: Option<&[u8]>,
+) -> Option<Cow<'a, [u8]>> {
+    let found = find_attribute(element, |a| {
+        xmlstr_is((*a).name, local)
+            && match uri {
+                None => (*a).ns.is_null(),
+                Some(uri) => !(*a).ns.is_null() && xmlstr_is((*(*a).ns).href, uri),
+            }
+    });
+    if let AttrTarget::Prop(attr) = found {
+        return Some(attribute_value(attr));
+    }
+    // Only a DTD gives an attribute that is not there a value.
+    let doc = (*element).doc;
+    if doc.is_null() || ((*doc).intSubset.is_null() && (*doc).extSubset.is_null()) {
+        return None;
+    }
+    let local = std::ffi::CString::new(local).ok()?;
+    let value = match uri {
+        None => crate::libxml2::abi::exports_misc::xmlGetNoNsProp(element, local.as_ptr().cast()),
+        Some(uri) => {
+            let uri = std::ffi::CString::new(uri).ok()?;
+            crate::libxml2::abi::exports_xml2::xmlGetNsProp(
+                element,
+                local.as_ptr().cast(),
+                uri.as_ptr().cast(),
+            )
+        }
+    };
+    take_bytes(value).map(Cow::Owned)
+}
+
+/// The text of `node`, of the siblings after it and of their content, but
+/// not of entity references (xmlTextReaderCollectSiblings).
+///
+/// # Safety
+///
+/// `node` must be NULL or a live node.
+unsafe fn collect_siblings(mut node: *mut _xmlNode, text: &mut Vec<u8>) {
+    while !node.is_null() {
+        match (*node).type_ {
+            t if t == XML_TEXT_NODE as c_int || t == XML_CDATA_SECTION_NODE as c_int => {
+                text.extend_from_slice(bytes_of((*node).content).unwrap_or_default());
+            }
+            t if t == XML_ELEMENT_NODE as c_int => collect_siblings((*node).children, text),
+            _ => {}
+        }
+        node = (*node).next;
+    }
+}
+
+/// Append the markup of a copy of `node`, which declares the namespaces it
+/// uses, to `markup`; a document type is no node to copy.
+///
+/// # Safety
+///
+/// `node` must be a live node.
+unsafe fn dump_copy(node: *mut _xmlNode, markup: &mut Vec<u8>) {
+    let buf = crate::libxml2::xml::io::buf_create(-1);
+    if buf.is_null() {
+        return;
+    }
+    let copy = if (*node).type_ == XML_DTD_NODE as c_int {
+        ptr::null_mut()
+    } else {
+        crate::libxml2::abi::exports_treedump::xmlDocCopyNode(node, (*node).doc, 1)
+    };
+    tree::serialize_node(if copy.is_null() { node } else { copy }, buf, 0, 0);
+    if !copy.is_null() {
+        tree::free_node(copy);
+    }
+    let len = usize::try_from(crate::libxml2::xml::io::buf_length(buf)).unwrap_or(0);
+    let content = crate::libxml2::xml::io::buf_content(buf);
+    if !content.is_null() {
+        markup.extend_from_slice(core::slice::from_raw_parts(content.cast::<u8>(), len));
+    }
+    crate::libxml2::xml::io::buf_free(buf);
+}
+
+/// The internal representation of an `xmlTextReader`: the parsed document,
+/// the current position in the traversal and the attribute the reader is on.
+/// What the current node is called and holds is read from it when asked for.
 #[derive(Debug)]
 pub struct XmlTextReader {
     /// The parsed XML document.
@@ -210,18 +428,8 @@ pub struct XmlTextReader {
     state: ReadState,
     /// The current node we're positioned on.
     cur_node: *mut _xmlNode,
-    /// Current node type (reader node type).
-    node_type: ReaderNodeType,
-    /// Current depth.
-    depth: i32,
-    /// Cached name of the current node (xmlMalloc'd, NULL if none).
-    name: *mut xmlChar,
-    /// Cached value of the current node (xmlMalloc'd, NULL if none).
-    value: *mut xmlChar,
-    /// Number of attributes on the current element (-1 if not applicable).
-    attribute_count: i32,
-    /// Current attribute index (-1 = not on an attribute).
-    cur_attribute: i32,
+    /// The attribute of it the reader is on.
+    cur_attr: AttrTarget,
     /// Parser options bitmask.
     options: c_int,
     /// Document encoding string (xmlMalloc'd).
@@ -257,9 +465,6 @@ pub struct XmlTextReader {
     /// upstream reader3.c pattern (CurrentDoc -> xmlFreeTextReader ->
     /// xmlDocDump -> xmlFreeDoc) double-frees.
     preserve: bool,
-    /// Whether the current attribute position is a namespace declaration
-    /// (xmlTextReaderIsNamespaceDecl; ns-decls are exposed as attributes).
-    cur_attr_is_ns: bool,
     /// Compiled preserve-patterns (xmlTextReaderPreservePattern; upstream
     /// `reader->patternTab`). Applied after the parse: matched nodes and
     /// their element ancestors survive, everything else is unlinked and
@@ -309,9 +514,7 @@ impl XmlTextReader {
     /// `ctxt` must be a valid parser context created by `create_parser_ctxt`
     /// and set up with input via `setup_parser_input`.
     unsafe fn new(ctxt: *mut _xmlParserCtxt, URL: Option<&[u8]>, encoding: Option<&[u8]>) -> Self {
-        let url_ptr = URL
-            .map(|u| bytes_to_xmlstr(u))
-            .unwrap_or(ptr::null_mut());
+        let url_ptr = URL.map(|u| bytes_to_xmlstr(u)).unwrap_or(ptr::null_mut());
         let enc_ptr = encoding
             .map(|e| bytes_to_xmlstr(e))
             .unwrap_or(ptr::null_mut());
@@ -323,12 +526,7 @@ impl XmlTextReader {
             event_index: 0,
             state: ReadState::INITIALIZED,
             cur_node: ptr::null_mut(),
-            node_type: ReaderNodeType::NONE,
-            depth: 0,
-            name: ptr::null_mut(),
-            value: ptr::null_mut(),
-            attribute_count: -1,
-            cur_attribute: -1,
+            cur_attr: AttrTarget::None,
             options: 0,
             encoding: enc_ptr,
             URL: url_ptr,
@@ -342,7 +540,6 @@ impl XmlTextReader {
             rng_result: -1,
             owns_doc: true,
             preserve: false,
-            cur_attr_is_ns: false,
             pattern_tab: Vec::new(),
             was_valid: 0,
             did_validate: 0,
@@ -388,7 +585,7 @@ impl XmlTextReader {
         }
 
         // UPSTREAM-PARITY (xmlreader.c xmlTextReaderSetup): the reader marks
-        // its parse XML_PARSE_READER. The parser records self-closed
+        // its parse XML_PARSE_READER. The parser flags self-closed
         // (`<a/>`) element nodes only for reader parses (state.rs
         // parse_element), and the validation layer routes through the
         // streaming branch when the consumer is a reader (validation/mod.rs
@@ -473,7 +670,9 @@ impl XmlTextReader {
         let complete = result == 0 && well_formed != 0 && !doc.is_null();
         if complete && (self.options & XML_PARSE_DTDVALID) != 0 && self.did_validate == 1 {
             let (line, col) = parser.input_line_col();
-            { self.keep_validation_ctxt(line, col) };
+            {
+                self.keep_validation_ctxt(line, col)
+            };
         } else if !self.ctxt.is_null() {
             // The parser context is not needed any more.
             unsafe { free_parser_ctxt(self.ctxt) };
@@ -537,11 +736,6 @@ impl XmlTextReader {
 
             // Build traversal events from the tree.
             self.build_events();
-            // The walk consumed every self-closed marker it needed; drop the
-            // document's (now empty) registry entry so a long-lived process
-            // parsing many documents through readers does not accumulate one
-            // global-map key per parse.
-            crate::libxml2::xml::parser::helpers::drop_self_closed(self.doc);
 
             self.parsed = true;
             0
@@ -564,9 +758,6 @@ impl XmlTextReader {
                     }
                 }
                 self.build_events_with(&open);
-                // Consumed markers are gone; release the (now empty) entry so
-                // the global registry cannot accumulate per-parse keys.
-                crate::libxml2::xml::parser::helpers::drop_self_closed(self.doc);
             } else {
                 self.events.clear();
             }
@@ -574,13 +765,8 @@ impl XmlTextReader {
             0
         } else {
             // Definitive failure (diagnostics were raised by the parse).
-            // Drop the self-closed markers of the failed parse (keyed by
-            // doc — the successful path consumes them during build_events).
             // `spare` is dropped; nothing was delivered, so no finalize can
             // be needed.
-            if !doc.is_null() {
-                crate::libxml2::xml::parser::helpers::drop_self_closed(doc);
-            }
             self.reparse_input = None;
             self.doc_incomplete = false;
             self.state = ReadState::ERROR;
@@ -916,8 +1102,7 @@ impl XmlTextReader {
 
         // SAFETY: create_parser_ctxt_without_dict returns a valid context or
         // NULL. (No dictionary: libxml2 has no such parse to draw for.)
-        let ctxt =
-            crate::libxml2::xml::parser::helpers::create_parser_ctxt_without_dict();
+        let ctxt = crate::libxml2::xml::parser::helpers::create_parser_ctxt_without_dict();
         if ctxt.is_null() {
             return -1;
         }
@@ -941,7 +1126,6 @@ impl XmlTextReader {
         if !doc.is_null() {
             // The finalize only needed the outcome and diagnostics — release
             // the tree it rebuilt (the reader keeps its own prefix tree).
-            crate::libxml2::xml::parser::helpers::drop_self_closed(doc);
             // SAFETY: doc was allocated by this parse and is owned by it.
             unsafe { tree::free_doc(doc) };
         }
@@ -1174,7 +1358,7 @@ impl XmlTextReader {
         // element fires END_ELEMENT). Elements with children always end;
         // childless elements end iff they were NOT parsed from `<a/>`
         // (R-000144 note: the tree alone cannot tell `<a/>` from `<a></a>`,
-        // so the parser records self-closed nodes during reader parses). An
+        // so the parser flags self-closed nodes during reader parses). An
         // element the paused parse left OPEN (its end tag never arrived) has
         // no END event yet either (suppress_ends).
         if node_type == XML_ELEMENT_NODE as c_int {
@@ -1197,8 +1381,8 @@ impl XmlTextReader {
             }
 
             // Generate END_ELEMENT for explicitly closed elements only.
-            let self_closed =
-                crate::libxml2::xml::parser::helpers::take_self_closed(self.doc, node);
+            // SAFETY: a live element.
+            let self_closed = unsafe { (*node).extra } & NODE_IS_EMPTY != 0;
             self.events[entered].is_empty = self_closed;
             let still_open = suppress_ends.contains(&(node as usize));
             if !self_closed && !still_open {
@@ -1236,298 +1420,38 @@ impl XmlTextReader {
         }
     }
 
-    /// Position the reader on the event at the given index.
-    ///
-    /// Updates all cached fields (name, value, depth, node_type, etc.).
+    /// Position the reader on the event at the given index, or past the last
+    /// one. What the node is, holds and is called is found out when a
+    /// property is asked for.
     fn position_at(&mut self, index: usize) {
         self.validate_stream_to(index);
-        if index >= self.events.len() {
+        self.cur_attr = AttrTarget::None;
+        if let Some(event) = self.events.get(index) {
+            self.event_index = index;
+            self.cur_node = event.node;
+        } else {
             self.state = ReadState::EOF;
             self.cur_node = ptr::null_mut();
-            self.node_type = ReaderNodeType::NONE;
-            self.depth = 0;
-            self.clear_cached_name();
-            self.clear_cached_value();
-            self.attribute_count = -1;
-            self.cur_attribute = -1;
-            return;
-        }
-
-        // Copy event data before any mutable self access to avoid borrow conflicts.
-        let ev_node: *mut _xmlNode;
-        let ev_is_end: bool;
-        let ev_depth: i32;
-        {
-            let event = &self.events[index];
-            ev_node = event.node;
-            ev_is_end = event.is_end;
-            ev_depth = event.depth;
-        }
-
-        self.event_index = index;
-        self.cur_node = ev_node;
-        self.depth = ev_depth;
-
-        // SAFETY: node is valid.
-        let etype = unsafe { (*ev_node).type_ };
-
-        if ev_is_end {
-            self.node_type = ReaderNodeType::END_ELEMENT;
-        } else {
-            self.node_type = element_type_to_reader_type(etype);
-            // UPSTREAM-PARITY: whitespace-only text is reported as
-            // SIGNIFICANT_WHITESPACE (14) unless XML_PARSE_NOBLANKS (R-000144);
-            // a CDATA section is CDATA whatever it holds
-            // (xmlTextReaderNodeType).
-            if etype == XML_TEXT_NODE as c_int {
-                let content = unsafe { (*ev_node).content };
-                if !content.is_null() {
-                    let slice = unsafe { core::ffi::CStr::from_ptr(content.cast()).to_bytes() };
-                    if is_whitespace_only(slice) {
-                        self.node_type = ReaderNodeType::SIGNIFICANT_WHITESPACE;
-                    }
-                }
-            }
-        }
-
-        // Cache name and value.
-        // SAFETY: ev_node is a valid node pointer.
-        unsafe { self.cache_name_and_value(ev_node, ev_is_end) };
-
-        // Count attributes if this is an element.
-        if etype == XML_ELEMENT_NODE as c_int && !ev_is_end {
-            // SAFETY: ev_node is a valid element node.
-            self.attribute_count = unsafe { self.count_attributes(ev_node) };
-        } else {
-            self.attribute_count = -1;
-        }
-
-        // Reset attribute cursor.
-        self.cur_attribute = -1;
-        self.cur_attr_is_ns = false;
-    }
-
-    /// Cache the name of the current node.
-    ///
-    /// # Safety
-    ///
-    /// `node` must be a valid node pointer or NULL.
-    unsafe fn cache_name_and_value(&mut self, node: *mut _xmlNode, is_end: bool) {
-        self.clear_cached_name();
-        self.clear_cached_value();
-
-        if node.is_null() {
-            return;
-        }
-
-        // SAFETY: node is valid.
-        let etype = unsafe { (*node).type_ };
-
-        // Determine name.
-        let name: *mut xmlChar = if is_end {
-            // For END_ELEMENT, the name is the element name.
-            // SAFETY: node is valid.
-            unsafe { (*node).name as *mut xmlChar }
-        } else {
-            if etype == XML_ELEMENT_NODE as c_int
-                || etype == XML_PI_NODE as c_int
-                || etype == XML_ENTITY_REF_NODE as c_int
-                || etype == XML_ENTITY_NODE as c_int
-                || etype == XML_DOCUMENT_TYPE_NODE as c_int
-                || etype == XML_DTD_NODE as c_int
-                || etype == XML_NOTATION_NODE as c_int
-            {
-                // SAFETY: node is valid.
-                unsafe { (*node).name as *mut xmlChar }
-            } else if etype == XML_ATTRIBUTE_NODE as c_int {
-                // For attribute nodes accessed via MoveToAttribute.
-                ptr::null_mut()
-            } else {
-                ptr::null_mut()
-            }
-        };
-
-        if !name.is_null() {
-            // UPSTREAM-PARITY: xmlTextReaderName/ConstName return the
-            // qualified name for namespaced elements (e.g. "x:child"); the
-            // candidate rebuilds it from the node's ns prefix.
-            let qualified: *mut xmlChar = if etype == XML_ELEMENT_NODE as c_int && !node.is_null() {
-                let ns = unsafe { (*node).ns };
-                if !ns.is_null() && !unsafe { (*ns).prefix }.is_null() {
-                    let prefix = core::ffi::CStr::from_ptr((*ns).prefix.cast()).to_bytes();
-                    let local = core::ffi::CStr::from_ptr(name.cast()).to_bytes();
-                    let mut q = Vec::with_capacity(prefix.len() + 1 + local.len());
-                    q.extend_from_slice(prefix);
-                    q.push(b':');
-                    q.extend_from_slice(local);
-                    bytes_to_xmlstr(&q)
-                } else {
-                    unsafe { xml_strdup(name as *const xmlChar) }
-                }
-            } else {
-                unsafe { xml_strdup(name as *const xmlChar) }
-            };
-            self.name = qualified;
-        } else if !is_end {
-            // UPSTREAM-PARITY (xmlTextReaderConstName): typed node kinds are
-            // reported with fixed names rather than NULL.
-            let fixed: &[u8] = match etype {
-                x if x == XML_TEXT_NODE as c_int => b"#text\0",
-                x if x == XML_CDATA_SECTION_NODE as c_int => b"#cdata-section\0",
-                x if x == XML_COMMENT_NODE as c_int => b"#comment\0",
-                x if x == XML_DOCUMENT_NODE as c_int => b"#document\0",
-                x if x == XML_HTML_DOCUMENT_NODE as c_int => b"#document\0",
-                x if x == XML_DOCUMENT_FRAG_NODE as c_int => b"#document-fragment\0",
-                _ => b"",
-            };
-            if !fixed.is_empty() {
-                self.name = unsafe { xml_strdup(fixed.as_ptr() as *const xmlChar) };
-            }
-        }
-
-        // Determine value.
-        let value: *mut xmlChar = if etype == XML_TEXT_NODE as c_int
-            || etype == XML_CDATA_SECTION_NODE as c_int
-            || etype == XML_COMMENT_NODE as c_int
-        {
-            // SAFETY: node is valid.
-            unsafe { (*node).content }
-        } else if etype == XML_PI_NODE as c_int {
-            // PI nodes store content as the PI value (after the target).
-            // SAFETY: node is valid.
-            unsafe { (*node).content }
-        } else {
-            // An entity reference's `content` is its entity's text
-            // (xmlNewReference), but xmlTextReaderConstValue and HasValue
-            // give nothing for one (xmlreader.c, the default arm).
-            ptr::null_mut()
-        };
-
-        if !value.is_null() {
-            // SAFETY: value is a valid null-terminated xmlChar string.
-            self.value = unsafe { xml_strdup(value as *const xmlChar) };
         }
     }
 
-    /// Count the number of attributes on an element node.
-    ///
-    /// # Safety
-    ///
-    /// `node` must be a valid element node pointer.
-    unsafe fn count_attributes(&self, node: *mut _xmlNode) -> i32 {
-        let mut count: i32 = 0;
-        // UPSTREAM-PARITY: namespace declarations count as attributes
-        // (xmlTextReaderAttributeCount includes them, xmlreader.c).
-        let mut ns = unsafe { (*node).nsDef };
-        while !ns.is_null() {
-            count += 1;
-            ns = unsafe { (*ns).next };
-        }
-        // SAFETY: node is a valid element.
-        let mut prop = unsafe { (*node).properties };
-        while !prop.is_null() {
-            count += 1;
-            // SAFETY: prop is valid.
-            prop = unsafe { (*prop).next };
-        }
-        count
+    /// Whether the reader is at the end tag of the current element
+    /// (`XML_TEXTREADER_END`, `XML_TEXTREADER_BACKTRACK`).
+    fn at_end(&self) -> bool {
+        self.events
+            .get(self.event_index)
+            .is_some_and(|event| event.is_end)
     }
 
-    /// Unified attribute addressing: namespace declarations first, then
-    /// regular attributes (upstream reader attribute iteration, R-000143:
-    /// xmlns / xmlns:prefix count as attributes, ordered before properties).
-    ///
-    /// # Safety
-    ///
-    /// - `node` must be non-NULL (checked) and point to a valid `_xmlNode`.
-    /// - The `nsDef` and `properties` lists of the node must be valid
-    ///   NULL-terminated linked lists of `_xmlNs` and `_xmlAttr` objects.
-    /// - `index` must be non-negative (checked).
-    unsafe fn attr_at(&self, node: *mut _xmlNode, index: i32) -> AttrTarget {
-        if node.is_null() || index < 0 {
-            return AttrTarget::None;
-        }
-        let mut i = 0;
-        let mut ns = unsafe { (*node).nsDef };
-        while !ns.is_null() {
-            if i == index {
-                return AttrTarget::Ns(ns);
-            }
-            i += 1;
-            ns = unsafe { (*ns).next };
-        }
-        let mut prop = unsafe { (*node).properties };
-        while !prop.is_null() {
-            if i == index {
-                return AttrTarget::Prop(prop);
-            }
-            i += 1;
-            prop = unsafe { (*prop).next };
-        }
-        AttrTarget::None
+    /// The type of the current node, or None without one.
+    fn node_kind(&self) -> Option<c_int> {
+        // SAFETY: a node the reader is on is a live node of its document.
+        (!self.cur_node.is_null()).then(|| unsafe { (*self.cur_node).type_ })
     }
 
-    /// The index of the attribute matching `name` (ns decls use
-    /// "xmlns:prefix"/"xmlns" names), or -1.
-    ///
-    /// # Safety
-    ///
-    /// - `node` must be non-NULL (checked) and point to a valid `_xmlNode`.
-    /// - `name` must be non-NULL (checked) and point to a valid
-    ///   NUL-terminated `xmlChar` string; it is scanned with `libc::strlen`.
-    /// - The `nsDef` and `properties` lists must be valid NULL-terminated
-    ///   linked lists, and every `prefix` and `prop.name` encountered must be
-    ///   NULL or a valid NUL-terminated `xmlChar` string.
-    unsafe fn attr_index_by_name(&self, node: *mut _xmlNode, name: *const xmlChar) -> i32 {
-        if node.is_null() || name.is_null() {
-            return -1;
-        }
-        let nbytes = core::ffi::CStr::from_ptr(name.cast()).to_bytes();
-        let mut i = 0;
-        let mut ns = (*node).nsDef;
-        while !ns.is_null() {
-            let n = &*ns;
-            let matched = if n.prefix.is_null() {
-                nbytes == b"xmlns"
-            } else {
-                nbytes
-                    .strip_prefix(b"xmlns:")
-                    .is_some_and(|rest| rest == core::ffi::CStr::from_ptr(n.prefix.cast()).to_bytes())
-            };
-            if matched {
-                return i;
-            }
-            i += 1;
-            ns = (*ns).next;
-        }
-        let mut prop = (*node).properties;
-        while !prop.is_null() {
-            let pn = (*prop).name;
-            if !pn.is_null() && core::ffi::CStr::from_ptr(pn.cast()).to_bytes() == nbytes {
-                return i;
-            }
-            i += 1;
-            prop = (*prop).next;
-        }
-        -1
-    }
-
-    /// Free the cached name.
-    fn clear_cached_name(&mut self) {
-        if !self.name.is_null() {
-            // SAFETY: name was allocated by xmlMalloc (via xml_strdup).
-            unsafe { xmlFreeImpl(self.name as *mut c_void) };
-            self.name = ptr::null_mut();
-        }
-    }
-
-    /// Free the cached value.
-    fn clear_cached_value(&mut self) {
-        if !self.value.is_null() {
-            // SAFETY: value was allocated by xmlMalloc (via xml_strdup).
-            unsafe { xmlFreeImpl(self.value as *mut c_void) };
-            self.value = ptr::null_mut();
-        }
+    /// The element the reader is on, or on an attribute of.
+    fn element(&self) -> Option<*mut _xmlNode> {
+        (self.node_kind()? == XML_ELEMENT_NODE as c_int).then_some(self.cur_node)
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1537,15 +1461,6 @@ impl XmlTextReader {
     /// Read the next node in document order.
     ///
     /// Returns 1 if a node was read, 0 if no more nodes (EOF), -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
     pub fn Read(&mut self) -> c_int {
         if self.state == ReadState::ERROR || self.state == ReadState::CLOSED {
             return -1;
@@ -1564,46 +1479,15 @@ impl XmlTextReader {
             return 0;
         }
 
-        // If we're positioned on an attribute, return to the element first.
-        if self.cur_attribute >= 0 {
-            self.cur_attribute = -1;
-            self.cur_attr_is_ns = false;
-            // Re-cache the element info.
-            if !self.cur_node.is_null() {
-                // SAFETY: cur_node is valid.
-                unsafe { self.cache_name_and_value(self.cur_node, false) };
-            }
-        }
-
-        // Advance to the next event.
-        // If no events, we're at EOF (an incomplete document with NO completed
-        // prefix events — empty input, or a construct truncated from the very
-        // start — runs the deferred EOF finalize on this same read and
-        // reports the failure, exactly like upstream's INITIAL read whose
-        // push parse found no node before the stream ended).
-        if self.events.is_empty() {
-            if self.try_finalize_incomplete() {
-                return -1;
-            }
-            self.state = ReadState::EOF;
-            return 0;
-        }
-
-        // Determine the next event index to position on.
-        // If cur_node is NULL, this is the first Read() after parsing —
-        // position at event 0. On subsequent calls, advance to the next event.
-        // We use cur_node.is_null() rather than event_index checks because
-        // after position_at(0), event_index == 0 and state == READING, which
-        // is indistinguishable from the pre-read state.
-        let next_index = if self.cur_node.is_null() {
-            // First Read() after parsing — position at event 0.
+        // Without a current node the parse has just been done. The reader
+        // goes on from the element if it is on an attribute.
+        let next = if self.cur_node.is_null() {
             0
         } else {
             self.event_index + 1
         };
-
-        if next_index < self.events.len() {
-            self.position_at(next_index);
+        if next < self.events.len() {
+            self.position_at(next);
             1
         } else if self.try_finalize_incomplete() {
             // The cursor ran past the last event of an INCOMPLETE document:
@@ -1616,428 +1500,356 @@ impl XmlTextReader {
             // failing read).
             -1
         } else {
-            self.validate_stream_to(self.events.len());
-            self.state = ReadState::EOF;
-            self.cur_node = ptr::null_mut();
-            self.node_type = ReaderNodeType::NONE;
-            self.depth = 0;
-            self.clear_cached_name();
-            self.clear_cached_value();
-            self.attribute_count = -1;
-            self.cur_attribute = -1;
+            self.position_at(self.events.len());
             0
         }
     }
 
-    /// Skip to the next sibling of the current node.
+    /// Whether [`Self::Read`] and [`Self::Next`] only move the cursor from
+    /// now on: the document is parsed to its end and nothing is validated on
+    /// the way, so they neither read input nor report anything.
+    pub fn only_moves(&self) -> bool {
+        self.parsed && self.valid_ctxt.is_null() && (!self.doc_incomplete || self.finalized)
+    }
+
+    /// Skip the subtree of the current node (xmlTextReaderNext): from the
+    /// start of an element that was not written as `<a/>` past its end, else
+    /// one step. The next node may be the end of the parent.
     ///
-    /// Returns 1 on success, 0 if no more siblings, -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
+    /// Returns 1 on success, 0 if there is nothing left, -1 on error.
     pub fn Next(&mut self) -> c_int {
-        if self.state == ReadState::ERROR || self.state == ReadState::CLOSED {
-            return -1;
-        }
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderNext): with no current
-        // node (fresh reader — first call — or after the traversal ended) a
-        // Next degrades to a plain xmlTextReaderRead: on a fresh reader this
-        // STARTS the traversal (php gh19098 calls next("sparql") before any
-        // read). The subtree-skip below applies only when the reader sits on
-        // an element start.
-        if self.cur_node.is_null() {
+        let Some(element) = self.element() else {
+            return self.Read();
+        };
+        let Some(event) = self.events.get(self.event_index) else {
+            return self.Read();
+        };
+        if event.is_end || event.is_empty {
             return self.Read();
         }
-        if self.state == ReadState::EOF {
-            return 0;
-        }
-
-        // Attributes are not independent positions: an attribute cursor is
-        // backed by the element node (upstream keeps reader->node on the
-        // element); reset it and treat the position as the element.
-        if self.cur_attribute >= 0 {
-            self.cur_attribute = -1;
-            self.cur_attr_is_ns = false;
-        }
-
-        // UPSTREAM-PARITY (xmlTextReader.c xmlTextReaderNext): when the
-        // current node is NOT an element START (text/CDATA/comment/PI/END
-        // etc.) Next degrades to a plain xmlTextReaderRead — a single step
-        // forward in document order that may land on the parent's
-        // END_ELEMENT event. The subtree-skip applies only when the reader
-        // sits on an element start.
-        if self.node_type != ReaderNodeType::ELEMENT {
-            let nxt = self.event_index + 1;
-            if nxt < self.events.len() {
-                self.position_at(nxt);
-                return 1;
+        loop {
+            let ret = self.Read();
+            if ret != 1 {
+                return ret;
             }
-            // Ran past the last event: an incomplete document runs its
-            // deferred EOF finalize here (upstream Next pushes the parser
-            // like Read and surfaces the premature-EOF error the same way).
-            if self.try_finalize_incomplete() {
-                return -1;
+            if self.cur_node == element {
+                return self.Read();
             }
-            self.position_at(self.events.len());
-            return 0;
         }
-
-        // Element start: skip the whole subtree (all deeper events and the
-        // element's own END event plus every ancestor END event) to the next
-        // positionable event at the same or a shallower depth. When nothing
-        // remains the traversal ends: the cursor is cleared (EOF) exactly
-        // like upstream's backtrack-to-document state.
-        let current_depth = self.depth;
-        let mut i = self.event_index + 1;
-        while i < self.events.len() {
-            let event = &self.events[i];
-            if !event.is_end && event.depth <= current_depth {
-                self.position_at(i);
-                return 1;
-            }
-            i += 1;
-        }
-        // Same deferred-EOF-finalize handling as the read path: nothing left
-        // to skip to, and an incomplete document reports its premature-EOF
-        // error on this call.
-        if self.try_finalize_incomplete() {
-            return -1;
-        }
-        self.position_at(self.events.len());
-        0
     }
 
-    /// Move to the parent element (if currently on an attribute).
+    /// Move to the element whose attribute the reader is on.
     ///
-    /// Returns 1 on success, 0 if not on an attribute, -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
+    /// Returns 1 on success, 0 if not on an attribute, -1 without a node.
     pub fn MoveToElement(&mut self) -> c_int {
-        if self.cur_attribute < 0 {
-            return 0;
-        }
-        self.cur_attribute = -1;
-        self.cur_attr_is_ns = false;
-        if !self.cur_node.is_null() {
-            // SAFETY: cur_node is valid.
-            unsafe { self.cache_name_and_value(self.cur_node, false) };
-            self.node_type = ReaderNodeType::ELEMENT;
-        }
-        1
-    }
-
-    /// Move to an attribute by name.
-    ///
-    /// Returns 1 on success, 0 if attribute not found, -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn MoveToAttribute(&mut self, name: *const xmlChar) -> c_int {
         if self.cur_node.is_null() {
             return -1;
         }
+        let moved = !matches!(self.cur_attr, AttrTarget::None);
+        self.cur_attr = AttrTarget::None;
+        c_int::from(moved)
+    }
 
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return -1;
-        }
-
-        // SAFETY: cur_node is an element.
-        let idx = unsafe { self.attr_index_by_name(self.cur_node, name) };
-        if idx < 0 {
+    /// Move to `target` unless it is none, which leaves the cursor alone.
+    fn move_to(&mut self, target: AttrTarget) -> c_int {
+        if matches!(target, AttrTarget::None) {
             return 0;
         }
-        self.cur_attribute = idx;
-        let target = unsafe { self.attr_at(self.cur_node, idx) };
-        // Cache attribute info.
-        unsafe { self.cache_attribute_info(target) };
+        self.cur_attr = target;
         1
     }
 
-    /// Move to an attribute by index.
+    /// Move to an attribute by qualified name.
+    ///
+    /// Returns 1 on success, 0 if attribute not found, -1 without a node.
+    pub fn MoveToAttribute(&mut self, name: &[u8]) -> c_int {
+        if self.cur_node.is_null() {
+            return -1;
+        }
+        let Some(element) = self.element() else {
+            return 0;
+        };
+        // SAFETY: a live element of the reader's document.
+        let target = unsafe {
+            match split_qname(name) {
+                None if name == b"xmlns" => declaration(element, None),
+                None => find_attribute(element, |a| {
+                    xmlstr_is((*a).name, name) && ((*a).ns.is_null() || (*(*a).ns).prefix.is_null())
+                }),
+                Some((b"xmlns", prefix)) => declaration(element, Some(prefix)),
+                Some((prefix, local)) => find_attribute(element, |a| {
+                    xmlstr_is((*a).name, local)
+                        && !(*a).ns.is_null()
+                        && xmlstr_is((*(*a).ns).prefix, prefix)
+                }),
+            }
+        };
+        self.move_to(target)
+    }
+
+    /// Move to an attribute by local name and namespace URI: one without a
+    /// namespace is never found.
+    ///
+    /// Returns 1 on success, 0 if attribute not found, -1 without a node.
+    pub fn MoveToAttributeNs(&mut self, local: &[u8], uri: &[u8]) -> c_int {
+        if self.cur_node.is_null() {
+            return -1;
+        }
+        let Some(element) = self.element() else {
+            return 0;
+        };
+        // SAFETY: a live element of the reader's document.
+        let target = unsafe {
+            if uri == XMLNS_URI {
+                declaration(element, (local != b"xmlns").then_some(local))
+            } else {
+                find_attribute(element, |a| {
+                    xmlstr_is((*a).name, local)
+                        && !(*a).ns.is_null()
+                        && xmlstr_is((*(*a).ns).href, uri)
+                })
+            }
+        };
+        self.move_to(target)
+    }
+
+    /// Move to an attribute by index; to the element if there is none.
     ///
     /// Returns 1 on success, 0 if index out of range, -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
     pub fn MoveToAttributeNo(&mut self, index: c_int) -> c_int {
-        if self.cur_node.is_null() || index < 0 {
+        let Some(element) = self.element() else {
             return -1;
-        }
-
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return -1;
-        }
-
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderMoveToAttributeNo): the
-        // attribute cursor is reset to the ELEMENT on entry (reader->curnode
-        // = NULL), so a failed lookup leaves the reader on the element — the
-        // php-visible contract (003-move-errors: "node pointer moves back to
-        // the element in this case").
-        self.cur_attribute = -1;
-        self.cur_attr_is_ns = false;
-        if !self.cur_node.is_null() {
-            unsafe { self.cache_name_and_value(self.cur_node, false) };
-            self.node_type = ReaderNodeType::ELEMENT;
-        }
-
-        // SAFETY: cur_node is an element.
-        let target = unsafe { self.attr_at(self.cur_node, index) };
-        match target {
-            AttrTarget::None => 0,
-            t => {
-                self.cur_attribute = index;
-                // Cache attribute info.
-                unsafe { self.cache_attribute_info(t) };
-                1
-            }
-        }
+        };
+        self.cur_attr = AttrTarget::None;
+        // SAFETY: a live element of the reader's document.
+        let target = unsafe { attribute_at(element, index) };
+        self.move_to(target)
     }
 
     /// Move to the first attribute of the current element.
     ///
-    /// Returns 1 on success, 0 if no attributes, -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
+    /// Returns 1 on success, 0 if no attributes, -1 without a node.
     pub fn MoveToFirstAttribute(&mut self) -> c_int {
         if self.cur_node.is_null() {
             return -1;
         }
-
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return -1;
-        }
-
-        // SAFETY: cur_node is an element.
-        let first = unsafe { self.attr_at(self.cur_node, 0) };
-        match first {
-            AttrTarget::None => 0,
-            t => {
-                self.cur_attribute = 0;
-                // Cache attribute info.
-                unsafe { self.cache_attribute_info(t) };
-                1
-            }
-        }
-    }
-
-    /// Move to the next attribute.
-    ///
-    /// Returns 1 on success, 0 if no more attributes, -1 on error.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub fn MoveToNextAttribute(&mut self) -> c_int {
-        if self.cur_node.is_null() {
-            return -1;
-        }
-
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return -1;
-        }
-
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderMoveToNextAttribute):
-        // "if the current node is an element, this moves to its first
-        // attribute" — a next-attribute call from an element behaves like
-        // MoveToFirstAttribute. Only when already on an attribute does it
-        // advance to the following one.
-        let next_index = if self.cur_attribute < 0 {
-            0
-        } else {
-            self.cur_attribute + 1
+        let Some(element) = self.element() else {
+            return 0;
         };
-        let target = unsafe { self.attr_at(self.cur_node, next_index) };
-        match target {
-            AttrTarget::None => 0,
-            t => {
-                self.cur_attribute = next_index;
-                unsafe { self.cache_attribute_info(t) };
-                1
-            }
-        }
+        // SAFETY: a live element of the reader's document.
+        let target = unsafe { attribute_at(element, 0) };
+        self.move_to(target)
     }
 
-    /// Cache the current position info for an attribute (or namespace
-    /// declaration, which the reader presents as an attribute).
+    /// Move to the next attribute; from an element, to its first.
     ///
-    /// # Safety
-    ///
-    /// `target` must be a valid AttrTarget::Prop(_xmlAttr) or
-    /// AttrTarget::Ns(_xmlNs).
-    unsafe fn cache_attribute_info(&mut self, target: AttrTarget) {
-        self.node_type = ReaderNodeType::ATTRIBUTE;
-        self.cur_attr_is_ns = matches!(target, AttrTarget::Ns(_));
-        self.clear_cached_name();
-        self.clear_cached_value();
-        match target {
-            AttrTarget::Ns(ns) => {
-                // UPSTREAM-PARITY: a namespace declaration is exposed as an
-                // attribute named "xmlns:prefix" (or "xmlns" for the default
-                // namespace) whose value is the namespace URI.
-                let n = unsafe { &*ns };
-                if n.prefix.is_null() {
-                    self.name = bytes_to_xmlstr(b"xmlns");
+    /// Returns 1 on success, 0 if no more attributes, -1 without a node.
+    pub fn MoveToNextAttribute(&mut self) -> c_int {
+        let next = match self.cur_attr {
+            AttrTarget::None => return self.MoveToFirstAttribute(),
+            // SAFETY: the reader is on this attribute or declaration of the
+            // current element.
+            AttrTarget::Ns(ns) => unsafe {
+                if (*ns).next.is_null() {
+                    AttrTarget::of((*self.cur_node).properties)
                 } else {
-                    let prefix = core::ffi::CStr::from_ptr(n.prefix.cast()).to_bytes();
-                    let mut v = Vec::with_capacity(6 + prefix.len());
-                    v.extend_from_slice(b"xmlns:");
-                    v.extend_from_slice(prefix);
-                    self.name = bytes_to_xmlstr(&v);
+                    AttrTarget::Ns((*ns).next)
                 }
-                if !n.href.is_null() {
-                    self.value = unsafe { xml_strdup(n.href as *const xmlChar) };
-                }
-            }
-            AttrTarget::Prop(prop) => {
-                // SAFETY: prop is valid.
-                let attr = unsafe { &*prop };
-
-                // Name — UPSTREAM-PARITY (xmlTextReaderConstName): a
-                // namespace-qualified attribute is reported as
-                // "prefix:localname" (constQString), unqualified attributes
-                // keep the local name.
-                if !attr.name.is_null() {
-                    if !attr.ns.is_null() && !(*attr.ns).prefix.is_null() {
-                        let prefix = core::ffi::CStr::from_ptr((*attr.ns).prefix.cast()).to_bytes();
-                        let local = core::ffi::CStr::from_ptr(attr.name.cast()).to_bytes();
-                        let mut q = Vec::with_capacity(prefix.len() + 1 + local.len());
-                        q.extend_from_slice(prefix);
-                        q.push(b':');
-                        q.extend_from_slice(local);
-                        self.name = bytes_to_xmlstr(&q);
-                    } else {
-                        // SAFETY: attr.name is null-terminated.
-                        self.name = unsafe { xml_strdup(attr.name as *const xmlChar) };
-                    }
-                }
-
-                // Value — the attribute's text content is in its child text
-                // node. An EXISTING attribute with an empty value (`bar=""`)
-                // has no children and reports "" (upstream xmlGetProp /
-                // xmlNodeGetAttrValue), never NULL.
-                if !attr.children.is_null() {
-                    // SAFETY: attr.children is a text node.
-                    let val = unsafe { (*attr.children).content };
-                    if !val.is_null() {
-                        // SAFETY: val is null-terminated.
-                        self.value = unsafe { xml_strdup(val as *const xmlChar) };
-                    } else {
-                        self.value = unsafe { xml_strdup(c"".as_ptr() as *const xmlChar) };
-                    }
-                } else {
-                    self.value = unsafe { xml_strdup(c"".as_ptr() as *const xmlChar) };
-                }
-            }
-            AttrTarget::None => {}
-        }
+            },
+            // SAFETY: as above.
+            AttrTarget::Prop(attr) => AttrTarget::of(unsafe { (*attr).next }),
+        };
+        self.move_to(next)
     }
-
 
     // ─────────────────────────────────────────────────────────────────────────
     // Information methods
     // ─────────────────────────────────────────────────────────────────────────
 
     /// Get the depth of the current node.
-    pub const fn Depth(&self) -> c_int {
-        self.depth
-    }
-
-    /// Get the node type of the current node.
-    pub const fn NodeType(&self) -> ReaderNodeType {
-        self.node_type
-    }
-
-
-
-    /// Get a constant pointer to the name (no copy).
-    ///
-    /// The returned pointer is valid only while the reader is alive and positioned
-    /// on the same node.
-    pub const fn ConstName(&self) -> *const xmlChar {
-        self.name as *const xmlChar
-    }
-
-    /// Get a constant pointer to the value (no copy).
-    ///
-    /// The returned pointer is valid only while the reader is alive and positioned
-    /// on the same node.
-    pub const fn ConstValue(&self) -> *const xmlChar {
-        self.value as *const xmlChar
-    }
-
-    /// Check if the current node has a value.
-    pub const fn HasValue(&self) -> c_int {
-        if self.value.is_null() {
-            0
-        } else {
-            1
-        }
-    }
-
-    /// Check if the current node has attributes.
-    pub fn HasAttributes(&self) -> c_int {
+    pub fn Depth(&self) -> c_int {
         if self.cur_node.is_null() {
             return 0;
         }
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
+        let depth = self.events.get(self.event_index).map_or(0, |e| e.depth);
+        depth + c_int::from(!matches!(self.cur_attr, AttrTarget::None))
+    }
+
+    /// Get the node type of the current node.
+    pub fn NodeType(&self) -> ReaderNodeType {
+        let Some(kind) = self.node_kind() else {
+            return ReaderNodeType::NONE;
+        };
+        if !matches!(self.cur_attr, AttrTarget::None) {
+            return ReaderNodeType::ATTRIBUTE;
+        }
+        if kind == XML_ELEMENT_NODE as c_int {
+            return if self.at_end() {
+                ReaderNodeType::END_ELEMENT
+            } else {
+                ReaderNodeType::ELEMENT
+            };
+        }
+        if kind == XML_TEXT_NODE as c_int {
+            // UPSTREAM-PARITY: whitespace-only text is reported as
+            // SIGNIFICANT_WHITESPACE (14) unless XML_PARSE_NOBLANKS (R-000144);
+            // a CDATA section is CDATA whatever it holds
+            // (xmlTextReaderNodeType).
+            // SAFETY: the content of a live text node.
+            let content = unsafe { bytes_of((*self.cur_node).content) };
+            if content.is_none_or(is_whitespace_only) {
+                return ReaderNodeType::SIGNIFICANT_WHITESPACE;
+            }
+        }
+        element_type_to_reader_type(kind)
+    }
+
+    /// The qualified name of the current node (xmlTextReaderConstName).
+    pub fn name(&self) -> Option<Cow<'_, [u8]>> {
+        let kind = self.node_kind()?;
+        // SAFETY: the names of live nodes and namespaces.
+        unsafe {
+            let (local, ns) = match self.cur_attr {
+                AttrTarget::Ns(ns) => {
+                    return Some(match bytes_of((*ns).prefix) {
+                        None => Cow::Borrowed(&b"xmlns"[..]),
+                        Some(prefix) => Cow::Owned([b"xmlns:", prefix].concat()),
+                    });
+                }
+                AttrTarget::Prop(attr) => ((*attr).name, (*attr).ns),
+                AttrTarget::None => {
+                    let fixed: &[u8] = match kind {
+                        k if k == XML_ELEMENT_NODE as c_int => b"",
+                        k if k == XML_TEXT_NODE as c_int => b"#text",
+                        k if k == XML_CDATA_SECTION_NODE as c_int => b"#cdata-section",
+                        k if k == XML_COMMENT_NODE as c_int => b"#comment",
+                        k if k == XML_DOCUMENT_NODE as c_int
+                            || k == XML_HTML_DOCUMENT_NODE as c_int =>
+                        {
+                            b"#document"
+                        }
+                        k if k == XML_DOCUMENT_FRAG_NODE as c_int => b"#document-fragment",
+                        k if k == XML_PI_NODE as c_int
+                            || k == XML_ENTITY_REF_NODE as c_int
+                            || k == XML_ENTITY_NODE as c_int
+                            || k == XML_DOCUMENT_TYPE_NODE as c_int
+                            || k == XML_DTD_NODE as c_int
+                            || k == XML_NOTATION_NODE as c_int =>
+                        {
+                            return bytes_of((*self.cur_node).name).map(Cow::Borrowed);
+                        }
+                        _ => return None,
+                    };
+                    if !fixed.is_empty() {
+                        return Some(Cow::Borrowed(fixed));
+                    }
+                    ((*self.cur_node).name, (*self.cur_node).ns)
+                }
+            };
+            let local = bytes_of(local)?;
+            let prefix = if ns.is_null() {
+                None
+            } else {
+                bytes_of((*ns).prefix)
+            };
+            Some(match prefix {
+                None => Cow::Borrowed(local),
+                Some(prefix) => Cow::Owned([prefix, b":", local].concat()),
+            })
+        }
+    }
+
+    /// The local name of the current node (xmlTextReaderConstLocalName): the
+    /// name of one that is no element or attribute.
+    pub fn local_name(&self) -> Option<Cow<'_, [u8]>> {
+        // SAFETY: the names of live nodes and namespaces.
+        unsafe {
+            match self.cur_attr {
+                AttrTarget::Ns(ns) => Some(Cow::Borrowed(
+                    bytes_of((*ns).prefix).unwrap_or(&b"xmlns"[..]),
+                )),
+                AttrTarget::Prop(attr) => bytes_of((*attr).name).map(Cow::Borrowed),
+                AttrTarget::None => match self.element() {
+                    Some(element) => bytes_of((*element).name).map(Cow::Borrowed),
+                    None => self.name(),
+                },
+            }
+        }
+    }
+
+    /// The namespace of the element or attribute the reader is on.
+    fn current_ns(&self) -> Option<*mut crate::libxml2::abi::structs::_xmlNs> {
+        // SAFETY: a live element or attribute.
+        let ns = unsafe {
+            match self.cur_attr {
+                AttrTarget::Ns(_) => return None,
+                AttrTarget::Prop(attr) => (*attr).ns,
+                AttrTarget::None => (*self.element()?).ns,
+            }
+        };
+        (!ns.is_null()).then_some(ns)
+    }
+
+    /// The prefix of the current node (xmlTextReaderConstPrefix); that of a
+    /// declaration is `xmlns`, but for the default namespace.
+    pub fn prefix(&self) -> Option<Cow<'_, [u8]>> {
+        // SAFETY: a live namespace.
+        unsafe {
+            if let AttrTarget::Ns(ns) = self.cur_attr {
+                return (!(*ns).prefix.is_null()).then_some(Cow::Borrowed(&b"xmlns"[..]));
+            }
+            bytes_of((*self.current_ns()?).prefix).map(Cow::Borrowed)
+        }
+    }
+
+    /// The namespace URI of the current node (xmlTextReaderConstNamespaceUri).
+    pub fn namespace_uri(&self) -> Option<Cow<'_, [u8]>> {
+        if matches!(self.cur_attr, AttrTarget::Ns(_)) {
+            return Some(Cow::Borrowed(XMLNS_URI));
+        }
+        // SAFETY: a live namespace.
+        unsafe { bytes_of((*self.current_ns()?).href).map(Cow::Borrowed) }
+    }
+
+    /// The value of the current node (xmlTextReaderConstValue).
+    pub fn value(&self) -> Option<Cow<'_, [u8]>> {
+        if self.HasValue() == 0 {
+            return None;
+        }
+        // SAFETY: a live namespace, attribute or node with a content.
+        unsafe {
+            match self.cur_attr {
+                AttrTarget::Ns(ns) => bytes_of((*ns).href).map(Cow::Borrowed),
+                AttrTarget::Prop(attr) => Some(attribute_value(attr)),
+                AttrTarget::None => bytes_of((*self.cur_node).content).map(Cow::Borrowed),
+            }
+        }
+    }
+
+    /// Check if the current node can have a value.
+    pub fn HasValue(&self) -> c_int {
+        let Some(kind) = self.node_kind() else {
+            return 0;
+        };
+        c_int::from(
+            !matches!(self.cur_attr, AttrTarget::None)
+                || kind == XML_TEXT_NODE as c_int
+                || kind == XML_CDATA_SECTION_NODE as c_int
+                || kind == XML_PI_NODE as c_int
+                || kind == XML_COMMENT_NODE as c_int,
+        )
+    }
+
+    /// Check if the current node has attributes (declarations are some).
+    pub fn HasAttributes(&self) -> c_int {
+        if !matches!(self.cur_attr, AttrTarget::None) {
             return 0;
         }
-        // SAFETY: cur_node is an element.
-        // UPSTREAM-PARITY: namespace declarations count as attributes.
-        let props = unsafe { (*self.cur_node).properties };
-        let nsdefs = unsafe { (*self.cur_node).nsDef };
-        if props.is_null() && nsdefs.is_null() {
-            0
-        } else {
-            1
-        }
+        // SAFETY: a live element.
+        c_int::from(
+            self.element()
+                .is_some_and(|e| unsafe { !(*e).properties.is_null() || !(*e).nsDef.is_null() }),
+        )
     }
 
     /// Whether the reader is on the start tag of an element that was written
@@ -2053,269 +1865,227 @@ impl XmlTextReader {
         }
         let event = self.events.get(self.event_index);
         // On an attribute it is no element (`reader->curnode`).
-        c_int::from(self.cur_attribute < 0 && event.is_some_and(|event| event.is_empty))
+        c_int::from(
+            matches!(self.cur_attr, AttrTarget::None) && event.is_some_and(|event| event.is_empty),
+        )
     }
 
-
-
-
-
-    /// Get the attribute count of the current element.
-    ///
-    /// UPSTREAM-PARITY (xmlreader.c xmlTextReaderAttributeCount): with no
-    /// current node (pre-first-Read or after EOF) the count is 0, never -1;
-    /// -1 is reserved for a NULL reader. At END_ELEMENT events (and other
-    /// non-element positions) the count is 0 as well.
-    pub const fn AttributeCount(&self) -> c_int {
-        if self.cur_node.is_null() {
-            0
-        } else if self.attribute_count < 0 {
-            0
-        } else {
-            self.attribute_count
+    /// Get the attribute count of the current element, its declarations
+    /// included; 0 anywhere else, at the end of an element too.
+    pub fn AttributeCount(&self) -> c_int {
+        if !matches!(self.cur_attr, AttrTarget::None) || self.at_end() {
+            return 0;
         }
-    }
-
-
-    /// Get an attribute value by name.
-    ///
-    /// Returns a newly allocated string, or NULL.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn GetAttribute(&self, name: *const xmlChar) -> *mut xmlChar {
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderGetAttribute): while the
-        // attribute cursor is active (upstream curnode != NULL — a
-        // moveToAttribute/moveToNextAttribute is in effect) the attribute
-        // value accessors return NULL; they read from the ELEMENT position
-        // only. The candidate tracks that cursor with `cur_attribute`.
-        if self.cur_attribute >= 0 || self.cur_node.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is an element.
-        let idx = unsafe { self.attr_index_by_name(self.cur_node, name) };
-        if idx < 0 {
-            return ptr::null_mut();
-        }
-        match unsafe { self.attr_at(self.cur_node, idx) } {
-            AttrTarget::Ns(ns) => {
-                let href = unsafe { (*ns).href };
-                if href.is_null() {
-                    ptr::null_mut()
-                } else {
-                    unsafe { xml_strdup(href as *const xmlChar) }
-                }
+        let Some(element) = self.element() else {
+            return 0;
+        };
+        let mut count = 0;
+        // SAFETY: the lists of a live element.
+        unsafe {
+            let mut ns = (*element).nsDef;
+            while !ns.is_null() {
+                count += 1;
+                ns = (*ns).next;
             }
-            AttrTarget::Prop(prop) => {
-                // Get the attribute value from its child text node; an
-                // existing attribute with an empty value has no children
-                // and reports "" (upstream xmlGetProp).
-                let val = unsafe { (*prop).children };
-                if !val.is_null() {
-                    let content = unsafe { (*val).content };
-                    if !content.is_null() {
-                        return unsafe { xml_strdup(content as *const xmlChar) };
+            let mut attr = (*element).properties;
+            while !attr.is_null() {
+                count += 1;
+                attr = (*attr).next;
+            }
+        }
+        count
+    }
+
+    /// The element whose attributes can be asked for: not from one of them.
+    fn attributes_of(&self) -> Option<*mut _xmlNode> {
+        matches!(self.cur_attr, AttrTarget::None)
+            .then(|| self.element())
+            .flatten()
+    }
+
+    /// Get an attribute value by qualified name (xmlTextReaderGetAttribute):
+    /// without a prefix, of an attribute in no namespace. The defaults the
+    /// DTD declares count.
+    pub fn attribute(&self, name: &[u8]) -> Option<Cow<'_, [u8]>> {
+        let element = self.attributes_of()?;
+        // SAFETY: a live element of the reader's document.
+        unsafe {
+            match split_qname(name) {
+                None if name == b"xmlns" => declared_uri(element, None),
+                None => attribute_in(element, name, None),
+                Some((b"xmlns", prefix)) => declared_uri(element, Some(prefix)),
+                Some((prefix, local)) => {
+                    let prefix = std::ffi::CString::new(prefix).ok()?;
+                    let ns = tree::search_ns((*element).doc, element, prefix.as_ptr().cast());
+                    if ns.is_null() {
+                        return None;
                     }
+                    attribute_in(element, local, bytes_of((*ns).href))
                 }
-                unsafe { xml_strdup(c"".as_ptr() as *const xmlChar) }
             }
-            AttrTarget::None => ptr::null_mut(),
         }
     }
 
-    /// Get an attribute value by index.
-    ///
-    /// Returns a newly allocated string, or NULL.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn GetAttributeNo(&self, index: c_int) -> *mut xmlChar {
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderGetAttributeNo): the
-        // accessor reads from the ELEMENT position only — an active
-        // attribute cursor returns NULL.
-        if self.cur_attribute >= 0 || self.cur_node.is_null() || index < 0 {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is an element.
-        match unsafe { self.attr_at(self.cur_node, index) } {
-            AttrTarget::Ns(ns) => {
-                let href = unsafe { (*ns).href };
-                if href.is_null() {
-                    ptr::null_mut()
-                } else {
-                    unsafe { xml_strdup(href as *const xmlChar) }
-                }
+    /// Get an attribute value by index, the declarations being the first.
+    pub fn attribute_no(&self, index: c_int) -> Option<Cow<'_, [u8]>> {
+        let element = self.attributes_of()?;
+        // SAFETY: a live element of the reader's document.
+        unsafe {
+            match attribute_at(element, index) {
+                AttrTarget::Ns(ns) => bytes_of((*ns).href).map(Cow::Borrowed),
+                AttrTarget::Prop(attr) => Some(attribute_value(attr)),
+                AttrTarget::None => None,
             }
-            AttrTarget::Prop(prop) => {
-                let val = unsafe { (*prop).children };
-                if !val.is_null() {
-                    let content = unsafe { (*val).content };
-                    if !content.is_null() {
-                        return unsafe { xml_strdup(content as *const xmlChar) };
-                    }
-                }
-                unsafe { xml_strdup(c"".as_ptr() as *const xmlChar) }
-            }
-            AttrTarget::None => ptr::null_mut(),
         }
     }
 
     /// Get an attribute value by local name and namespace URI.
-    ///
-    /// Returns a newly allocated string, or NULL.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn GetAttributeNs(
-        &self,
-        localName: *const xmlChar,
-        namespaceURI: *const xmlChar,
-    ) -> *mut xmlChar {
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderGetAttributeNs): the
-        // accessor reads from the ELEMENT position only — an active
-        // attribute cursor returns NULL.
-        if self.cur_attribute >= 0 || self.cur_node.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: cur_node is an element.
-        let mut prop = unsafe { (*self.cur_node).properties };
-        while !prop.is_null() {
-            // SAFETY: prop is valid.
-            let prop_local = unsafe { (*prop).name };
-            let prop_ns = unsafe { (*prop).ns };
-
-            // Check local name match.
-            if prop_local.is_null() {
-                // SAFETY: prop's next is valid.
-                prop = unsafe { (*prop).next };
-                continue;
+    pub fn attribute_ns(&self, local: &[u8], uri: &[u8]) -> Option<Cow<'_, [u8]>> {
+        let element = self.attributes_of()?;
+        // SAFETY: a live element of the reader's document.
+        unsafe {
+            if uri == XMLNS_URI {
+                declared_uri(element, (local != b"xmlns").then_some(local))
+            } else {
+                attribute_in(element, local, Some(uri))
             }
-
-            // SAFETY: prop_local is null-terminated.
-            let name_match = unsafe {
-                crate::libxml2::xml::string::xml_strcmp(prop_local as *const xmlChar, localName)
-                    == 0
-            };
-
-            if name_match {
-                // Check namespace URI match.
-                let ns_match = if namespaceURI.is_null() {
-                    prop_ns.is_null()
-                } else if prop_ns.is_null() {
-                    false
-                } else {
-                    // SAFETY: Both hrefs are null-terminated.
-                    unsafe {
-                        crate::libxml2::xml::string::xml_strcmp(
-                            (*prop_ns).href as *const xmlChar,
-                            namespaceURI,
-                        ) == 0
-                    }
-                };
-
-                if ns_match {
-                    // SAFETY: prop is valid. An existing attribute with an
-                    // empty value has no children and reports "" (upstream
-                    // xmlGetProp).
-                    let val = unsafe { (*prop).children };
-                    if !val.is_null() {
-                        // SAFETY: val's content is null-terminated.
-                        let content = unsafe { (*val).content };
-                        if !content.is_null() {
-                            // SAFETY: content is null-terminated.
-                            return unsafe { xml_strdup(content as *const xmlChar) };
-                        }
-                    }
-                    return unsafe { xml_strdup(c"".as_ptr() as *const xmlChar) };
-                }
-            }
-
-            // SAFETY: prop's next is valid.
-            prop = unsafe { (*prop).next };
         }
-
-        ptr::null_mut()
     }
 
-    /// Look up a namespace by prefix.
-    ///
-    /// Returns a newly allocated string with the namespace URI, or NULL.
-    ///
-    /// # SAFETY
-    ///
-    /// `self` must be a valid `XmlTextReader` obtained from a reader
-    /// constructor (`xmlReaderForDoc`/`xmlReaderForFile`/`xmlReaderForMemory`/
-    /// `xmlReaderForIO` or `xmlNewTextReader`) and not yet closed or freed.
-    /// The `&mut self` borrow excludes concurrent access from other threads.
-    /// Pointers returned by this method are valid only until the next
-    /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn LookupNamespace(&self, prefix: *const xmlChar) -> *mut xmlChar {
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderLookupNamespace,
-        // 2.9.14): `xmlSearchNs(reader->node->doc, reader->node, prefix)`,
-        // from the element the reader is on (also while it is on one of
-        // that element's attributes or namespace declarations).
-        let mut node = self.cur_node;
-        if node.is_null() {
-            return ptr::null_mut();
-        }
+    /// The base URI of the current node (xmlTextReaderConstBaseUri).
+    pub fn base_uri(&self) -> Option<Cow<'_, [u8]>> {
+        self.node_kind()?;
+        // SAFETY: a live node of the reader's document, whose URL is the
+        // reader's while the base is looked for, if it has none of its own.
         unsafe {
-            match (*node).type_ {
-                t if t == XML_ATTRIBUTE_NODE as c_int => node = (*node).parent,
-                t if t == XML_NAMESPACE_DECL as c_int => {
-                    node = self
-                        .events
-                        .get(self.event_index)
-                        .map_or(ptr::null_mut(), |e| e.node);
+            let doc = (*self.cur_node).doc;
+            let borrowed = !doc.is_null() && (*doc).URL.is_null();
+            if borrowed {
+                (*doc).URL = self.URL;
+            }
+            let base =
+                crate::libxml2::abi::exports_tree::xmlNodeGetBase(ptr::null(), self.cur_node);
+            if borrowed {
+                (*doc).URL = ptr::null_mut();
+            }
+            take_bytes(base).map(Cow::Owned)
+        }
+    }
+
+    /// The `xml:lang` in scope at the current node (xmlTextReaderConstXmlLang).
+    pub fn xml_lang(&self) -> Option<Cow<'_, [u8]>> {
+        self.node_kind()?;
+        let mut node = self.cur_node;
+        // SAFETY: a live node and its ancestors; the document, the last of
+        // them, has no attributes.
+        unsafe {
+            while !node.is_null() {
+                if (*node).type_ == XML_ELEMENT_NODE as c_int {
+                    let lang = attribute_in(node, b"lang", Some(XML_URI));
+                    if lang.is_some() {
+                        return lang;
+                    }
                 }
-                _ => {}
+                node = (*node).parent;
             }
-            if node.is_null() || (*node).type_ == XML_NAMESPACE_DECL as c_int {
-                return ptr::null_mut();
+        }
+        None
+    }
+
+    /// Run `f` on the current node as the streaming reader has it: at the
+    /// end of an element its content is gone.
+    fn with_node<R>(&self, f: impl FnOnce(*mut _xmlNode) -> R) -> Option<R> {
+        let node = self.cur_node;
+        self.node_kind()?;
+        if self.element().is_none() || !self.at_end() {
+            return Some(f(node));
+        }
+        // SAFETY: a live element; its content comes back before anything
+        // else looks at the document.
+        unsafe {
+            let content = ((*node).children, (*node).last);
+            (*node).children = ptr::null_mut();
+            (*node).last = ptr::null_mut();
+            let r = f(node);
+            ((*node).children, (*node).last) = content;
+            Some(r)
+        }
+    }
+
+    /// A copy of the current node in `doc`, or in no document
+    /// (`xmlDocCopyNode` of what xmlTextReaderExpand gives): None without a
+    /// node, NULL for one that cannot be copied.
+    ///
+    /// # Safety
+    ///
+    /// `doc` must be NULL or a live document.
+    pub unsafe fn expand_copy(&self, doc: *mut _xmlDoc) -> Option<*mut _xmlNode> {
+        // SAFETY: a live node.
+        self.with_node(|node| unsafe {
+            crate::libxml2::abi::exports_treedump::xmlDocCopyNode(node, doc, 1)
+        })
+    }
+
+    /// The text of the current node (xmlTextReaderReadString, 2.9.14): that
+    /// of a text node or of an element.
+    pub fn read_string(&self) -> Option<Vec<u8>> {
+        if !matches!(self.cur_attr, AttrTarget::None) {
+            return None;
+        }
+        // SAFETY: a live node.
+        self.with_node(|node| unsafe {
+            match (*node).type_ {
+                t if t == XML_TEXT_NODE as c_int => bytes_of((*node).content).map(<[u8]>::to_vec),
+                t if t == XML_ELEMENT_NODE as c_int && !(*node).children.is_null() => {
+                    let mut text = Vec::new();
+                    collect_siblings((*node).children, &mut text);
+                    Some(text)
+                }
+                _ => None,
             }
-            let ns = crate::libxml2::xml::tree::search_ns((*node).doc, node, prefix);
-            if ns.is_null() || (*ns).href.is_null() {
-                return ptr::null_mut();
+        })?
+    }
+
+    /// The markup of the content of the current node
+    /// (xmlTextReaderReadInnerXml).
+    pub fn inner_xml(&self) -> Option<Vec<u8>> {
+        // SAFETY: a live node. What an entity reference has for children is
+        // its entity's, and those of a document type are no nodes to copy.
+        self.with_node(|node| unsafe {
+            let mut markup = Vec::new();
+            if (*node).type_ == XML_ELEMENT_NODE as c_int {
+                let mut child = (*node).children;
+                while !child.is_null() {
+                    dump_copy(child, &mut markup);
+                    child = (*child).next;
+                }
             }
-            xml_strdup((*ns).href as *const xmlChar)
+            markup
+        })
+    }
+
+    /// The markup of the current node (xmlTextReaderReadOuterXml).
+    pub fn outer_xml(&self) -> Option<Vec<u8>> {
+        // SAFETY: a live node.
+        self.with_node(|node| unsafe {
+            let mut markup = Vec::new();
+            dump_copy(node, &mut markup);
+            markup
+        })
+    }
+
+    /// The URI bound to `prefix` at the current node
+    /// (xmlTextReaderLookupNamespace).
+    pub fn lookup_namespace(&self, prefix: &[u8]) -> Option<Cow<'_, [u8]>> {
+        self.node_kind()?;
+        let prefix = std::ffi::CString::new(prefix).ok()?;
+        // SAFETY: a live node of the reader's document.
+        unsafe {
+            let ns = tree::search_ns((*self.cur_node).doc, self.cur_node, prefix.as_ptr().cast());
+            if ns.is_null() {
+                return None;
+            }
+            bytes_of((*ns).href).map(Cow::Borrowed)
         }
     }
 
@@ -2376,7 +2146,6 @@ impl XmlTextReader {
             _ => -1,
         }
     }
-
 }
 
 /// Recursively prune the children of `parent`: a child survives iff it is a
@@ -2425,10 +2194,6 @@ unsafe fn prune_unpreserved(
 
 impl Drop for XmlTextReader {
     fn drop(&mut self) {
-        // Free cached strings.
-        self.clear_cached_name();
-        self.clear_cached_value();
-
         // Free compiled preserve-patterns (xmlTextReaderPreservePattern;
         // upstream xmlTextReaderFree frees patternTab).
         for p in self.pattern_tab.drain(..) {
@@ -2454,24 +2219,12 @@ impl Drop for XmlTextReader {
             self.URL = ptr::null_mut();
         }
 
-        // Drop any unconsumed self-closed markers for this document. The
-        // registry is keyed by raw doc/node ADDRESSES in a process-global map
-        // (`helpers::SELF_CLOSED_NODES`); a successful event walk consumes the
-        // markers it visits, but a reader freed (or a document handed to a
-        // caller via xmlTextReaderCurrentDoc) before that leaves entries behind.
-        // Once the document is gone the addresses can be reused by a later
-        // parse, and a stale marker would make that document's element look
-        // like `<a/>` and suppress its END_ELEMENT event. Drop the document's
-        // markers unconditionally at reader teardown (also releases the now
-        // empty per-document entry recorded by a completed walk).
-        if !self.doc.is_null() {
-            crate::libxml2::xml::parser::helpers::drop_self_closed(self.doc);
-        }
-
         // The streaming DTD validation context goes before the document its
         // states point into.
         // SAFETY: valid_ctxt is NULL or the kept context; doc is still alive.
-        { self.free_valid_ctxt() };
+        {
+            self.free_valid_ctxt()
+        };
 
         // Free the document if we own it (walker readers borrow the doc).
         // xmlTextReaderCurrentDoc sets `preserve`, transferring ownership to
@@ -2731,8 +2484,6 @@ pub(crate) unsafe fn xmlReaderForFile(
     })
 }
 
-
-
 /// Create a text reader from I/O callbacks.
 ///
 /// # UPSTREAM-PARITY
@@ -2849,437 +2600,6 @@ pub(crate) unsafe fn xmlTextReaderNext(reader: *mut XmlTextReader) -> c_int {
     })
 }
 
-
-
-/// Move the reader back to the parent element (from an attribute).
-///
-/// Returns 1 on success, 0 if not on an attribute, -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderMoveToElement(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderMoveToElement(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).MoveToElement() }
-    })
-}
-
-/// Move to an attribute by name.
-///
-/// Returns 1 on success, 0 if not found, -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderMoveToAttribute(xmlTextReaderPtr reader, const xmlChar *name);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL. `name` must be a valid C string or NULL.
-pub(crate) unsafe fn xmlTextReaderMoveToAttribute(
-    reader: *mut XmlTextReader,
-    name: *const xmlChar,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || name.is_null() {
-            return -1;
-        }
-        // SAFETY: reader and name are valid.
-        unsafe { (*reader).MoveToAttribute(name) }
-    })
-}
-
-/// Move to an attribute by index.
-///
-/// Returns 1 on success, 0 if not found, -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderMoveToAttributeNo(xmlTextReaderPtr reader, int index);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderMoveToAttributeNo(
-    reader: *mut XmlTextReader,
-    index: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).MoveToAttributeNo(index) }
-    })
-}
-
-/// Move to the first attribute of the current element.
-///
-/// Returns 1 on success, 0 if no attributes, -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderMoveToFirstAttribute(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderMoveToFirstAttribute(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).MoveToFirstAttribute() }
-    })
-}
-
-/// Move to the next attribute.
-///
-/// Returns 1 on success, 0 if no more attributes, -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderMoveToNextAttribute(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderMoveToNextAttribute(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).MoveToNextAttribute() }
-    })
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Information methods
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Get the attribute count of the current element.
-///
-/// Returns the number of attributes, or -1 if not on an element.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderAttributeCount(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderAttributeCount(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).AttributeCount() }
-    })
-}
-
-/// Get the depth of the current node.
-///
-/// Returns the depth (0 for root element), or -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderDepth(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderDepth(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).Depth() }
-    })
-}
-
-/// Get the node type of the current node.
-///
-/// Returns one of the `xmlReaderTypes` constants, or -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderNodeType(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderNodeType(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).NodeType() as c_int }
-    })
-}
-
-
-
-/// Get a constant pointer to the name (no copy).
-///
-/// The returned pointer is valid only while the reader is alive and positioned
-/// on the same node.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// const xmlChar *xmlTextReaderConstName(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderConstName(reader: *mut XmlTextReader) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).ConstName() }
-    })
-}
-
-/// Get a constant pointer to the value (no copy).
-///
-/// The returned pointer is valid only while the reader is alive and positioned
-/// on the same node.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// const xmlChar *xmlTextReaderConstValue(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderConstValue(reader: *mut XmlTextReader) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).ConstValue() }
-    })
-}
-
-
-
-
-
-/// Check if the current node has a value.
-///
-/// Returns 1 if the node has a value, 0 otherwise.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderHasValue(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderHasValue(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return 0;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).HasValue() }
-    })
-}
-
-/// Check if the current node has attributes.
-///
-/// Returns 1 if the node has attributes, 0 otherwise.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderHasAttributes(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderHasAttributes(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return 0;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).HasAttributes() }
-    })
-}
-
-/// Check if the current element is an empty element (no children).
-///
-/// Returns 1 if empty, 0 otherwise.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderIsEmptyElement(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderIsEmptyElement(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return 0;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).IsEmptyElement() }
-    })
-}
-
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Attribute access
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Get an attribute value by name.
-///
-/// Returns a newly allocated string, or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderGetAttribute(xmlTextReaderPtr reader, const xmlChar *name);
-/// ```
-///
-/// # Safety
-///
-/// `reader` and `name` must be valid pointers or NULL.
-pub(crate) unsafe fn xmlTextReaderGetAttribute(
-    reader: *mut XmlTextReader,
-    name: *const xmlChar,
-) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || name.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader and name are valid.
-        unsafe { (*reader).GetAttribute(name) }
-    })
-}
-
-/// Get an attribute value by index.
-///
-/// Returns a newly allocated string, or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderGetAttributeNo(xmlTextReaderPtr reader, int index);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderGetAttributeNo(
-    reader: *mut XmlTextReader,
-    index: c_int,
-) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).GetAttributeNo(index) }
-    })
-}
-
-/// Get an attribute value by local name and namespace URI.
-///
-/// Returns a newly allocated string, or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderGetAttributeNs(xmlTextReaderPtr reader,
-///                                      const xmlChar *localName,
-///                                      const xmlChar *namespaceURI);
-/// ```
-///
-/// # Safety
-///
-/// `reader`, `localName`, and `namespaceURI` must be valid pointers or NULL.
-pub(crate) unsafe fn xmlTextReaderGetAttributeNs(
-    reader: *mut XmlTextReader,
-    localName: *const xmlChar,
-    namespaceURI: *const xmlChar,
-) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || localName.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader, localName, and namespaceURI are valid.
-        unsafe { (*reader).GetAttributeNs(localName, namespaceURI) }
-    })
-}
-
-/// Look up a namespace by prefix.
-///
-/// Returns a newly allocated string with the namespace URI, or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderLookupNamespace(xmlTextReaderPtr reader, const xmlChar *prefix);
-/// ```
-///
-/// # Safety
-///
-/// `reader` and `prefix` must be valid pointers or NULL.
-pub(crate) unsafe fn xmlTextReaderLookupNamespace(
-    reader: *mut XmlTextReader,
-    prefix: *const xmlChar,
-) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader and prefix are valid.
-        unsafe { (*reader).LookupNamespace(prefix) }
-    })
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Parser properties
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3297,10 +2617,7 @@ pub(crate) unsafe fn xmlTextReaderLookupNamespace(
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderGetParserProp(
-    reader: *mut XmlTextReader,
-    prop: c_int,
-) -> c_int {
+pub(crate) unsafe fn xmlTextReaderGetParserProp(reader: *mut XmlTextReader, prop: c_int) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -3397,17 +2714,11 @@ pub(crate) unsafe fn xmlTextReaderSetup(
         let r = unsafe { &mut *reader };
 
         // Reset the reader state.
-        r.clear_cached_name();
-        r.clear_cached_value();
-
         r.events.clear();
         r.event_index = 0;
         r.state = ReadState::INITIALIZED;
         r.cur_node = ptr::null_mut();
-        r.node_type = ReaderNodeType::NONE;
-        r.depth = 0;
-        r.attribute_count = -1;
-        r.cur_attribute = -1;
+        r.cur_attr = AttrTarget::None;
         r.options = options;
         r.parsed = false;
         r.doc_incomplete = false;
@@ -3457,7 +2768,9 @@ pub(crate) unsafe fn xmlTextReaderSetup(
             // resets — upstream xmlTextReaderSetup tears the previous parse
             // state down.
             // SAFETY: valid_ctxt is NULL or the kept context; doc is alive.
-            { r.free_valid_ctxt() };
+            {
+                r.free_valid_ctxt()
+            };
             if r.ctxt.is_null() && !r.doc.is_null() {
                 // SAFETY: doc was allocated by the parser.
                 unsafe { tree::free_doc(r.doc) };
@@ -3468,7 +2781,9 @@ pub(crate) unsafe fn xmlTextReaderSetup(
 
         // Free the old document (the streaming validation context first).
         // SAFETY: valid_ctxt is NULL or the kept context; doc is alive.
-        { r.free_valid_ctxt() };
+        {
+            r.free_valid_ctxt()
+        };
         if !r.doc.is_null() {
             // SAFETY: doc was allocated by the parser.
             unsafe { tree::free_doc(r.doc) };
@@ -3534,40 +2849,6 @@ pub(crate) unsafe fn xmlTextReaderSetup(
     })
 }
 
-
-
-
-/// Expand entity references at the current position.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderExpand` (xmlreader.c) forces substitution of the
-/// current entity reference so the node can be read in full. When the parser
-/// ran with XML_PARSE_NOENT the entities are already substituted during
-/// parsing; the function then simply returns the current node.
-///
-/// ```c
-/// xmlNodePtr xmlTextReaderExpand(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns the (expanded) current node, or NULL if the reader is NULL or
-/// not positioned on a node.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderExpand(reader: *mut XmlTextReader) -> *mut _xmlNode {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).cur_node }
-    })
-}
-
-
-
 /// Return the validation status of the reader.
 ///
 /// # UPSTREAM-PARITY
@@ -3613,565 +2894,6 @@ pub(crate) unsafe fn xmlTextReaderIsValid(reader: *mut XmlTextReader) -> c_int {
         }
     })
 }
-
-
-
-/// Read the content of the current node as a string.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderReadString` concatenates the text of the current
-/// node's subtree (recursively) into one string. It behaves like
-/// `xmlNodeGetContent` for the current node.
-///
-/// ```c
-/// xmlChar *xmlTextReaderReadString(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns a newly allocated string (free with `xmlFree`) or NULL.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderReadString(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid; node owned by the document.
-        unsafe {
-            let node = (*reader).cur_node;
-            if node.is_null() {
-                return ptr::null_mut();
-            }
-            tree::node_get_content(node)
-        }
-    })
-}
-
-/// Read the inner XML of the current node as a string.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderReadInnerXml` serializes the children of the
-/// current node. The candidate uses its serializer on the children list.
-///
-/// ```c
-/// xmlChar *xmlTextReaderReadInnerXml(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns a newly allocated string (free with `xmlFree`) or NULL.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderReadInnerXml(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid; node owned by the document.
-        unsafe {
-            let node = (*reader).cur_node;
-            if node.is_null() {
-                return ptr::null_mut();
-            }
-            let buf = crate::libxml2::xml::io::buf_create(-1);
-            if buf.is_null() {
-                return ptr::null_mut();
-            }
-            let mut child = (*node).children;
-            while !child.is_null() {
-                tree::serialize_node(child, buf, 0, 0);
-                child = (*child).next;
-            }
-            let len = crate::libxml2::xml::io::buf_length(buf) as usize;
-            let content = crate::libxml2::xml::io::buf_content(buf);
-            if content.is_null() || len == 0 {
-                crate::libxml2::xml::io::buf_free(buf);
-                return ptr::null_mut();
-            }
-            let out = xml_strdup(content);
-            crate::libxml2::xml::io::buf_free(buf);
-            out
-        }
-    })
-}
-
-/// Read the outer XML of the current node as a string.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderReadOuterXml` serializes the current node itself.
-///
-/// ```c
-/// xmlChar *xmlTextReaderReadOuterXml(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns a newly allocated string (free with `xmlFree`) or NULL.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-pub(crate) unsafe fn xmlTextReaderReadOuterXml(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid; node owned by the document.
-        unsafe {
-            let node = (*reader).cur_node;
-            if node.is_null() {
-                return ptr::null_mut();
-            }
-            let buf = crate::libxml2::xml::io::buf_create(-1);
-            if buf.is_null() {
-                return ptr::null_mut();
-            }
-            tree::serialize_node(node, buf, 0, 0);
-            let len = crate::libxml2::xml::io::buf_length(buf) as usize;
-            let content = crate::libxml2::xml::io::buf_content(buf);
-            if content.is_null() || len == 0 {
-                crate::libxml2::xml::io::buf_free(buf);
-                return ptr::null_mut();
-            }
-            let out = xml_strdup(content);
-            crate::libxml2::xml::io::buf_free(buf);
-            out
-        }
-    })
-}
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// 11.1-I reader closure — remaining xmlTextReader API (R-000136)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-/// Opaque locator passed to the reader error handler (upstream
-/// `xmlTextReaderLocator`).
-#[derive(Debug)]
-#[repr(C)]
-pub struct XmlTextReaderLocator {
-    pub reader: *mut XmlTextReader,
-}
-
-/// Reader error callback (upstream `xmlTextReaderErrorFunc`).
-pub type xmlTextReaderErrorFunc = unsafe fn(
-    arg: *mut c_void,
-    msg: *const c_char,
-    severity: c_int,
-    locator: *mut XmlTextReaderLocator,
-);
-
-
-
-
-
-
-
-
-
-
-
-/// `const xmlChar *xmlTextReaderConstBaseUri(xmlTextReaderPtr reader)` — the
-/// base URI, valid until the reader is freed (no copy).
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub(crate) unsafe fn xmlTextReaderConstBaseUri(reader: *mut XmlTextReader) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderConstBaseUri): the base URI
-        // is exposed only once a node is current (upstream `reader->node == NULL`
-        // returns NULL). Pre-first-Read and after EOF the PHP property must read
-        // as the empty string, not the reader's setup URL.
-        let r = unsafe { &*reader };
-        if r.cur_node.is_null() {
-            return ptr::null();
-        }
-        r.URL
-    })
-}
-
-
-/// `const xmlChar *xmlTextReaderConstLocalName(xmlTextReaderPtr reader)`.
-///
-/// UPSTREAM-PARITY: at an attribute position this is the attribute's local
-/// name (or "xmlns"/the prefix for a namespace declaration); at an element
-/// position the tree's local name.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub(crate) unsafe fn xmlTextReaderConstLocalName(reader: *mut XmlTextReader) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        let r = unsafe { &*reader };
-        if r.cur_node.is_null() {
-            return ptr::null();
-        }
-        // Attribute position: the attribute's local name (upstream node->name for
-        // XML_ATTRIBUTE_NODE; "xmlns"/prefix for a namespace declaration).
-        if r.cur_attribute >= 0 {
-            let target = unsafe { r.attr_at(r.cur_node, r.cur_attribute) };
-            return match target {
-                AttrTarget::Ns(ns) => {
-                    if ns.is_null() {
-                        ptr::null()
-                    } else if unsafe { (*ns).prefix }.is_null() {
-                        c"xmlns".as_ptr() as *const xmlChar
-                    } else {
-                        unsafe { (*ns).prefix }
-                    }
-                }
-                AttrTarget::Prop(p) => {
-                    if p.is_null() || unsafe { (*p).name }.is_null() {
-                        ptr::null()
-                    } else {
-                        unsafe { (*p).name }
-                    }
-                }
-                AttrTarget::None => ptr::null(),
-            };
-        }
-        // Element position: the tree's local name (upstream node->name).
-        let etype = unsafe { (*r.cur_node).type_ };
-        if etype == XML_ELEMENT_NODE as c_int || etype == XML_ATTRIBUTE_NODE as c_int {
-            unsafe { (*r.cur_node).name }
-        } else {
-            ptr::null()
-        }
-    })
-}
-
-/// `const xmlChar *xmlTextReaderConstNamespaceUri(xmlTextReaderPtr reader)`.
-///
-/// UPSTREAM-PARITY: at an attribute position the namespace comes from the
-/// attribute (or namespace declaration) itself; elsewhere from the node.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub(crate) unsafe fn xmlTextReaderConstNamespaceUri(
-    reader: *mut XmlTextReader,
-) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        let r = unsafe { &*reader };
-        if r.cur_node.is_null() {
-            return ptr::null();
-        }
-        // Attribute position: resolve the current attribute's namespace.
-        if r.cur_attribute >= 0 {
-            let target = unsafe { r.attr_at(r.cur_node, r.cur_attribute) };
-            return match target {
-                AttrTarget::Ns(_ns) => {
-                    // UPSTREAM-PARITY (xmlTextReaderConstNamespaceUri): a
-                    // namespace declaration reports the xmlns namespace URI,
-                    // not the declared URI.
-                    c"http://www.w3.org/2000/xmlns/".as_ptr() as *const xmlChar
-                }
-                AttrTarget::Prop(p) => {
-                    if p.is_null() || unsafe { (*p).ns }.is_null() {
-                        ptr::null()
-                    } else {
-                        unsafe { (*(*p).ns).href }
-                    }
-                }
-                AttrTarget::None => ptr::null(),
-            };
-        }
-        let ns = unsafe { (*r.cur_node).ns };
-        if ns.is_null() || unsafe { (*ns).href }.is_null() {
-            ptr::null()
-        } else {
-            unsafe { (*ns).href }
-        }
-    })
-}
-
-/// `const xmlChar *xmlTextReaderConstPrefix(xmlTextReaderPtr reader)`.
-///
-/// UPSTREAM-PARITY: at an attribute position the prefix comes from the
-/// attribute; for a namespace declaration the prefix is reported as "xmlns"
-/// (and NULL for the default declaration) — an upstream quirk reproduced here.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub(crate) unsafe fn xmlTextReaderConstPrefix(reader: *mut XmlTextReader) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        let r = unsafe { &*reader };
-        if r.cur_node.is_null() {
-            return ptr::null();
-        }
-        // Attribute position: resolve the current attribute's namespace.
-        if r.cur_attribute >= 0 {
-            let target = unsafe { r.attr_at(r.cur_node, r.cur_attribute) };
-            return match target {
-                AttrTarget::Ns(ns) => {
-                    if ns.is_null() || unsafe { (*ns).prefix }.is_null() {
-                        ptr::null()
-                    } else {
-                        c"xmlns".as_ptr() as *const xmlChar
-                    }
-                }
-                AttrTarget::Prop(p) => {
-                    if p.is_null() || unsafe { (*p).ns }.is_null() {
-                        ptr::null()
-                    } else {
-                        unsafe { (*(*p).ns).prefix }
-                    }
-                }
-                AttrTarget::None => ptr::null(),
-            };
-        }
-        let ns = unsafe { (*r.cur_node).ns };
-        if ns.is_null() || unsafe { (*ns).prefix }.is_null() {
-            ptr::null()
-        } else {
-            unsafe { (*ns).prefix }
-        }
-    })
-}
-
-
-/// `const xmlChar *xmlTextReaderConstXmlLang(xmlTextReaderPtr reader)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub(crate) unsafe fn xmlTextReaderConstXmlLang(reader: *mut XmlTextReader) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        let r = unsafe { &*reader };
-        let mut node = r.cur_node;
-        while !node.is_null() {
-            let mut prop = unsafe { (*node).properties };
-            while !prop.is_null() {
-                let p = unsafe { &*prop };
-                if !p.name.is_null()
-                    && unsafe { std::ffi::CStr::from_ptr(p.name.cast()).to_bytes() } == b"xml:lang"
-                {
-                    if !p.children.is_null() {
-                        let txt = p.children;
-                        if unsafe { (*txt).type_ }
-                            == crate::libxml2::abi::types::xmlElementType::XML_TEXT_NODE as c_int
-                        {
-                            return unsafe { (*txt).content };
-                        }
-                    }
-                    return ptr::null();
-                }
-                prop = p.next;
-            }
-            node = unsafe { (*node).parent };
-        }
-        ptr::null()
-    })
-}
-
-
-
-/// `int xmlTextReaderIsDefault(xmlTextReaderPtr reader)` — whether the current
-/// attribute came from the DTD default. The candidate returns 0 for a valid
-/// reader (DTD default attribute expansion is not annotated; documented
-/// divergence), -1 for a NULL reader (upstream contract).
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub(crate) const unsafe fn xmlTextReaderIsDefault(reader: *mut XmlTextReader) -> c_int {
-    if reader.is_null() {
-        return -1;
-    }
-    0
-}
-
-
-/// `int xmlTextReaderMoveToAttributeNs(xmlTextReaderPtr reader, const xmlChar *localName, const xmlChar *namespaceURI)`.
-///
-/// UPSTREAM-PARITY (xmlreader.c, 2.15): NULL reader/localName/namespaceURI
-/// returns -1; a NULL `namespaceURI` is NOT treated as "no namespace" — the
-/// caller must pass the actual URI. The `http://www.w3.org/2000/xmlns/`
-/// namespace searches namespace declarations (matching the default `xmlns`
-/// declaration or a prefix), everything else searches only namespace-qualified
-/// properties (`prop->ns != NULL`).
-///
-/// # SAFETY
-///
-/// - `localName`/`namespaceURI` must be valid strings (non-NULL).
-pub(crate) unsafe fn xmlTextReaderMoveToAttributeNs(
-    reader: *mut XmlTextReader,
-    localName: *const xmlChar,
-    namespaceURI: *const xmlChar,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || localName.is_null() || namespaceURI.is_null() {
-            return -1;
-        }
-        let r = unsafe { &mut *reader };
-        let node = r.cur_node;
-        if node.is_null() {
-            return -1;
-        }
-        if unsafe { (*node).type_ } != XML_ELEMENT_NODE as c_int {
-            return 0;
-        }
-
-        let ns_uri_bytes = unsafe { std::ffi::CStr::from_ptr(namespaceURI.cast()).to_bytes() };
-        let local_bytes = unsafe { std::ffi::CStr::from_ptr(localName.cast()).to_bytes() };
-        if ns_uri_bytes == b"http://www.w3.org/2000/xmlns/" {
-            // Namespace-declaration search: localName "xmlns" addresses the
-            // default declaration, any other localName is a prefix.
-            let is_default = local_bytes == b"xmlns";
-            let mut ns = unsafe { (*node).nsDef };
-            let mut index = 0;
-            while !ns.is_null() {
-                let n = unsafe { &*ns };
-                let prefix_match = if is_default {
-                    n.prefix.is_null()
-                } else {
-                    !n.prefix.is_null()
-                        && unsafe { std::ffi::CStr::from_ptr(n.prefix.cast()).to_bytes() }
-                            == local_bytes
-                };
-                if prefix_match {
-                    r.cur_attribute = index;
-                    r.node_type = ReaderNodeType::ATTRIBUTE;
-                    r.cache_attribute_info(AttrTarget::Ns(ns));
-                    return 1;
-                }
-                index += 1;
-                ns = n.next;
-            }
-            return 0;
-        }
-
-        // Property search: only namespace-qualified attributes are matchable.
-        let mut prop = unsafe { (*node).properties };
-        let mut index = 0;
-        let mut ns_count = 0;
-        let mut ns = unsafe { (*node).nsDef };
-        while !ns.is_null() {
-            ns_count += 1;
-            ns = unsafe { (*ns).next };
-        }
-        while !prop.is_null() {
-            let p = unsafe { &*prop };
-            if !p.name.is_null()
-                && !p.ns.is_null()
-                && !unsafe { (*p.ns).href }.is_null()
-                && unsafe { std::ffi::CStr::from_ptr(p.name.cast()).to_bytes() } == local_bytes
-                && unsafe { std::ffi::CStr::from_ptr((*p.ns).href.cast()).to_bytes() }
-                    == ns_uri_bytes
-            {
-                r.cur_attribute = ns_count + index;
-                r.node_type = ReaderNodeType::ATTRIBUTE;
-                r.cache_attribute_info(AttrTarget::Prop(prop));
-                return 1;
-            }
-            index += 1;
-            prop = p.next;
-        }
-        0
-    })
-}
-
-
-
-
-
-
-
-
-
-
 
 /// `int xmlTextReaderSchemaValidate(xmlTextReaderPtr reader, const char *xsd)` —
 /// parse `xsd` and validate the reader's document as it is processed.
@@ -4233,10 +2955,6 @@ pub(crate) unsafe fn xmlTextReaderSchemaValidate(
         0
     })
 }
-
-
-
-
 
 /// `int xmlTextReaderRelaxNGSetSchema(xmlTextReaderPtr reader, xmlRelaxNGPtr schema)`.
 ///

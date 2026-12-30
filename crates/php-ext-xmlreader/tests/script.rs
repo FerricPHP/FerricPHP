@@ -146,3 +146,34 @@ fn var_dump_prints_the_table_then_raises_the_pending_error() {
         "{out}"
     );
 }
+
+// Expected values below: PHP 8.5.13.
+
+#[test]
+fn properties_at_every_node() {
+    let code = r#"
+        $r = XMLReader::XML('<!DOCTYPE r><r xml:lang="en" a="1"><b xmlns:p="u" p:c="2">t</b></r>');
+        while ($r->read()) {
+            echo $r->nodeType, ':', $r->name, ':', $r->value, ':', $r->depth, ':', $r->attributeCount, ':', $r->xmlLang, ':', (int) $r->isEmptyElement, ' ';
+        }
+    "#;
+    assert_eq!(
+        run(code),
+        "10:r::0:0::0 1:r::0:2:en:0 1:b::1:2:en:0 3:#text:t:2:0:en:0 15:b::1:0:en:0 15:r::0:0:en:0 "
+    );
+}
+
+#[test]
+fn attributes_by_number_name_and_cursor() {
+    // Namespace declarations come first, whatever their place in the tag.
+    let code = r#"
+        $r = XMLReader::XML('<r a="1" xmlns:p="u" p:b="2"/>'); $r->read();
+        foreach ([$r->getAttributeNo(0), $r->getAttributeNo(1), $r->getAttributeNo(5), $r->getAttribute('p:b'), $r->getAttributeNs('b', 'u'), $r->getAttribute('zz')] as $v) { echo $v ?? 'null', ','; }
+        while ($r->moveToNextAttribute()) { echo $r->name, '|', $r->localName, '|', $r->prefix, '|', $r->namespaceURI, '|', $r->value, '|', $r->depth, '|', $r->nodeType, ' '; }
+        echo (int) $r->moveToElement(), $r->name, (int) $r->read();
+    "#;
+    assert_eq!(
+        run(code),
+        "u,1,null,2,2,null,xmlns:p|p|xmlns|http://www.w3.org/2000/xmlns/|u|1|2 a|a|||1|1|2 p:b|b|p|u|2|1|2 1r0"
+    );
+}

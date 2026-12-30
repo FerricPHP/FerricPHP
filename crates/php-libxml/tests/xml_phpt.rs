@@ -9,8 +9,8 @@ use super::common;
 
 use common::{assert_out, index, list, opt, pairs, print_r, s, values, var_dump, PVal};
 use php_libxml::xml::{
-    error_code, error_string, HandlerKind, NoHandlers, OptionValue, StructBuilder, XmlError,
-    XmlHandlers, XmlOption, XmlParser,
+    error_code, error_string, Attributes, HandlerKind, NoHandlers, OptionValue, StructBuilder,
+    XmlError, XmlHandlers, XmlOption, XmlParser,
 };
 
 type Pos = (i64, i64, i64);
@@ -64,7 +64,7 @@ impl XmlHandlers for Rec<'_> {
     fn aborted(&self) -> bool {
         self.thrown
     }
-    fn start_element(&mut self, name: &[u8], attributes: &[(Vec<u8>, Vec<u8>)]) {
+    fn start_element(&mut self, name: &[u8], attributes: Attributes<'_>) {
         let pos = self.pos();
         self.events
             .push(Ev::Start(name.to_vec(), attributes.to_vec(), pos));
@@ -841,7 +841,7 @@ struct Recursive<'p> {
 }
 
 impl XmlHandlers for Recursive<'_> {
-    fn start_element(&mut self, _name: &[u8], _attributes: &[(Vec<u8>, Vec<u8>)]) {
+    fn start_element(&mut self, _name: &[u8], _attributes: Attributes<'_>) {
         let mut b = StructBuilder::new(true);
         self.results.push(
             self.parser
@@ -991,7 +991,7 @@ impl Kind for PVal {
 struct Panicky;
 
 impl XmlHandlers for Panicky {
-    fn start_element(&mut self, _name: &[u8], _attributes: &[(Vec<u8>, Vec<u8>)]) {
+    fn start_element(&mut self, _name: &[u8], _attributes: Attributes<'_>) {
         panic!("handler panic");
     }
 }

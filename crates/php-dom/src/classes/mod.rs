@@ -202,21 +202,33 @@ struct ClassIndex {
 
 /// The subclass relation of the class table, worked out on the first
 /// question (each process looks names up at startup, but a script that
-/// uses no DOM class never asks this: building it cost ~2.4M
-/// instructions of every start).
+/// uses no DOM class never asks this). A class's row is itself and the
+/// rows of its parent and interfaces, followed by their place in the
+/// table: asking every pair by name was ~2.4M instructions.
 fn subclass_matrix() -> &'static [Vec<bool>] {
     static MATRIX: std::sync::OnceLock<Vec<Vec<bool>>> = std::sync::OnceLock::new();
     MATRIX.get_or_init(|| {
-        table::CLASSES
-            .iter()
-            .map(|c| {
-                table::CLASSES
-                    .iter()
-                    .map(|b| is_subclass_uncached(c.name, b.name))
-                    .collect()
+        (0..table::CLASSES.len())
+            .map(|i| {
+                let mut row = vec![false; table::CLASSES.len()];
+                mark_ancestors(i, &mut row);
+                row
             })
             .collect()
     })
+}
+
+/// Marks the class at `i` and everything it derives from.
+fn mark_ancestors(i: usize, row: &mut [bool]) {
+    if std::mem::replace(&mut row[i], true) {
+        return;
+    }
+    let c = &table::CLASSES[i];
+    for name in c.parent.iter().chain(c.interfaces) {
+        if let Some(j) = class_idx(name) {
+            mark_ancestors(j, row);
+        }
+    }
 }
 
 fn class_index() -> &'static ClassIndex {
@@ -232,6 +244,7 @@ fn class_index() -> &'static ClassIndex {
     })
 }
 
+#[cfg(test)]
 fn find_class_linear(name: &str) -> Option<&'static ClassInfo> {
     table::CLASSES
         .iter()
@@ -323,6 +336,7 @@ pub fn find_method(class: &str, method: &str) -> MethodResult {
     r
 }
 
+#[cfg(test)]
 fn is_subclass_uncached(class: &str, base: &str) -> bool {
     let Some(c) = find_class_linear(class) else {
         return false;
@@ -348,8 +362,20 @@ pub fn is_subclass(class: &str, base: &str) -> bool {
 /// registers them (this is the `var_dump()` order).
 #[allow(clippy::match_same_arms)]
 pub fn property_handlers(class: &str) -> &'static [&'static str] {
-    let c = find_class(class).map_or(class, |c| c.name);
-    match c {
+    static HANDLERS: std::sync::OnceLock<Vec<&'static [&'static str]>> = std::sync::OnceLock::new();
+    let Some(i) = class_idx(class) else {
+        return &[];
+    };
+    HANDLERS.get_or_init(|| {
+        table::CLASSES
+            .iter()
+            .map(|c| property_handlers_of(c.name))
+            .collect()
+    })[i]
+}
+
+fn property_handlers_of(class: &'static str) -> &'static [&'static str] {
+    match class {
         "DOMNode" => NODE,
         "Dom\\Node" => MODERN_NODE,
         "DOMNameSpaceNode" => NAMESPACE_NODE,
@@ -608,6 +634,22 @@ mod tests {
             let mut seen = std::collections::HashSet::new();
             for p in h {
                 assert!(seen.insert(*p), "{} duplicates {p}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_subclass_matrix_is_the_relation_by_name() {
+        for a in class_table() {
+            for b in class_table() {
+                let by_name = is_subclass_uncached(a.name, b.name);
+                assert_eq!(
+                    is_subclass(a.name, b.name),
+                    by_name,
+                    "{} {}",
+                    a.name,
+                    b.name
+                );
             }
         }
     }

@@ -1150,10 +1150,9 @@ fn call_node_2(
 ) -> DomResult<DomValue> {
     let v = match m {
         // ---- Element ----
-        "getattribute" => {
-            let r = n.get_attribute(&a.str(0)?)?;
-            DomValue::opt_str(r)
-        }
+        "getattribute" => n
+            .get_attribute_str(&a.str(0)?)?
+            .map_or(DomValue::Null, DomValue::Shared),
         "getattributenames" => DomValue::list(
             n.get_attribute_names()?
                 .into_iter()
@@ -1371,7 +1370,10 @@ fn call_document(
         "save" => false_on_none(n.save(&a.str(0)?, a.int_or(1, 0)?)?, DomValue::Int),
         "savexml" => {
             let node = a.opt_node(0)?;
-            false_on_none(n.save_xml(node.as_ref(), a.int_or(1, 0)?)?, DomValue::Str)
+            false_on_none(
+                n.save_xml(node.as_ref(), a.int_or(1, 0)?)?,
+                DomValue::Shared,
+            )
         }
         "savexmlfile" => false_on_none(
             crate::html::save_xml_file(n, &a.path(0)?, a.int_or(1, 0)?)?,
@@ -1382,7 +1384,7 @@ fn call_document(
             if modern {
                 DomValue::Str(crate::html::save_html(n, node.as_ref())?)
             } else {
-                false_on_none(n.save_html(node.as_ref())?, DomValue::Str)
+                false_on_none(n.save_html(node.as_ref())?, DomValue::Shared)
             }
         }
         "savehtmlfile" => {
@@ -1536,8 +1538,8 @@ fn read_node_property(n: &Node, name: &str) -> DomResult<PropRead> {
         "id" => DomValue::Str(n.id()?),
         "schemaTypeInfo" => DomValue::Null,
         "classList" => DomValue::TokenList(n.class_list()?),
-        "innerHTML" => DomValue::Str(crate::inner_outer::inner_html(n)?),
-        "outerHTML" => DomValue::Str(crate::inner_outer::outer_html(n)?),
+        "innerHTML" => DomValue::Shared(crate::inner_outer::inner_html(n)?),
+        "outerHTML" => DomValue::Shared(crate::inner_outer::outer_html(n)?),
         "substitutedNodeValue" => DomValue::Str(n.substituted_node_value()?),
         // CharacterData
         "data" => DomValue::Str(n.data()?),

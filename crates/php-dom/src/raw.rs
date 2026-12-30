@@ -134,6 +134,22 @@ impl N {
     pub fn prev(self) -> Option<N> {
         N::new(field!(self.prev))
     }
+    /// The next sibling that is an element.
+    pub fn next_element(self) -> Option<N> {
+        let mut cur = self.next();
+        while let Some(c) = cur.filter(|c| !c.is_element()) {
+            cur = c.next();
+        }
+        cur
+    }
+    /// The previous sibling that is an element.
+    pub fn prev_element(self) -> Option<N> {
+        let mut cur = self.prev();
+        while let Some(c) = cur.filter(|c| !c.is_element()) {
+            cur = c.prev();
+        }
+        cur
+    }
     #[inline]
     pub fn doc_ptr(self) -> *mut xmlDoc {
         field!(self.doc)
@@ -356,6 +372,42 @@ pub(crate) fn cs(bytes: &[u8]) -> std::ffi::CString {
     std::ffi::CString::new(&bytes[..end]).unwrap_or_default()
 }
 
+/// The bytes [`CBuf`] holds in place, the terminator included.
+const CBUF_INLINE: usize = 64;
+
+/// [`cs`] for the names and short values the common methods pass to
+/// libxml2: up to 63 bytes are copied into the value itself, not into a
+/// block of their own.
+pub(crate) struct CBuf {
+    inline: [u8; CBUF_INLINE],
+    /// A longer string.
+    long: Option<std::ffi::CString>,
+}
+
+impl CBuf {
+    pub(crate) fn new(bytes: &[u8]) -> CBuf {
+        let mut inline = [0; CBUF_INLINE];
+        if bytes.len() >= CBUF_INLINE {
+            return CBuf {
+                inline,
+                long: Some(cs(bytes)),
+            };
+        }
+        // (A NUL inside ends the C string there, as in `cs`.)
+        inline[..bytes.len()].copy_from_slice(bytes);
+        CBuf { inline, long: None }
+    }
+
+    /// The string's address, good until the value moves or is dropped.
+    #[inline]
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        match &self.long {
+            Some(c) => c.as_ptr().cast(),
+            None => self.inline.as_ptr(),
+        }
+    }
+}
+
 /// Copies and frees a libxml2-allocated string.
 pub(crate) fn take(p: *mut u8) -> Option<Vec<u8>> {
     if p.is_null() {
@@ -379,9 +431,9 @@ pub(crate) fn xml_free(p: *mut c_void) {
 
 /// `xmlStrdup` of PHP bytes (truncated at NUL).
 pub(crate) fn xml_strdup(bytes: &[u8]) -> *mut u8 {
-    let c = cs(bytes);
+    let c = CBuf::new(bytes);
     // SAFETY: c is a valid C string.
-    unsafe { ffi::xmlStrdup(c.as_ptr().cast()) }
+    unsafe { ffi::xmlStrdup(c.as_ptr()) }
 }
 
 /// `xmlStrEqual` on optional byte strings (NULL == NULL).
@@ -477,4 +529,21 @@ pub(crate) unsafe fn is_blank_node(node: *const ffi::xmlNode) -> bool {
 pub(crate) unsafe fn line_no(node: *const ffi::xmlNode) -> i64 {
     // SAFETY: forwarded, as above.
     unsafe { php_libxml::raw::tree::line_no(node.cast()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cbuf_ends_at_the_first_nul() {
+        for len in [0, 1, 62, 63, 64, 65, 300] {
+            let s = vec![b'x'; len];
+            assert_eq!(cstr(CBuf::new(&s).as_ptr()), &s[..], "{len}");
+        }
+        assert_eq!(cstr(CBuf::new(b"ab\0cd").as_ptr()), b"ab");
+        let mut long = vec![b'y'; 200];
+        long[150] = 0;
+        assert_eq!(cstr(CBuf::new(&long).as_ptr()).len(), 150);
+    }
 }

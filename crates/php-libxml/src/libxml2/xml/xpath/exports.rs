@@ -91,9 +91,8 @@ use crate::libxml2::abi::structs::{
     _xmlDoc, _xmlNode, _xmlNodeSet, _xmlXPathContext, _xmlXPathObject,
 };
 use crate::libxml2::abi::types::{xmlChar, xmlXPathObjectType};
-use crate::libxml2::xml::string::xml_strdup;
+use crate::libxml2::xml::string::{xml_strdup, xmlstr_lossy};
 use crate::libxml2::xml::xpath::types::{node_string_value, NodeSet, XPathValue};
-
 
 /// Copy a Rust string into a NUL-terminated xmlChar buffer (xmlMalloc'd).
 /// NOTE: `s.as_bytes().as_ptr()` is *not* NUL-terminated, so xml_strdup
@@ -242,7 +241,6 @@ pub unsafe fn xmlXPathWrapString(val: *mut xmlChar) -> *mut _xmlXPathObject {
     })
 }
 
-
 /// `xmlXPathObjectPtr xmlXPathWrapNodeSet(xmlNodeSetPtr val)` — wraps a node
 /// set, TAKING OWNERSHIP.
 ///
@@ -264,14 +262,10 @@ pub unsafe fn xmlXPathWrapNodeSet(val: *mut _xmlNodeSet) -> *mut _xmlXPathObject
     })
 }
 
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Conversion (in-place, upstream semantics: the old object is freed unless the
 // type already matches)
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
 
 /// `xmlXPathObjectPtr xmlXPathConvertString(xmlXPathObjectPtr val)`.
 ///
@@ -298,13 +292,6 @@ pub unsafe fn xmlXPathConvertString(val: *mut _xmlXPathObject) -> *mut _xmlXPath
 // Casts (value-level, no object allocation)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
-
-
-
-
-
-
 /// Convert a C node set into an internal NodeSet (copying the node pointers).
 unsafe fn node_set_to_internal(ns: *mut _xmlNodeSet) -> NodeSet {
     let mut out = NodeSet::new();
@@ -322,7 +309,6 @@ unsafe fn node_set_to_internal(ns: *mut _xmlNodeSet) -> NodeSet {
     out
 }
 
-
 /// `xmlChar *xmlXPathCastNodeToString(xmlNodePtr node)`.
 ///
 /// # SAFETY
@@ -334,9 +320,6 @@ pub unsafe fn xmlXPathCastNodeToString(node: *mut _xmlNode) -> *mut xmlChar {
         dup_rust_string(&s)
     })
 }
-
-
-
 
 /// `int xmlXPathIsNaN(double val)`.
 ///
@@ -378,7 +361,6 @@ pub fn xmlXPathIsInf(val: c_double) -> c_int {
     })
 }
 
-
 /// `int xmlXPathIsNodeType(const xmlChar *name)` — whether `name` is one of
 /// the XPath node-type names.
 ///
@@ -398,7 +380,6 @@ pub unsafe fn xmlXPathIsNodeType(name: *const xmlChar) -> c_int {
     })
 }
 
-
 /// `void xmlXPathErr(xmlXPathParserContextPtr ctxt, int error)` — stub entry
 /// (the parser-context error channel is set via the context bridge).
 ///
@@ -415,7 +396,6 @@ pub unsafe fn xmlXPathErr(
         }
     })
 }
-
 
 #[allow(unused)]
 const fn _unused_doc(_d: *mut _xmlDoc) {}
@@ -452,10 +432,7 @@ unsafe fn node_set_grow(ns: *mut _xmlNodeSet) {
 /// # SAFETY
 ///
 /// - `cur` must be a valid node set or NULL; `val` a valid node or NULL.
-pub unsafe fn xmlXPathNodeSetContains(
-    cur: *mut _xmlNodeSet,
-    val: *mut _xmlNode,
-) -> c_int {
+pub unsafe fn xmlXPathNodeSetContains(cur: *mut _xmlNodeSet, val: *mut _xmlNode) -> c_int {
     crate::libxml2::c_heap(|| {
         if cur.is_null() || val.is_null() {
             return 0;
@@ -508,10 +485,7 @@ pub unsafe fn xmlXPathNodeSetAdd(cur: *mut _xmlNodeSet, val: *mut _xmlNode) -> c
 /// # SAFETY
 ///
 /// - `cur` must be a valid node set or NULL; `val` a valid node or NULL.
-pub unsafe fn xmlXPathNodeSetAddUnique(
-    cur: *mut _xmlNodeSet,
-    val: *mut _xmlNode,
-) -> c_int {
+pub unsafe fn xmlXPathNodeSetAddUnique(cur: *mut _xmlNodeSet, val: *mut _xmlNode) -> c_int {
     crate::libxml2::c_heap(|| {
         if cur.is_null() || val.is_null() {
             return -1;
@@ -528,10 +502,6 @@ pub unsafe fn xmlXPathNodeSetAddUnique(
         0
     })
 }
-
-
-
-
 
 /// `xmlNodeSetPtr xmlXPathNodeSetMerge(xmlNodeSetPtr val1, xmlNodeSetPtr val2)`
 /// — merges val2 into val1 (nodes not already present), returns val1.
@@ -575,30 +545,15 @@ pub unsafe fn xmlXPathNodeSetMerge(
     })
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+use std::borrow::Cow;
 use std::ffi::CStr;
 
 use crate::libxml2::abi::structs::_xmlAttr;
 use crate::libxml2::xml::validation::get_id;
 use crate::libxml2::xml::xpath::context::XPathContext;
 use crate::libxml2::xml::xpath::parser_context::{
-    cast_top_to_number, new_bool,
-    new_number, pc_set_error, value_pop, value_push, XmlXPathParserContext,
+    cast_top_to_number, new_bool, new_number, pc_set_error, value_pop, value_push,
+    XmlXPathParserContext,
 };
 
 // ── Shared helpers ──────────────────────────────────────────────────────
@@ -692,7 +647,6 @@ unsafe fn check_arity(pc: *mut XmlXPathParserContext, n: c_int) -> bool {
     true
 }
 
-
 /// Byte-wise substring search (upstream `xmlStrstr`).
 unsafe fn cstr_find(hay: *const xmlChar, needle: *const xmlChar) -> *const xmlChar {
     if hay.is_null() || needle.is_null() {
@@ -734,10 +688,7 @@ const XML_XML_NAMESPACE_BYTES: &[u8] = b"http://www.w3.org/XML/1998/namespace\0"
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context or NULL.
-pub unsafe fn xmlXPathValuePush(
-    ctxt: *mut c_void,
-    value: *mut _xmlXPathObject,
-) -> c_int {
+pub unsafe fn xmlXPathValuePush(ctxt: *mut c_void, value: *mut _xmlXPathObject) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() || value.is_null() {
             return -1;
@@ -760,30 +711,9 @@ pub unsafe fn xmlXPathValuePop(ctxt: *mut c_void) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| value_pop(pc_from(ctxt)))
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Parser context
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
 
 /// Shared predicate-result evaluation (upstream `xmlXPathEvalPredicate`).
 unsafe fn eval_predicate_result(ctxt: *mut _xmlXPathContext, res: *mut _xmlXPathObject) -> c_int {
@@ -830,24 +760,9 @@ pub unsafe fn xmlXPathEvalPredicate(
     crate::libxml2::c_heap(|| eval_predicate_result(ctxt, res))
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Axis traversal (xmlXPathNext*)
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // The explicit core function library (xmlXPath*Function)
@@ -1562,11 +1477,17 @@ pub unsafe fn xmlXPathIdFunction(ctxt: *mut c_void, _nargs: c_int) {
 }
 
 /// Local part of a node name (upstream `xmlXPathLocalNameFunction` first-node
-/// logic). Returns an empty string when the node has no local name.
-pub(crate) unsafe fn node_local_name(node: *mut _xmlNode) -> String {
+/// logic): an element's, attribute's or processing instruction's name field,
+/// a namespace node's prefix, "" for any other node.
+///
+/// # Safety
+///
+/// `node` is NULL or a live node, whose name is neither changed nor freed
+/// while the result is in use.
+pub(crate) unsafe fn node_local_name<'a>(node: *mut _xmlNode) -> Cow<'a, str> {
     use crate::libxml2::abi::types::xmlElementType as ET;
     if node.is_null() {
-        return String::new();
+        return Cow::Borrowed("");
     }
     unsafe {
         match (*node).type_ {
@@ -1576,28 +1497,18 @@ pub(crate) unsafe fn node_local_name(node: *mut _xmlNode) -> String {
             {
                 let name = (*node).name;
                 if name.is_null() || *name == b' ' {
-                    String::new()
+                    Cow::Borrowed("")
                 } else {
                     // The name field as it is: an element or attribute whose
                     // prefix was unbound at parse time keeps "a:b" there,
                     // and C gives all of it.
-                    CStr::from_ptr(name as *const c_char)
-                        .to_string_lossy()
-                        .into_owned()
+                    xmlstr_lossy(name)
                 }
             }
             t if t == ET::XML_NAMESPACE_DECL as c_int => {
-                let ns = node as *mut crate::libxml2::abi::structs::_xmlNs;
-                let p = (*ns).prefix;
-                if p.is_null() {
-                    String::new()
-                } else {
-                    CStr::from_ptr(p as *const c_char)
-                        .to_string_lossy()
-                        .into_owned()
-                }
+                xmlstr_lossy((*node.cast::<crate::libxml2::abi::structs::_xmlNs>()).prefix)
             }
-            _ => String::new(),
+            _ => Cow::Borrowed(""),
         }
     }
 }
@@ -1606,33 +1517,33 @@ pub(crate) unsafe fn node_local_name(node: *mut _xmlNode) -> String {
 /// element/attribute nodes return `prefix:local` when bound to a prefixed
 /// namespace, else the plain name; every other node type falls back to the
 /// local-name rule.
-pub(crate) unsafe fn node_qname(node: *mut _xmlNode) -> String {
+///
+/// # Safety
+///
+/// As for [`node_local_name`].
+pub(crate) unsafe fn node_qname<'a>(node: *mut _xmlNode) -> Cow<'a, str> {
     use crate::libxml2::abi::types::xmlElementType as ET;
     if node.is_null() {
-        return String::new();
+        return Cow::Borrowed("");
     }
     unsafe {
+        let local = node_local_name(node);
         let t = (*node).type_;
-        if t == ET::XML_ELEMENT_NODE as c_int || t == ET::XML_ATTRIBUTE_NODE as c_int {
-            let name = (*node).name;
-            if name.is_null() || *name == b' ' {
-                return String::new();
-            }
-            let local = CStr::from_ptr(name as *const c_char)
-                .to_string_lossy()
-                .into_owned();
-            let ns = (*node).ns;
-            if !ns.is_null() && !(*ns).prefix.is_null() {
-                let prefix = CStr::from_ptr((*ns).prefix as *const c_char)
-                    .to_string_lossy()
-                    .into_owned();
-                format!("{prefix}:{local}")
-            } else {
-                local
-            }
-        } else {
-            node_local_name(node)
+        if local.is_empty()
+            || !(t == ET::XML_ELEMENT_NODE as c_int || t == ET::XML_ATTRIBUTE_NODE as c_int)
+        {
+            return local;
         }
+        let ns = (*node).ns;
+        if ns.is_null() || (*ns).prefix.is_null() {
+            return local;
+        }
+        let prefix = xmlstr_lossy((*ns).prefix);
+        let mut name = String::with_capacity(prefix.len() + 1 + local.len());
+        name.push_str(&prefix);
+        name.push(':');
+        name.push_str(&local);
+        Cow::Owned(name)
     }
 }
 
@@ -1696,7 +1607,7 @@ pub unsafe fn xmlXPathLocalNameFunction(ctxt: *mut c_void, nargs: c_int) {
             if ns.is_null() || (*ns).nodeNr == 0 {
                 String::new()
             } else {
-                node_local_name(*(*ns).nodeTab)
+                node_local_name(*(*ns).nodeTab).into_owned()
             }
         };
         crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(cur);
@@ -1757,7 +1668,7 @@ pub unsafe fn xmlXPathNameFunction(ctxt: *mut c_void, nargs: c_int) {
             if ns.is_null() || (*ns).nodeNr == 0 {
                 String::new()
             } else {
-                node_qname(*(*ns).nodeTab)
+                node_qname(*(*ns).nodeTab).into_owned()
             }
         };
         crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(cur);
@@ -1767,26 +1678,27 @@ pub unsafe fn xmlXPathNameFunction(ctxt: *mut c_void, nargs: c_int) {
 }
 
 /// Namespace URI of a node (upstream `xmlXPathNamespaceURIFunction`).
-pub(crate) unsafe fn node_namespace_uri(node: *mut _xmlNode) -> String {
+///
+/// # Safety
+///
+/// As for [`node_local_name`], the namespace's URI taking the name's place.
+pub(crate) unsafe fn node_namespace_uri<'a>(node: *mut _xmlNode) -> Cow<'a, str> {
     use crate::libxml2::abi::types::xmlElementType as ET;
     if node.is_null() {
-        return String::new();
+        return Cow::Borrowed("");
     }
     unsafe {
-        match (*node).type_ {
-            t if t == ET::XML_ELEMENT_NODE as c_int || t == ET::XML_ATTRIBUTE_NODE as c_int => {
-                let ns = (*node).ns;
-                if ns.is_null() || (*ns).href.is_null() {
-                    String::new()
-                } else {
-                    CStr::from_ptr((*ns).href as *const c_char)
-                        .to_string_lossy()
-                        .into_owned()
-                }
-            }
-            // A namespace node has no namespace URI: C gives "" for every
-            // other node type.
-            _ => String::new(),
+        let t = (*node).type_;
+        // A namespace node has no namespace URI: C gives "" for every
+        // node that is neither an element nor an attribute.
+        if t != ET::XML_ELEMENT_NODE as c_int && t != ET::XML_ATTRIBUTE_NODE as c_int {
+            return Cow::Borrowed("");
+        }
+        let ns = (*node).ns;
+        if ns.is_null() {
+            Cow::Borrowed("")
+        } else {
+            xmlstr_lossy((*ns).href)
         }
     }
 }
@@ -1850,7 +1762,7 @@ pub unsafe fn xmlXPathNamespaceURIFunction(ctxt: *mut c_void, nargs: c_int) {
             if ns.is_null() || (*ns).nodeNr == 0 {
                 String::new()
             } else {
-                node_namespace_uri(*(*ns).nodeTab)
+                node_namespace_uri(*(*ns).nodeTab).into_owned()
             }
         };
         crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(cur);
@@ -2556,12 +2468,9 @@ pub unsafe fn xmlXPathTranslateFunction(ctxt: *mut c_void, _nargs: c_int) {
     })
 }
 
-
 /// Standard core function name → exported C shim pointer (upstream
 /// `xmlXPathStandardFunctions` table).
-fn standard_function_pointer(
-    name: &str,
-) -> Option<unsafe fn(*mut c_void, c_int)> {
+fn standard_function_pointer(name: &str) -> Option<unsafe fn(*mut c_void, c_int)> {
     let f: unsafe fn(*mut c_void, c_int) = match name {
         "boolean" => xmlXPathBooleanFunction,
         "not" => xmlXPathNotFunction,
@@ -2595,7 +2504,6 @@ fn standard_function_pointer(
     Some(f)
 }
 
-
 /// `xmlXPathFunction xmlXPathFunctionLookupNS(xmlXPathContextPtr ctxt, const xmlChar *name, const xmlChar *ns_uri)`.
 ///
 /// # SAFETY
@@ -2624,9 +2532,7 @@ pub unsafe fn xmlXPathFunctionLookupNS(
             let ret = f((*ctxt).funcLookupData, name, ns_uri);
             if !ret.is_null() {
                 // The callback stores an xmlXPathFunction (fn pointer) as void*.
-                let fp = std::mem::transmute::<*mut c_void, unsafe fn(*mut c_void, c_int)>(
-                    ret,
-                );
+                let fp = std::mem::transmute::<*mut c_void, unsafe fn(*mut c_void, c_int)>(ret);
                 return Some(fp);
             }
         }
@@ -2646,7 +2552,6 @@ pub unsafe fn xmlXPathFunctionLookupNS(
 // ═══════════════════════════════════════════════════════════════════════════════
 // Context / compiled-expression handling
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /// The xpath.c error code and message a failed compile reports: compile
 /// failures surface as "Invalid expression" (XPATH_EXPR_ERROR) except the
@@ -2701,13 +2606,8 @@ pub unsafe fn xmlXPathCompiledEval(
         // evaluates the key's 'match' and 'use'). Each expression is boxed, so
         // its address holds while it stays registered, and its owner frees it
         // only after this call returns.
-        let compiled: *const crate::libxml2::xml::xpath::ast::CompiledExpr = {
-            let registry = crate::libxml2::abi::exports_xml2::xpath_compiled_registry();
-            let map = registry.lock();
-            map.get(&(comp as u64))
-                .map_or(ptr::null(), |c| &raw const **c)
-        };
-        let result = match compiled.as_ref() {
+        let compiled = crate::libxml2::abi::exports_xml2::compiled_expression(comp);
+        let result = match compiled {
             Some(compiled) => match crate::libxml2::xml::xpath::evaluate(compiled, internal) {
                 Some(mut val) => {
                     crate::libxml2::xml::xpath::sort_result(&mut val);
@@ -2764,10 +2664,6 @@ unsafe fn stream_compiled_eval(
     }
 }
 
-
-
-
-
 /// `void xmlXPathRegisterFuncLookup(xmlXPathContextPtr ctxt, xmlXPathFuncLookupFunc f, void *funcCtxt)`.
 ///
 /// # SAFETY
@@ -2791,10 +2687,6 @@ pub unsafe fn xmlXPathRegisterFuncLookup(
         }
     })
 }
-
-
-
-
 
 /// `const xmlChar *xmlXPathNsLookup(xmlXPathContextPtr ctxt, const xmlChar *prefix)`.
 ///
@@ -2835,8 +2727,6 @@ pub unsafe fn xmlXPathNsLookup(
     })
 }
 
-
-
 /// `void xmlXPathRegisteredNsCleanup(xmlXPathContextPtr ctxt)`.
 ///
 /// # SAFETY
@@ -2863,12 +2753,7 @@ pub unsafe fn xmlXPathRegisteredNsCleanup(ctxt: *mut _xmlXPathContext) {
     })
 }
 
-
-extern "C" {
-}
-
-
-
+extern "C" {}
 
 #[allow(unused)]
 const fn _unused_xpath_batch(_: *mut _xmlAttr) {}

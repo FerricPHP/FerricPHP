@@ -22,6 +22,7 @@ pub mod dispatch;
 pub mod document;
 pub mod element;
 pub mod error;
+mod fast;
 mod ffi;
 pub mod host;
 pub mod html;
@@ -82,6 +83,7 @@ mod resync_tests {
     fn as_str(v: DomValue) -> String {
         match v {
             DomValue::Str(b) => String::from_utf8(b).expect("utf8"),
+            DomValue::Shared(b) => b.to_string_lossy(),
             other => panic!("expected str, got {other:?}"),
         }
     }

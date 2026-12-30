@@ -1,0 +1,235 @@
+count() => false | 1212:Invalid number of arguments:0
+count(1) => false | 1211:Invalid type:0
+count("a") => false | 1211:Invalid type:0
+sum("a") => false | 1211:Invalid type:0
+sum(1) => false | 1211:Invalid type:0
+sum(//a) => NAN
+not() => false | 1212:Invalid number of arguments:0
+not(1,2) => false | 1212:Invalid number of arguments:0
+string(1,2) => false | 1212:Invalid number of arguments:0
+string() => '12q3t & u'
+concat("a") => false | 1212:Invalid number of arguments:0
+concat() => false | 1212:Invalid number of arguments:0
+contains("a") => false | 1212:Invalid number of arguments:0
+contains(1,1) => true
+starts-with(1,1,1) => false | 1212:Invalid number of arguments:0
+starts-with(12,1) => true
+substring("abc") => false | 1212:Invalid number of arguments:0
+substring("abc",2) => 'bc'
+substring("abc",2,1,1) => false | 1212:Invalid number of arguments:0
+substring("abcdef",-1,4) => 'ab'
+substring("abcdef",1.5,2.6) => 'bcd'
+substring("abcdef",0 div 0) => ''
+substring("abcdef",-1 div 0) => 'abcdef'
+substring("abcdef",-42, 1 div 0) => 'abcdef'
+substring("abcdef",1,0 div 0) => ''
+string-length(1,2) => false | 1212:Invalid number of arguments:0
+string-length() => 9.0
+string-length("äb") => 2.0
+normalize-space(1,2) => false | 1212:Invalid number of arguments:0
+normalize-space() => '12q3t & u'
+normalize-space("  a  b  ") => 'a b'
+translate("a","b") => false | 1212:Invalid number of arguments:0
+translate("aäb","äa","x") => 'xb'
+translate("abcabc","aab","xyz") => 'xzcxzc'
+name("a") => false | 1211:Invalid type:0
+name(1,2) => false | 1212:Invalid number of arguments:0
+local-name("a") => false | 1211:Invalid type:0
+namespace-uri(1) => false | 1211:Invalid type:0
+name() => 'r'
+name(//n:a) => 'n:a'
+local-name(//n:a) => 'a'
+namespace-uri(//n:a) => 'urn:n'
+name(//@id) => 'id'
+position(1) => false | 1212:Invalid number of arguments:0
+last(1) => false | 1212:Invalid number of arguments:0
+position() => false | 1214:Invalid context position:0
+last() => false | 1213:Invalid context size:0
+true(1) => false | 1212:Invalid number of arguments:0
+false(1) => false | 1212:Invalid number of arguments:0
+lang() => false | 1212:Invalid number of arguments:0
+number(1,2) => false | 1212:Invalid number of arguments:0
+number("1e3") => 1000.0
+number("+1") => NAN
+number(" 12 ") => 12.0
+number(".5") => 0.5
+number("5.") => 5.0
+floor() => false | 1212:Invalid number of arguments:0
+floor(-1.5) => -2.0
+ceiling(-1.5) => -1.0
+round() => false | 1212:Invalid number of arguments:0
+round(-1.5) => -1.0
+round(0.5) => 1.0
+round(-0.5) => -0.0
+round("x") => NAN
+boolean() => false | 1212:Invalid number of arguments:0
+boolean("") => false
+boolean(//zz) => false
+id() => false | 1212:Invalid number of arguments:0
+id("i") => '[]'
+//zz/q:b => false | 1219:Undefined namespace prefix:0
+//q:b => false | 1219:Undefined namespace prefix:0
+q:f() => false | 1:xmlXPathCompOpEval: function f bound to undefined prefix q:0
+nof() => false | 1:xmlXPathCompOpEval: function nof not found:0 | 1209:Unregistered function:0
+$v => false | 1205:Undefined variable:0
+//a[$v] => false | 1205:Undefined variable:0
+//zz[$v] => '[]'
+1/b => false | 1211:Invalid type:0
+"a"/b => false | 1211:Invalid type:0
+1|2 => false | 1211:Invalid type:0
+//a|1 => false | 1211:Invalid type:0
+(1)[1] => false | 1211:Invalid type:0
+"a"[1] => false | 1211:Invalid type:0
+//a[q:c] => false | 1219:Undefined namespace prefix:0
+//zz[q:c] => '[]'
+count(//a[q:c]) => false | 1219:Undefined namespace prefix:0
+-"a" => NAN
+- - 1 => 1.0
+--"3" => 3.0
+//a="1" => true
+//a!="1" => true
+//a="1" and //a!="1" => true
+//a<2 => true
+//a>"1" => false
+2>//a => true
+//a=//a => true
+//a=true() => true
+//zz=false() => true
+//zz!=true() => true
+true()>false() => true
+"a"<"b" => false
+"1"="1.0" => false
+1="1.0" => true
+true()="x" => true
+0=false() => true
+//a[2]//text() => '[#text=2,#text=q]'
+//text()[2] => '[]'
+//a/@z => '[z=1]'
+//@* => '[id=i,z=1]'
+//@z/.. => '[a=1]'
+//@z/child::node() => '[]'
+//@z/text() => '[]'
+string(//@z) => '1'
+//namespace::* => '[xmlns:xml=http://www.w3.org/XML/1998/namespace,xmlns:n=urn:n,xmlns:xml=http://www.w3.org/XML/1998/namespace,xmlns:n=urn:n,xmlns:xml=http://www.w3.org/XML/1998/namespace,xmlns:n=urn:n,xmlns:xml=http://www.w3.org/XML/1998/namespace,xmlns:n=urn:n,xmlns:xml=http://www.w3.org/XML/1998/namespace,xmlns:n=urn:n,xmlns:xml=http://www.w3.org/XML/1998/namespace,xmlns:n=urn:n]'
+//n:a/namespace::n => '[xmlns:n=urn:n]'
+name(//n:a/namespace::n) => 'n'
+//comment() => '[#comment=c]'
+/r/node()[last()] => '[#comment=c]'
+/r/*[last()] => '[n:a=3]'
+/r/*[position()<3] => '[foo=,a=1]'
+/r/*[position()<3][last()] => '[a=1]'
+(/r/*)[position()=2] => '[a=1]'
+//a[b] => '[a=2q]'
+//a[not(b)] => '[a=1]'
+//a[b="q"]/b => '[b=q]'
+//a[string-length()>1] => '[a=2q]'
+//b/ancestor::* => '[r=12q3t & u,a=2q]'
+//b/ancestor::*[1] => '[a=2q]'
+//b/ancestor-or-self::*[2] => '[a=2q]'
+//b/preceding::* => '[foo=,a=1]'
+//b/preceding::*[2] => '[foo=]'
+//foo/following::* => '[a=1,a=2q,b=q,n:a=3]'
+//foo/following::*[2] => '[a=2q]'
+//a[1]/following-sibling::*[1] => '[a=2q]'
+//*[self::a or self::foo] => '[foo=,a=1,a=2q]'
+//a[@z=1] => '[a=1]'
+//a[@z="1"]/@z => '[z=1]'
+self::node() => '[r=12q3t & u]'
+../r => '[r=12q3t & u]'
+./r => '[]'
+.//b => '[b=q]'
+r//b => '[]'
+//self::a => '[a=1,a=2q]'
+//r/descendant::a[2] => '[a=2q]'
+/descendant::a[2] => '[a=2q]'
+//descendant::a[2] => '[a=2q]'
+//. => '[#document=NULL,r=12q3t & u,foo=x,foo=,a=1,#text=1,a=2q,#text=2,b=q,#text=q,n:a=3,#text=3,#text=t & u,#comment=c]'
+/.. => '[]'
+/r/.. => '[#document=NULL]'
+count(//node()) => 13.0
+count(//*|//@*) => 8.0
+//n:* => '[n:a=3]'
+//*[local-name()="a"] => '[a=1,a=2q,n:a=3]'
+//*[name()="n:a"] => '[n:a=3]'
+@id => '[id=i]'
+r/@id => '[]'
+//attribute::z => '[z=1]'
+1 + 2 * 3 => 7.0
+10 div 4 => 2.5
+7 mod 3 => 1.0
+-7 mod 3 => -1.0
+1 div 0 => INF
+-1 div 0 => -INF
+0 div 0 => NAN
+1 = 1 = 1 => true
+3 > 2 > 1 => false
+a => '[a=1,a=2q]'
+ => false | 1207:Invalid expression:0
+/ => '[#document=NULL]'
+string(1000000) => '1000000'
+string(1e15) => '1e+15'
+1234567890123 => 1234567890123.0
+0.1+0.2 => 0.30000000000000004
+1 div 3 => 0.3333333333333333
+100000 div 3 => 33333.333333333336
+0.00001 => 1.0E-5
+0.000001 => 1.0E-6
+123456789.123 => 123456789.123
+-0 => -0.0
+string(-0) => '0'
+processing-instruction() => '[foo=x]'
+//processing-instruction() => '[foo=x]'
+//processing-instruction("zz") => '[]'
+comment => '[]'
+/r/comment() => '[#comment=c]'
+//text()[contains(.,"t")] => '[#text=t & u]'
+//*[.="1"] => '[a=1]'
+//*[.=1] => '[a=1]'
+sum(//@z) => 1.0
+string(//b/..) => '2q'
+not(//a) => false
+not(//zz) => true
+boolean(0) => false
+boolean("0") => true
+boolean(0 div 0) => false
+//foo => 'foo='
+/r/foo => 'foo='
+/r/child::foo[1] => 'foo='
+//a[1.4] => ''
+//a[1.6] => ''
+//a[2] => 'a=2'
+//a[0] => ''
+//a[-1] => ''
+count(//a[position()=2.0]) => 1.0
+//a[last()] => 'a=3'
+//a[true()] => 'a=1,a=2,a=3'
+//a["x"] => 'a=1,a=2,a=3'
+//a[.=2] => 'a=2'
+//a[.!=2] => 'a=1,a=3'
+(//a)[2] => 'a=2'
+//* => 'r=123t,foo=,a=1,a=2,a=3'
+/r/* => 'foo=,a=1,a=2,a=3'
+//@* => ''
+//a/.. => 'r=123t'
+/r/a[2]/preceding-sibling::* => 'foo=,a=1'
+string(//a[3]/preceding-sibling::*[1]) => '2'
+//a[3]/preceding::*[1] => 'a=2'
+substring("abcde",2,3) => 'bcd'
+substring("abc",0.5,1) => 'a'
+translate("abc","ab","x") => 'xc'
+round(-2.5) => -2.0
+round(2.5) => 3.0
+string(1 div 3) => '0.333333333333333'
+5 mod -2 => 1.0
+-5 mod 2 => -1.0
+name(/r/foo) => 'foo'
+//a|//foo|//a => 'foo=,a=1,a=2,a=3'
+boolean(//zz) => false
+lang("en") => false
+//text() => '#text=1,#text=2,#text=3,#text=t'
+//node()[2] => 'foo='
+/r/node() => 'foo=x,foo=,a=1,a=2,a=3,#text=t'
+//processing-instruction("foo") => 'foo=x'
+/ => '#document=123t'
+. => 'r=123t'
+.. => '#document=123t'

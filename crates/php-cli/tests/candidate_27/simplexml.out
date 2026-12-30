@@ -1,0 +1,330 @@
+-- reads
+a: string(3) "one"
+a[1]: string(3) "two"
+a[2]: NULL
+a[-1]: NULL
+a[k]: string(1) "v"
+missing attribute: NULL
+id: array(5) {
+  [0]=>
+  string(1) "7"
+  [1]=>
+  int(7)
+  [2]=>
+  float(7)
+  [3]=>
+  bool(true)
+  [4]=>
+  string(0) ""
+}
+p:id: string(1) "8"
+urn:p: string(1) "8"
+p:a: string(5) "three"
+p:a by prefix: string(5) "three"
+nul: array(4) {
+  [0]=>
+  string(3) "one"
+  [1]=>
+  string(1) "7"
+  [2]=>
+  string(5) "three"
+  [3]=>
+  int(11)
+}
+sum: float(3.5)
+text: array(5) {
+  [0]=>
+  string(5) "xenty"
+  [1]=>
+  string(9) "mixedtail"
+  [2]=>
+  string(3) "a<b"
+  [3]=>
+  string(0) ""
+  [4]=>
+  string(3) "yes"
+}
+int: array(6) {
+  [0]=>
+  int(0)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+  [4]=>
+  bool(false)
+  [5]=>
+  bool(true)
+}
+a true false 2 a|
+b true false 1 b|
+empty true true 1 empty|
+zero true true 1 zero|
+none false true 0 |
+blank true false 1 blank|
+t true false 1 t|
+u true false 1 u|
+0 true false
+1 true false
+2 false true
+-1 false true
+"id" true false
+"none" false true
+"id\u0000" true false
+-- iteration
+a=one;a=two;b=;empty=;zero=0;t=xenty;m=mixedtail;cd=a<b;blank=;u=;longer_name_than_seven=yes;
+a=one a=two k~v
+id=7;id=8;
+112201
+bool(true)
+string(1) "a"
+string(3) "one"
+bool(false)
+string(1) "a"
+bool(true)
+bool(false)
+NULL
+bool(false)
+Error Iterator not initialized or already consumed
+Error Iterator not initialized or already consumed
+-- tables
+SimpleXMLElement Object
+(
+    [@attributes] => Array
+        (
+            [id] => 7
+        )
+
+    [a] => Array
+        (
+            [0] => one
+            [1] => two
+        )
+
+    [b] => SimpleXMLElement Object
+        (
+            [c] => Array
+                (
+                    [0] => 1
+                    [1] => 2.5
+                )
+
+        )
+
+    [empty] => SimpleXMLElement Object
+        (
+        )
+
+    [zero] => 0
+    [t] => xenty
+    [m] => mixedtail
+    [comment] => SimpleXMLElement Object
+        (
+        )
+
+    [pi] => SimpleXMLElement Object
+        (
+        )
+
+    [cd] => SimpleXMLElement Object
+        (
+        )
+
+    [blank] => SimpleXMLElement Object
+        (
+        )
+
+    [u] => SimpleXMLElement Object
+        (
+            [f] => SimpleXMLElement Object
+                (
+                    [f] => SimpleXMLElement Object
+                        (
+                            [z] => zz
+                        )
+
+                )
+
+        )
+
+    [longer_name_than_seven] => yes
+)
+array(1) {
+  ["c"]=>
+  array(2) {
+    [0]=>
+    string(1) "1"
+    [1]=>
+    string(3) "2.5"
+  }
+}
+array(2) {
+  [0]=>
+  string(3) "one"
+  [1]=>
+  string(3) "two"
+}
+string(214) "{"@attributes":{"id":"7"},"a":["one","two"],"b":{"c":["1","2.5"]},"empty":{},"zero":"0","t":"xenty","m":"mixedtail","comment":{},"pi":{},"cd":{},"blank":{},"u":{"f":{"f":{"z":"zz"}}},"longer_name_than_seven":"yes"}"
+object(SimpleXMLElement)#15 (2) {
+  [0]=>
+  string(3) "one"
+  [1]=>
+  string(3) "two"
+}
+object(SimpleXMLElement)#16 (1) {
+  ["@attributes"]=>
+  array(1) {
+    ["id"]=>
+    string(1) "7"
+  }
+}
+-- names
+array(1) {
+  ["p"]=>
+  string(5) "urn:p"
+}
+array(1) {
+  ["p"]=>
+  string(5) "urn:p"
+}
+string(1) "r"
+string(1) "a"
+string(2) "id"
+-- xpath
+//a: a=one a=two
+//c[. > 2]: c=2.5
+//@id: id=7
+//@*: id=7 id=8 k=v
+//text()[contains(., "x")]: t=xenty m=mixedtail
+//comment(): comment=note
+//processing-instruction(): pi=data
+/r/none:
+p:a: a=three
+//z:
+bool(true)
+bool(true)
+bool(false)
+
+Warning: SimpleXMLElement::xpath(): XPath expression must return a node set, number returned in %DIR%/simplexml.php on line 61
+bool(false)
+NULL
+-- writes
+<?xml version="1.0"?>
+<r xmlns:p="urn:p"><a>1</a><a>two &amp; &lt;three&gt;</a><q x="5" y="z"><sub>1</sub><sub></sub></q><p:n/><a>new</a><nw at="5">1</nw><b><c><d>deep</d></c></b><a>more</a><n1><n2 k="v"/></n1><n3 z="zz"/></r>
+
+Warning: main(): Cannot assign to an array of nodes (duplicate subnodes or attr detected) in %DIR%/simplexml.php on line 68
+
+Warning: main(): Cannot add element a number 9 when only 4 such elements exist in %DIR%/simplexml.php on line 68
+
+Warning: main(): Cannot add element sub number 3 when only 0 such elements exist in %DIR%/simplexml.php on line 68
+It's not possible to assign a complex type to properties, array given
+It's not possible to assign a complex type to attributes, stdClass given
+Cannot create element with an empty name
+Cannot create attribute with an empty name
+Cannot append to an attribute list
+Cannot append to an attribute list
+
+Warning: main(): Cannot change attribute number 7 when only 2 attributes exist in %DIR%/simplexml.php on line 75
+
+Warning: SimpleXMLElement::addAttribute(): Attribute already exists in %DIR%/simplexml.php on line 79
+
+Warning: SimpleXMLElement::addAttribute(): Attribute requires prefix for namespace in %DIR%/simplexml.php on line 79
+<?xml version="1.0"?>
+<r xmlns:p="urn:p"><a>two &amp; &lt;three&gt;</a><q x="7"/><p:n/><a>new</a><nw at="5">1+</nw><a>more</a><n1><n2 k="v"/></n1><n3 z="zz"/><a>far</a><cnt>5</cnt><p:made p:t="&lt;&quot;&amp;" t="1">v&amp;w<p:kid><p2:kid xmlns:p2="urn:2"/></p:kid><nons xmlns="">x</nons></p:made></r>
+<q x="7"/>
+<p:made p:t="&lt;&quot;&amp;" t="1">v&amp;w<p:kid><p2:kid xmlns:p2="urn:2"/></p:kid><nons xmlns="">x</nons></p:made>
+
+Warning: SimpleXMLElement::addChild(): Cannot add element to attributes in %DIR%/simplexml.php on line 81
+string(4) "made"
+int(1)
+NULL
+-- lifetime
+string(4) "text"
+string(1) "b"
+string(18) "<a><b>text</b></a>"
+string(6) "second"
+int(1)
+<a><b>changed</b><c>more</c></a> changed
+changed
+string(4) "deep"
+string(1) "v"
+string(1) "x"
+<z k="v">deep</z><z k="other">copy</z>
+<?xml version="1.0"?>
+<new><y>1</y></new>
+y 1
+<?xml version="1.0"?>
+<x><y/></x>
+<?xml version="1.0"?>
+<x><y>only in the copy</y></x>
+y <y/>
+-- subclasses
+string(3) "<1>"
+string(3) "<1>"
+int(3)
+int(42)
+int(42)
+int(1)
+string(3) "<1>"
+string(3) "<1>"
+string(1) "S"
+string(1) "S"
+a d(a)c 
+d(c)
+d(a)
+d(b)d(r)
+-- reference counts
+object(SimpleXMLElement)#19 (1) refcount(1){
+  [0]=>
+  string(1) "1" refcount(1)
+}
+object(SimpleXMLElement)#19 (1) refcount(2){
+  [0]=>
+  string(1) "1" refcount(1)
+}
+object(SimpleXMLElement)#6 (1) refcount(2){
+  ["a"]=>
+  string(1) "1" refcount(1)
+}
+string(9) "111111111" refcount(1)
+-- uninitialized
+getName Error SimpleXMLElement is not properly initialized getName
+__toString string(0) ""
+count Error SimpleXMLElement is not properly initialized count
+valid bool(false)
+current Error Iterator not initialized or already consumed current
+key Error Iterator not initialized or already consumed key
+children Error SimpleXMLElement is not properly initialized children
+attributes Error SimpleXMLElement is not properly initialized attributes
+asXML Error SimpleXMLElement is not properly initialized asXML
+getChildren NULL
+hasChildren bool(false)
+rewind Error SimpleXMLElement is not properly initialized rewind
+getNamespaces Error SimpleXMLElement is not properly initialized getNamespaces
+0 Error SimpleXMLElement is not properly initialized
+1 Error SimpleXMLElement is not properly initialized
+2 Error SimpleXMLElement is not properly initialized
+3 Error SimpleXMLElement is not properly initialized
+4 int(0)
+5 string(0) ""
+6 Error SimpleXMLElement is not properly initialized
+7 Error SimpleXMLElement is not properly initialized
+8 bool(false)
+9 string(1) "U"
+-- recursion
+It a one
+It a two
+It b 
+It c 1
+It c 2.5
+It empty 
+It zero 0
+It t xenty
+It m mixedtail
+It i in
+It cd a<b
+It blank 
+It u 
+It longer_name_than_seven yes

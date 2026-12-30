@@ -134,7 +134,7 @@ fn gh12192_key_during_foreach() {
         let sx = t.sxe(&a2);
         let k = Sxe::key(&sx, &mut t.h);
         match k {
-            Ok(k) => t.var_dump(&Value::Str(k.into())),
+            Ok(k) => t.var_dump(&Value::Str(k)),
             Err(e) => t.exception(&e),
         }
         let n = t.get_name(&a2);

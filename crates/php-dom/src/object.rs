@@ -19,13 +19,14 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::rc::{Rc, Weak};
 
 use crate::ffi;
 use crate::raw::{xml_free, N};
+use php_runtime::{Obj, ObjWeak};
+use rustc_hash::FxHashMap;
 
 /// `php_libxml_class_type`: which API family created the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +129,8 @@ pub type DocRef = Rc<DocInner>;
 
 thread_local! {
     /// xmlDoc address → its reference object.
-    static DOCS: RefCell<HashMap<usize, Weak<DocInner>>> = RefCell::new(HashMap::new());
+    static DOCS: RefCell<FxHashMap<usize, Weak<DocInner>>> =
+        RefCell::new(FxHashMap::default());
     /// Number of live documents shared with another object model (fast
     /// path for [`foreign_pinned`]).
     static SHARED_COUNT: Cell<usize> = const { Cell::new(0) };
@@ -351,6 +353,8 @@ pub struct NodeInner {
     pub(crate) ns_parent: RefCell<Option<Node>>,
     pub(crate) extra: RefCell<NodeExtra>,
     host: RefCell<Option<Box<dyn Any>>>,
+    /// The PHP object of the node in the VM (see [`Node::php_object`]).
+    object: RefCell<Option<ObjWeak>>,
     /// Number of active `XPath` evaluations pinning this detached tree root.
     pub(crate) read_only_depth: Cell<u32>,
 }
@@ -412,13 +416,36 @@ impl Node {
         Self::wrap_with_doc(n, doc)
     }
 
-    /// `php_dom_create_object` that rejects unsupported libxml2 node types
-    /// with `Error("Unsupported node type: <type>")`.
-    pub(crate) fn try_wrap(n: N) -> crate::error::DomResult<Node> {
+    /// [`Node::wrap`] for a node reached from this one: the document
+    /// reference is this handle's own when the node is in the same
+    /// document, which there is one of for each `xmlDoc` and which
+    /// [`DocInner::lookup`] would find.
+    pub(crate) fn near(&self, n: N) -> Node {
+        if let Some(existing) = Node::existing(n) {
+            return existing;
+        }
+        let doc = self.doc_of(n);
+        Self::wrap_with_doc(n, doc)
+    }
+
+    /// The reference object of the document `n` is in.
+    fn doc_of(&self, n: N) -> Option<DocRef> {
+        let docp = n.doc_ptr();
+        if let Some(d) = self.0.doc.borrow().as_ref() {
+            if d.ptr == docp && !docp.is_null() {
+                return Some(d.clone());
+            }
+        }
+        DocInner::lookup(docp)
+    }
+
+    /// [`Node::near`] (`php_dom_create_object`) that rejects unsupported
+    /// libxml2 node types with `Error("Unsupported node type: <type>")`.
+    pub(crate) fn try_near(&self, n: N) -> crate::error::DomResult<Node> {
         if let Some(existing) = Node::existing(n) {
             return Ok(existing);
         }
-        let doc = DocInner::lookup(n.doc_ptr());
+        let doc = self.doc_of(n);
         let modern = doc.as_ref().is_some_and(|d| d.is_modern());
         if crate::classes::builtin_class(n, modern).is_none() {
             return Err(crate::error::DomError::Error(format!(
@@ -447,6 +474,7 @@ impl Node {
             ns_parent: RefCell::new(None),
             extra: RefCell::new(NodeExtra::default()),
             host: RefCell::new(None),
+            object: RefCell::new(None),
             read_only_depth: Cell::new(0),
         });
         n.set_private(Rc::as_ptr(&inner).cast_mut().cast::<c_void>());
@@ -484,6 +512,7 @@ impl Node {
             ns_parent: RefCell::new(None),
             extra: RefCell::new(NodeExtra::default()),
             host: RefCell::new(None),
+            object: RefCell::new(None),
             read_only_depth: Cell::new(0),
         }))
     }
@@ -569,6 +598,19 @@ impl Node {
         self.0.host.borrow_mut()
     }
 
+    /// The live PHP object of this node, if any (php-src's back-pointer
+    /// from `php_libxml_node_ptr` to the object).
+    #[must_use]
+    pub fn php_object(&self) -> Option<Obj> {
+        self.0.object.borrow().as_ref().and_then(ObjWeak::upgrade)
+    }
+
+    /// Records `o` as the PHP object of this node; the node does not keep
+    /// it alive.
+    pub fn set_php_object(&self, o: &Obj) {
+        *self.0.object.borrow_mut() = Some(o.downgrade());
+    }
+
     /// Whether the handle is bound to a node.
     pub fn is_bound(&self) -> bool {
         !self.0.ptr.get().is_null()
@@ -577,6 +619,11 @@ impl Node {
     /// The PHP class name of this object.
     pub fn class_name(&self) -> String {
         self.0.class.borrow().to_string()
+    }
+
+    /// [`Node::class_name`] without a copy of a built-in class's name.
+    pub fn class_name_cow(&self) -> std::borrow::Cow<'static, str> {
+        self.0.class.borrow().clone()
     }
 
     /// Overrides the PHP class name (the embedder instantiated a subclass).
@@ -751,11 +798,7 @@ fn unlink_entity_decl(n: N) {
     }
 }
 
-unsafe fn unlink_entity_scanner(
-    payload: *mut c_void,
-    table: *mut c_void,
-    name: *const u8,
-) {
+unsafe fn unlink_entity_scanner(payload: *mut c_void, table: *mut c_void, name: *const u8) {
     // SAFETY: payload is an xmlEntity of the scanned table.
     unsafe {
         let entity = payload.cast::<ffi::xmlEntity>();

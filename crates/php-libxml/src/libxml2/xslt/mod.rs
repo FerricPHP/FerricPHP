@@ -111,6 +111,7 @@ pub mod parameters;
 pub mod patterns;
 #[cfg(test)]
 pub(crate) mod php_run;
+pub(crate) mod plan;
 pub mod security;
 pub mod serialization;
 pub mod sorting;

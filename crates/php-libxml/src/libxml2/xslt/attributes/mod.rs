@@ -182,7 +182,7 @@ unsafe fn eval_attr_value_template(
     if expr.is_null() {
         return ptr::null_mut();
     }
-    let ret = crate::libxml2::xslt::transform::eval_avt(ctxt, expr);
+    let ret = crate::libxml2::xslt::transform::eval_avt(ctxt, expr, inst);
     xmlFreeImpl(expr.cast());
     ret
 }

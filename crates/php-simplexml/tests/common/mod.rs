@@ -472,13 +472,13 @@ impl T {
 
     pub fn children(&mut self, v: &Value, ns: Option<&str>, is_prefix: bool) -> Value {
         let s = self.sxe(v);
-        let r = Sxe::children(&s, &mut self.h, ns.map(str::as_bytes), is_prefix);
+        let r = Sxe::children(&s, &mut self.h, ns.map(ZStr::from).as_ref(), is_prefix);
         self.catch(r)
     }
 
     pub fn attributes(&mut self, v: &Value, ns: Option<&str>, is_prefix: bool) -> Value {
         let s = self.sxe(v);
-        let r = Sxe::attributes(&s, &mut self.h, ns.map(str::as_bytes), is_prefix);
+        let r = Sxe::attributes(&s, &mut self.h, ns.map(ZStr::from).as_ref(), is_prefix);
         self.catch(r)
     }
 
@@ -737,7 +737,7 @@ impl T {
         Sxe::rewind(&sx, &mut self.h).unwrap();
         while Sxe::valid(&sx) {
             let cur = Sxe::current(&sx).unwrap();
-            let key = Value::Str(ZStr::new(Sxe::key(&sx, &mut self.h).unwrap()));
+            let key = Value::Str(Sxe::key(&sx, &mut self.h).unwrap());
             let has = Sxe::has_children(&sx, &mut self.h).unwrap();
             if mode == 1 || (mode == 0 && !has) {
                 out.push((key.clone(), cur.clone()));

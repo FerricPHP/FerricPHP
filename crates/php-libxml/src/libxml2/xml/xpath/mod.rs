@@ -19,6 +19,7 @@
 //! - `context` — evaluation context (variables, namespaces, functions)
 //! - `axes` — axis traversal
 //! - `functions` — core function library (25 XPath 1.0 functions)
+//! - `lower` — the parser's tree made into the evaluator's
 //! - `eval` — evaluation engine
 //!
 //! # Upstream contract
@@ -87,6 +88,7 @@ pub mod eval;
 pub mod exports;
 pub mod functions;
 pub mod lexer;
+pub mod lower;
 pub mod parser;
 pub mod parser_context;
 pub mod stream;
@@ -119,7 +121,7 @@ pub fn compile_result_flags(
     novar: bool,
 ) -> Result<CompiledExpr, crate::libxml2::xml::xpath::parser::ParseError> {
     crate::libxml2::xml::xpath::parser::parse_xpath_flags(expr_str, novar)
-        .map(|expr| CompiledExpr::new(expr_str.to_string(), expr))
+        .map(|expr| CompiledExpr::new(expr_str.to_string(), lower::lower(expr)))
 }
 
 /// Evaluate a compiled XPath expression.
@@ -155,23 +157,27 @@ pub fn evaluate_str(expr_str: &str, context: &mut XPathContext) -> Option<XPathV
     match compile_result(expr_str) {
         Ok(compiled) => evaluate(&compiled, context),
         Err(e) => {
-            // UPSTREAM-PARITY (xpath.c): only the errors whose upstream
-            // message is NOT the generic "Invalid expression" are recorded on
-            // the context — the recursion budget
-            // (XPATH_RECURSION_LIMIT_EXCEEDED) and a predicate grammar
-            // failure (XPATH_INVALID_PREDICATE_ERROR, "Invalid predicate").
-            // Every other parse error keeps the generic message for parity
-            // with the existing XPATH_EXPR_ERROR channel.
-            match e.error_code {
-                c if c == crate::libxml2::abi::types::XPATH_RECURSION_LIMIT_EXCEEDED => {
-                    context.set_error("Recursion limit exceeded");
-                }
-                c if c == crate::libxml2::abi::types::XPATH_INVALID_PREDICATE_ERROR => {
-                    context.set_error("Invalid predicate");
-                }
-                _ => {}
-            }
+            record_parse_error(context, &e);
             None
         }
+    }
+}
+
+/// Record on the context why an expression did not parse.
+///
+/// UPSTREAM-PARITY (xpath.c): only the errors whose upstream message is NOT
+/// the generic "Invalid expression" are recorded — the recursion budget
+/// (XPATH_RECURSION_LIMIT_EXCEEDED) and a predicate grammar failure
+/// (XPATH_INVALID_PREDICATE_ERROR, "Invalid predicate"). Every other parse
+/// error keeps the generic message of the XPATH_EXPR_ERROR channel.
+pub(crate) fn record_parse_error(context: &mut XPathContext, error: &parser::ParseError) {
+    match error.error_code {
+        c if c == crate::libxml2::abi::types::XPATH_RECURSION_LIMIT_EXCEEDED => {
+            context.set_error("Recursion limit exceeded");
+        }
+        c if c == crate::libxml2::abi::types::XPATH_INVALID_PREDICATE_ERROR => {
+            context.set_error("Invalid predicate");
+        }
+        _ => {}
     }
 }

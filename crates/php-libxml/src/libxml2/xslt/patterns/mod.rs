@@ -57,7 +57,6 @@ const DOCUMENT: c_int = xmlElementType::XML_DOCUMENT_NODE as c_int;
 const HTML_DOCUMENT: c_int = xmlElementType::XML_HTML_DOCUMENT_NODE as c_int;
 const NAMESPACE: c_int = xmlElementType::XML_NAMESPACE_DECL as c_int;
 
-
 /// `xsltOp` (pattern.c).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i32)]
@@ -1086,7 +1085,10 @@ unsafe fn test_predicate_match(
     } else {
         (*node).parent
     };
-    let mut sibling = if parent.is_null() {
+    // The siblings are counted only for a predicate that can tell.
+    let positional = crate::libxml2::abi::exports_xml2::compiled_expression(step.comp)
+        .is_some_and(|c| crate::libxml2::xml::xpath::lower::is_positional(&c.expr));
+    let mut sibling = if parent.is_null() || !positional {
         ptr::null_mut()
     } else {
         (*parent).children
@@ -1406,10 +1408,7 @@ pub unsafe fn xsltTestCompMatchList(
 /// # Safety
 ///
 /// `ctxt` and `comp` are NULL or valid.
-pub unsafe fn xsltCompMatchClearCache(
-    ctxt: *mut _xsltTransformContext,
-    comp: xsltCompMatchPtr,
-) {
+pub unsafe fn xsltCompMatchClearCache(ctxt: *mut _xsltTransformContext, comp: xsltCompMatchPtr) {
     if ctxt.is_null() || comp.is_null() {
         return;
     }

@@ -115,6 +115,7 @@ use std::mem::size_of;
 use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl, xmlMallocZero};
+use crate::libxml2::abi::exports_tree::new_reconciled_ns;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlChar;
 use crate::libxml2::abi::types::xmlElementType::*;
@@ -123,7 +124,7 @@ use crate::libxml2::xml::io;
 use crate::libxml2::xml::string::{xml_strdup, xml_strlen, xml_strndup};
 use crate::libxml2::xml::tree::{
     copy_node, free_node_list, get_doc_entity, new_ns, new_text, node_get_content, search_ns,
-    search_ns_by_href, serialize_node_opts_xhtml, xml_is_xhtml,
+    serialize_node_opts_xhtml, xml_is_xhtml,
 };
 
 // The FILE* is opaque at the ABI boundary and is passed as *mut c_void; the
@@ -970,34 +971,6 @@ unsafe fn set_tree_doc(tree: *mut _xmlNode, doc: *mut _xmlDoc) {
     }
 }
 
-/// Reconcile a namespace for a tree (upstream tree.c `xmlNewReconciledNs`):
-/// reuse an in-scope declaration with the same prefix, else one with the
-/// same href, else declare the namespace on the tree.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-/// - `tree` must be a valid node pointer or NULL.
-/// - `ns` must be a valid namespace pointer.
-unsafe fn new_reconciled_ns(
-    doc: *mut _xmlDoc,
-    tree: *mut _xmlNode,
-    ns: *mut _xmlNs,
-) -> *mut _xmlNs {
-    if tree.is_null() {
-        return ptr::null_mut();
-    }
-    let def = search_ns(doc, tree, unsafe { (*ns).prefix });
-    if !def.is_null() {
-        return def;
-    }
-    let def = search_ns_by_href(doc, tree, unsafe { (*ns).href });
-    if !def.is_null() {
-        return def;
-    }
-    new_ns(tree, unsafe { (*ns).href }, unsafe { (*ns).prefix })
-}
-
 /// Copy a node/attribute name for a node being placed into `doc`.
 ///
 /// # UPSTREAM-PARITY (tree.c xmlStaticCopyNode / xmlNewPropInternal)
@@ -1182,7 +1155,7 @@ unsafe fn static_copy_node(
                 }
                 unsafe { (*ret).ns = newns };
             } else {
-                let newns = new_reconciled_ns(doc, ret, unsafe { n.ns });
+                let newns = new_reconciled_ns(ret, n.ns);
                 if newns.is_null() {
                     free_node(ret);
                     return ptr::null_mut();
@@ -1431,7 +1404,7 @@ unsafe fn copy_prop_internal(
                 (*ret).ns = ns;
             } else {
                 /* we need a new reconciled namespace */
-                let newns = new_reconciled_ns((*target).doc, target, (*cur).ns);
+                let newns = new_reconciled_ns(target, (*cur).ns);
                 if newns.is_null() {
                     free_prop_internal(ret);
                     return ptr::null_mut();

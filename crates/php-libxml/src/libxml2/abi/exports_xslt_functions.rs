@@ -432,7 +432,6 @@ pub(crate) unsafe fn cleanup_source_doc(doc: *mut _xmlDoc) {
     }
 }
 
-
 /// Report an XSLT error with a static format string (variadic arguments are
 /// not expanded; the raw format string is recorded, matching the candidate's
 /// `xsltTransformError` safe subset).
@@ -1024,7 +1023,10 @@ pub unsafe fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
                     nodelist =
                         crate::libxml2::abi::exports_xml2::xmlXPathNodeSetCreate(ptr::null_mut());
                     for node in found {
-                        crate::libxml2::xml::xpath::exports::xmlXPathNodeSetAdd(nodelist, node);
+                        // One lookup gives each node once.
+                        crate::libxml2::xml::xpath::exports::xmlXPathNodeSetAddUnique(
+                            nodelist, node,
+                        );
                     }
                 }
 
@@ -2563,68 +2565,6 @@ pub unsafe fn xsltFunctionNodeSet(ctxt: *mut c_void, nargs: c_int) {
 // 3. XPath evaluation utilities (templates.c / xsltutils.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Mirror the C-level XPath context state into the internal Rust evaluator
-/// context (which is what the evaluator reads via `extra`), and apply the
-/// temporary namespace list.
-///
-/// Returns the previous internal namespace map (to restore later).
-unsafe fn mirror_context_for_eval(
-    ctxt: *mut _xsltTransformContext,
-    ns_list: *mut *mut _xmlNs,
-    ns_nr: c_int,
-) -> std::collections::HashMap<String, String> {
-    let xpath_ctxt = (*ctxt).xpathCtxt;
-    let internal = internal_xpath_ctxt(xpath_ctxt);
-    let mut saved: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    if internal.is_null() {
-        return saved;
-    }
-    unsafe {
-        let node = (*ctxt).node;
-        (*internal).context_node = node;
-        if !node.is_null() && !(*node).doc.is_null() {
-            (*internal).document = (*node).doc;
-        }
-        (*internal).context_size = (*xpath_ctxt).contextSize;
-        (*internal).context_position = (*xpath_ctxt).proximityPosition;
-        (*internal).proximity_position = (*xpath_ctxt).proximityPosition;
-        if !(*internal).context_list.is_empty() {
-            // keep the existing context list; position/size are mirrored above
-        }
-        // Temporarily replace the namespace map with the nsList contents.
-        saved = std::mem::take(&mut (*internal).namespaces);
-        if !ns_list.is_null() {
-            let mut i: c_int = 0;
-            while i < ns_nr {
-                let ns = *ns_list.offset(i as isize);
-                if !ns.is_null() {
-                    let p = (*ns).prefix;
-                    let h = (*ns).href;
-                    if !p.is_null() && !h.is_null() {
-                        let prefix_str = CStr::from_ptr(p as *const c_char)
-                            .to_string_lossy()
-                            .into_owned();
-                        let href_str = CStr::from_ptr(h as *const c_char)
-                            .to_string_lossy()
-                            .into_owned();
-                        (*internal).namespaces.entry(prefix_str).or_insert(href_str);
-                    }
-                }
-                i += 1;
-            }
-        }
-        // xmlXPathNsLookup reads nsList first, then the namespaces
-        // registered on the context.
-        for (prefix, uri) in &saved {
-            (*internal)
-                .namespaces
-                .entry(prefix.clone())
-                .or_insert_with(|| uri.clone());
-        }
-    }
-    saved
-}
-
 /// Evaluate a compiled XPath expression as a predicate on `ctxt->node`.
 ///
 /// # UPSTREAM-PARITY
@@ -2667,17 +2607,39 @@ pub unsafe fn xsltEvalXPathPredicate(
     (*xpath_ctxt).node = (*ctxt).node;
     (*xpath_ctxt).namespaces = nsList;
     (*xpath_ctxt).nsNr = nsNr;
-    let saved_ns = mirror_context_for_eval(ctxt, nsList, nsNr);
-
-    let res = crate::libxml2::xml::xpath::exports::xmlXPathCompiledEval(comp, xpath_ctxt);
-
-    let ret: c_int;
-    if !res.is_null() {
-        ret = crate::libxml2::xml::xpath::exports::xmlXPathEvalPredicate(xpath_ctxt, res);
-        crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(res);
+    // xmlXPathNsLookup reads nsList first, then the namespaces registered on
+    // the context.
+    let internal = internal_xpath_ctxt(xpath_ctxt);
+    let saved_ns = if internal.is_null() {
+        None
     } else {
+        let map = crate::libxml2::xslt::plan::overlay(
+            crate::libxml2::xslt::plan::listed_namespaces(ctxt, nsList, nsNr),
+            &(*internal).namespaces,
+        );
+        Some(std::mem::replace(&mut (*internal).namespaces, map))
+    };
+
+    let holds = if let Some(compiled) = crate::libxml2::abi::exports_xml2::compiled_expression(comp)
+    {
+        let position = (*xpath_ctxt).proximityPosition;
+        crate::libxml2::abi::exports_xml2::eval_compiled_as(xpath_ctxt, compiled, |ctx, e| {
+            crate::libxml2::xml::xpath::eval::holds_at(ctx, e, position)
+        })
+        .map(c_int::from)
+    } else {
+        // One that is walked as a stream.
+        let res = crate::libxml2::xml::xpath::exports::xmlXPathCompiledEval(comp, xpath_ctxt);
+        if res.is_null() {
+            None
+        } else {
+            let holds = crate::libxml2::xml::xpath::exports::xmlXPathEvalPredicate(xpath_ctxt, res);
+            crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(res);
+            Some(holds)
+        }
+    };
+    if holds.is_none() {
         (*ctxt).state = XSLT_STATE_STOPPED;
-        ret = 0;
     }
 
     (*xpath_ctxt).node = old_node;
@@ -2686,8 +2648,7 @@ pub unsafe fn xsltEvalXPathPredicate(
     (*ctxt).inst = old_inst;
     (*xpath_ctxt).contextSize = old_context_size;
     (*xpath_ctxt).proximityPosition = old_proximity_position;
-    let internal = internal_xpath_ctxt(xpath_ctxt);
-    if !internal.is_null() {
+    if let Some(saved_ns) = saved_ns {
         (*internal).namespaces = saved_ns;
         (*internal).context_node = old_node;
         (*internal).context_size = old_context_size;
@@ -2695,18 +2656,12 @@ pub unsafe fn xsltEvalXPathPredicate(
         (*internal).proximity_position = old_proximity_position;
     }
 
-    ret
+    holds.unwrap_or(0)
 }
-
-
-
-
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 4. XPath-context hooks (functions.c / variables.c / extensions.c)
 // ═══════════════════════════════════════════════════════════════════════════════
-
-
 
 /// Provide the XSLT transformation context from the XPath parser context.
 ///
@@ -2719,9 +2674,7 @@ pub unsafe fn xsltEvalXPathPredicate(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context or NULL.
-pub unsafe fn xsltXPathGetTransformContext(
-    ctxt: *mut c_void,
-) -> *mut _xsltTransformContext {
+pub unsafe fn xsltXPathGetTransformContext(ctxt: *mut c_void) -> *mut _xsltTransformContext {
     unsafe { transform_context_from_parser(ctxt) }
 }
 

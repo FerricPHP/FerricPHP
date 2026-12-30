@@ -8,8 +8,9 @@
 use std::ffi::{c_char, c_int, c_void};
 
 use crate::ffi::{
-    xmlChar, xmlInputCloseCallback, xmlInputReadCallback, xmlNode, xmlParserInputBuffer,
+    xmlDoc, xmlInputCloseCallback, xmlInputReadCallback, xmlNode, xmlParserInputBuffer,
 };
+use crate::libxml2::c_heap;
 use crate::libxml2::xml::reader as imp;
 
 /// Opaque `xmlTextReader` handle.
@@ -74,161 +75,226 @@ pub unsafe fn xmlTextReaderNext(reader: *mut xmlTextReader) -> c_int {
     unsafe { imp::xmlTextReaderNext(reader.cast()) }
 }
 
-pub unsafe fn xmlTextReaderMoveToAttribute(
+/// The reader behind the handle.
+///
+/// # Safety
+///
+/// `reader` must be a live reader nothing else refers to while `'a` lasts.
+unsafe fn reader_of<'a>(reader: *mut xmlTextReader) -> &'a mut imp::XmlTextReader {
+    // SAFETY: the handle is the address of such a reader (the caller's
+    // promise).
+    unsafe { &mut *reader.cast::<imp::XmlTextReader>() }
+}
+
+/// Whether [`xmlTextReaderRead`] and [`xmlTextReaderNext`] only move the
+/// cursor from now on: the document is parsed and nothing is validated on
+/// the way, so neither reads input nor reports anything.
+///
+/// # Safety
+///
+/// `reader` must be a live reader.
+pub unsafe fn only_moves(reader: *mut xmlTextReader) -> bool {
+    // SAFETY: a live reader (the caller's promise).
+    unsafe { reader_of(reader) }.only_moves()
+}
+
+/// A string the reader gives for the current node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Text {
+    BaseUri,
+    LocalName,
+    Name,
+    NamespaceUri,
+    Prefix,
+    Value,
+    XmlLang,
+}
+
+/// `take` of the bytes of `what` of the current node, where they stand in
+/// the document when they do; of None without any.
+///
+/// # Safety
+///
+/// `reader` must be a live reader, which `take` must not touch.
+pub unsafe fn text<R>(
     reader: *mut xmlTextReader,
-    name: *const xmlChar,
-) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderMoveToAttribute(reader.cast(), name) }
+    what: Text,
+    take: impl FnOnce(Option<&[u8]>) -> R,
+) -> R {
+    // SAFETY: a live reader (the caller's promise).
+    let r = unsafe { reader_of(reader) };
+    let text = c_heap(|| match what {
+        Text::BaseUri => r.base_uri(),
+        Text::LocalName => r.local_name(),
+        Text::Name => r.name(),
+        Text::NamespaceUri => r.namespace_uri(),
+        Text::Prefix => r.prefix(),
+        Text::Value => r.value(),
+        Text::XmlLang => r.xml_lang(),
+    });
+    take(text.as_deref())
 }
 
-pub unsafe fn xmlTextReaderMoveToAttributeNo(reader: *mut xmlTextReader, no: c_int) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderMoveToAttributeNo(reader.cast(), no) }
+/// What [`lookup`] looks up; names and URIs hold no NUL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup<'a> {
+    /// The value of the attribute with this qualified name.
+    Attribute(&'a [u8]),
+    /// The value of the attribute at this place.
+    AttributeNo(c_int),
+    /// The value of the attribute with this local name and namespace.
+    AttributeNs(&'a [u8], &'a [u8]),
+    /// The namespace bound to this prefix.
+    Namespace(&'a [u8]),
 }
 
-pub unsafe fn xmlTextReaderMoveToAttributeNs(
+/// `take` of what `what` finds at the current node; of None if nothing.
+///
+/// # Safety
+///
+/// `reader` must be a live reader, which `take` must not touch.
+pub unsafe fn lookup<R>(
     reader: *mut xmlTextReader,
-    local: *const xmlChar,
-    ns: *const xmlChar,
-) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderMoveToAttributeNs(reader.cast(), local, ns) }
+    what: Lookup<'_>,
+    take: impl FnOnce(Option<&[u8]>) -> R,
+) -> R {
+    // SAFETY: a live reader (the caller's promise).
+    let r = unsafe { reader_of(reader) };
+    let found = c_heap(|| match what {
+        Lookup::Attribute(name) => r.attribute(name),
+        Lookup::AttributeNo(index) => r.attribute_no(index),
+        Lookup::AttributeNs(local, uri) => r.attribute_ns(local, uri),
+        Lookup::Namespace(prefix) => r.lookup_namespace(prefix),
+    });
+    take(found.as_deref())
 }
 
-pub unsafe fn xmlTextReaderMoveToElement(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderMoveToElement(reader.cast()) }
+/// What [`markup`] makes of the current node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Markup {
+    /// `xmlTextReaderReadInnerXml`.
+    Inner,
+    /// `xmlTextReaderReadOuterXml`.
+    Outer,
+    /// `xmlTextReaderReadString`.
+    String,
 }
 
-pub unsafe fn xmlTextReaderMoveToFirstAttribute(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderMoveToFirstAttribute(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderMoveToNextAttribute(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderMoveToNextAttribute(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderReadInnerXml(reader: *mut xmlTextReader) -> *mut xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderReadInnerXml(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderReadOuterXml(reader: *mut xmlTextReader) -> *mut xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderReadOuterXml(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderReadString(reader: *mut xmlTextReader) -> *mut xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderReadString(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderGetAttribute(
+/// `take` of the markup or text of the current node; of None if there is
+/// none to give.
+///
+/// # Safety
+///
+/// `reader` must be a live reader, which `take` must not touch.
+pub unsafe fn markup<R>(
     reader: *mut xmlTextReader,
-    name: *const xmlChar,
-) -> *mut xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderGetAttribute(reader.cast(), name) }
+    what: Markup,
+    take: impl FnOnce(Option<&[u8]>) -> R,
+) -> R {
+    // SAFETY: a live reader (the caller's promise).
+    let r = unsafe { reader_of(reader) };
+    let markup = c_heap(|| match what {
+        Markup::Inner => r.inner_xml(),
+        Markup::Outer => r.outer_xml(),
+        Markup::String => r.read_string(),
+    });
+    take(markup.as_deref())
 }
 
-pub unsafe fn xmlTextReaderGetAttributeNo(reader: *mut xmlTextReader, no: c_int) -> *mut xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderGetAttributeNo(reader.cast(), no) }
+/// Where [`move_to`] moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// `xmlTextReaderMoveToElement`.
+    Element,
+    /// `xmlTextReaderMoveToFirstAttribute`.
+    First,
+    /// `xmlTextReaderMoveToNextAttribute`.
+    Next,
+    /// `xmlTextReaderMoveToAttribute`.
+    Attribute(&'a [u8]),
+    /// `xmlTextReaderMoveToAttributeNo`.
+    AttributeNo(c_int),
+    /// `xmlTextReaderMoveToAttributeNs`: local name and namespace.
+    AttributeNs(&'a [u8], &'a [u8]),
 }
 
-pub unsafe fn xmlTextReaderGetAttributeNs(
-    reader: *mut xmlTextReader,
-    local: *const xmlChar,
-    ns: *const xmlChar,
-) -> *mut xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderGetAttributeNs(reader.cast(), local, ns) }
+/// Moves among the attributes of the current element: 1 if it did, 0 or -1
+/// if not.
+///
+/// # Safety
+///
+/// `reader` must be a live reader.
+pub unsafe fn move_to(reader: *mut xmlTextReader, target: Target<'_>) -> c_int {
+    // SAFETY: a live reader (the caller's promise).
+    let r = unsafe { reader_of(reader) };
+    match target {
+        Target::Element => r.MoveToElement(),
+        Target::First => r.MoveToFirstAttribute(),
+        Target::Next => r.MoveToNextAttribute(),
+        Target::Attribute(name) => r.MoveToAttribute(name),
+        Target::AttributeNo(index) => r.MoveToAttributeNo(index),
+        Target::AttributeNs(local, uri) => r.MoveToAttributeNs(local, uri),
+    }
 }
 
-pub unsafe fn xmlTextReaderLookupNamespace(
-    reader: *mut xmlTextReader,
-    prefix: *const xmlChar,
-) -> *mut xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderLookupNamespace(reader.cast(), prefix) }
+/// A copy of the current node in `doc`, NULL if it cannot be copied; None
+/// without a node (`xmlTextReaderExpand`, `xmlDocCopyNode`).
+///
+/// # Safety
+///
+/// `reader` must be a live reader, `doc` NULL or a live document.
+pub unsafe fn expand_copy(reader: *mut xmlTextReader, doc: *mut xmlDoc) -> Option<*mut xmlNode> {
+    // SAFETY: the caller's promises.
+    let copy = unsafe { reader_of(reader).expand_copy(doc.cast()) };
+    copy.map(<*mut _>::cast)
 }
 
-pub unsafe fn xmlTextReaderExpand(reader: *mut xmlTextReader) -> *mut xmlNode {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderExpand(reader.cast()) }.cast()
-}
-
+/// # Safety
+///
+/// `reader` must be a live reader.
 pub unsafe fn xmlTextReaderAttributeCount(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderAttributeCount(reader.cast()) }
+    // SAFETY: a live reader (the caller's promise).
+    unsafe { reader_of(reader) }.AttributeCount()
 }
 
+/// # Safety
+///
+/// `reader` must be a live reader.
 pub unsafe fn xmlTextReaderDepth(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderDepth(reader.cast()) }
+    // SAFETY: a live reader (the caller's promise).
+    unsafe { reader_of(reader) }.Depth()
 }
 
+/// # Safety
+///
+/// `reader` must be a live reader.
 pub unsafe fn xmlTextReaderHasAttributes(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderHasAttributes(reader.cast()) }
+    // SAFETY: a live reader (the caller's promise).
+    unsafe { reader_of(reader) }.HasAttributes()
 }
 
+/// # Safety
+///
+/// `reader` must be a live reader.
 pub unsafe fn xmlTextReaderHasValue(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderHasValue(reader.cast()) }
+    // SAFETY: a live reader (the caller's promise).
+    unsafe { reader_of(reader) }.HasValue()
 }
 
-pub unsafe fn xmlTextReaderIsDefault(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderIsDefault(reader.cast()) }
-}
-
+/// # Safety
+///
+/// `reader` must be a live reader.
 pub unsafe fn xmlTextReaderIsEmptyElement(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderIsEmptyElement(reader.cast()) }
+    // SAFETY: a live reader (the caller's promise).
+    unsafe { reader_of(reader) }.IsEmptyElement()
 }
 
+/// # Safety
+///
+/// `reader` must be a live reader.
 pub unsafe fn xmlTextReaderNodeType(reader: *mut xmlTextReader) -> c_int {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderNodeType(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderConstBaseUri(reader: *mut xmlTextReader) -> *const xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderConstBaseUri(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderConstLocalName(reader: *mut xmlTextReader) -> *const xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderConstLocalName(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderConstName(reader: *mut xmlTextReader) -> *const xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderConstName(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderConstNamespaceUri(reader: *mut xmlTextReader) -> *const xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderConstNamespaceUri(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderConstPrefix(reader: *mut xmlTextReader) -> *const xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderConstPrefix(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderConstValue(reader: *mut xmlTextReader) -> *const xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderConstValue(reader.cast()) }
-}
-
-pub unsafe fn xmlTextReaderConstXmlLang(reader: *mut xmlTextReader) -> *const xmlChar {
-    // SAFETY: the caller's promises are the callee's; only pointer types change.
-    unsafe { imp::xmlTextReaderConstXmlLang(reader.cast()) }
+    // SAFETY: a live reader (the caller's promise).
+    unsafe { reader_of(reader) }.NodeType() as c_int
 }
 
 pub unsafe fn xmlTextReaderSetParserProp(
@@ -250,10 +316,7 @@ pub unsafe fn xmlTextReaderIsValid(reader: *mut xmlTextReader) -> c_int {
     unsafe { imp::xmlTextReaderIsValid(reader.cast()) }
 }
 
-pub unsafe fn xmlTextReaderSchemaValidate(
-    reader: *mut xmlTextReader,
-    xsd: *const c_char,
-) -> c_int {
+pub unsafe fn xmlTextReaderSchemaValidate(reader: *mut xmlTextReader, xsd: *const c_char) -> c_int {
     // SAFETY: the caller's promises are the callee's; only pointer types change.
     unsafe { imp::xmlTextReaderSchemaValidate(reader.cast(), xsd) }
 }

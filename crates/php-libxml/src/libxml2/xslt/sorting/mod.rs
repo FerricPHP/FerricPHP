@@ -44,9 +44,7 @@
 //! the locales it made.
 
 use crate::libxml2::abi::allocator::xmlFreeImpl;
-use crate::libxml2::abi::exports_xml2::{
-    xmlXPathCastStringToNumber, xmlXPathCastToString, xmlXPathFreeObject,
-};
+use crate::libxml2::abi::exports_xml2::xmlXPathCastStringToNumber;
 use crate::libxml2::abi::exports_xslt_avt::{xsltEvalAttrValueTemplate, xsltGetNsProp};
 use crate::libxml2::abi::exports_xslt_compile::_xsltElemPreComp;
 use crate::libxml2::abi::structs::*;
@@ -58,12 +56,9 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
-
-
 /// `XSLT_MAX_SORT` (xsltInternals.h): the most xsl:sort elements one
 /// instruction sorts by.
 pub(crate) const XSLT_MAX_SORT: usize = 15;
-
 
 /// Compile a sort specification from an xsl:sort instruction node.
 ///
@@ -502,8 +497,8 @@ unsafe fn gen_sort_key(
 
 // ── xsltutils.c xsltComputeSortResultInternal ───────────────────────────
 
-/// The value of `sort`'s select for `node` (its default `.`), as an
-/// object the caller frees; NULL when the evaluation fails.
+/// Hand the value of `sort`'s expression `select` for `node`, as a string,
+/// to `take`; None when the evaluation fails.
 ///
 /// # SAFETY
 ///
@@ -512,10 +507,12 @@ unsafe fn eval_sort_select(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     sort: *mut _xsltSort,
-) -> *mut _xmlXPathObject {
+    select: &crate::libxml2::xslt::plan::Expr,
+    take: impl FnOnce(&[u8]),
+) -> Option<()> {
     let xpath_ctxt = (*ctxt).xpathCtxt;
     if xpath_ctxt.is_null() {
-        return ptr::null_mut();
+        return None;
     }
     // Set the XPath context node to the node being compared so the sort
     // key expression (e.g. `select="title"`) evaluates per-node.
@@ -528,14 +525,9 @@ unsafe fn eval_sort_select(
         (*internal).context_node = node;
         (*internal).document = (*(*ctxt).document).doc;
     }
-    let select = if (*sort).select.is_null() {
-        c".".as_ptr().cast::<xmlChar>()
-    } else {
-        (*sort).select
-    };
     // xsltComputeSortResult: the xsl:sort element's comp->nsList.
-    let obj = crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*sort).inst, || {
-        crate::libxml2::abi::exports_xml2::xslt_eval_expression(select, xpath_ctxt)
+    let done = crate::libxml2::xslt::transform::with_in_scope_ns(ctxt, (*sort).inst, || {
+        select.string(xpath_ctxt, take)
     });
     (*xpath_ctxt).node = saved_node;
     (*xpath_ctxt).doc = saved_doc;
@@ -543,9 +535,8 @@ unsafe fn eval_sort_select(
         (*internal).context_node = saved_node;
         (*internal).document = saved_doc;
     }
-    obj
+    done
 }
-
 
 /// One node's sort key, upstream `results[i]`: the string value of the
 /// `select` expression (its collation key under a `lang`), or that string
@@ -592,6 +583,22 @@ unsafe fn compute_sort_keys(
         ((*internal).context_position, (*internal).context_size)
     };
     let size = c_int::try_from(len).unwrap_or(c_int::MAX);
+    // The select, `.` by default, from the plan of the xsl:sort.
+    let read = || {
+        Some(if (*sort).select.is_null() {
+            b".".to_vec()
+        } else {
+            cbytes((*sort).select).to_vec()
+        })
+    };
+    let (plan, own);
+    let select = if (*sort).inst.is_null() {
+        own = read().map(|text| crate::libxml2::xslt::plan::Expr::new(&text));
+        own.as_ref()
+    } else {
+        plan = crate::libxml2::xslt::plan::of(ctxt, (*sort).inst);
+        plan.expr(read)
+    };
     let mut keys = Vec::with_capacity(len);
     for i in 0..len {
         let node = *tab.add(i);
@@ -606,28 +613,28 @@ unsafe fn compute_sort_keys(
             (*internal).context_position = pos;
             (*internal).context_size = size;
         }
-        let obj = eval_sort_select(ctxt, node, sort);
-        if obj.is_null() {
+        let mut value = Vec::new();
+        let done = select.and_then(|select| {
+            eval_sort_select(ctxt, node, sort, select, |v| value.extend_from_slice(v))
+        });
+        if done.is_none() {
             (*ctxt).state = crate::libxml2::xslt::transform::XSLT_STATE_STOPPED;
             keys.push(None);
             continue;
         }
-        let value = xmlXPathCastToString(obj);
-        xmlXPathFreeObject(obj);
-        let mut bytes = cbytes(value).to_vec();
+        let mut bytes = value;
         if number {
-            if !value.is_null() {
-                xmlFreeImpl(value.cast());
-            }
             bytes.push(0);
             keys.push(Some(SortKey::Number(xmlXPathCastStringToNumber(
                 bytes.as_ptr(),
             ))));
             continue;
         }
-        if !locale.is_null() && !value.is_null() {
-            let key = gen_sort_key(ctxt, locale, value);
+        if !locale.is_null() {
+            bytes.push(0);
+            let key = gen_sort_key(ctxt, locale, bytes.as_ptr());
             if key.is_null() {
+                bytes.pop();
                 transform_error_msg(
                     ctxt,
                     ptr::null_mut(),
@@ -638,9 +645,6 @@ unsafe fn compute_sort_keys(
                 bytes = cbytes(key).to_vec();
                 xmlFreeImpl(key.cast());
             }
-        }
-        if !value.is_null() {
-            xmlFreeImpl(value.cast());
         }
         keys.push(Some(SortKey::Text(bytes)));
     }
@@ -781,4 +785,3 @@ pub unsafe fn xsltSortNodeSet(
         }
     }
 }
-

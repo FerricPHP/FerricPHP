@@ -573,7 +573,8 @@ impl Node {
         let mut out: Option<Vec<u8>> = None;
         for cur in intsubset.child_iter() {
             let s = crate::save::node_dump_output(ptr::null_mut(), cur, 0, false, None);
-            out.get_or_insert_with(Vec::new).extend_from_slice(&s);
+            out.get_or_insert_with(Vec::new)
+                .extend_from_slice(s.as_bytes());
         }
         Ok(out)
     }

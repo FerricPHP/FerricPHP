@@ -30,28 +30,21 @@ fn this_sxe(vm: &mut Vm, a: &Args) -> VmResult<SxeRef> {
     }
 }
 
-fn opt_bytes(a: &Args, n: usize) -> Option<Vec<u8>> {
+/// The `?string` argument `n`.
+fn opt_str(a: &Args, n: usize) -> Option<ZStr> {
     a.opt(n).map(|v| match v.into_owned() {
-        Owned::Str(s) => s.as_bytes().to_vec(),
-        _ => Vec::new(),
+        Owned::Str(s) => s,
+        _ => ZStr::empty(),
     })
-}
-
-fn bytes(a: &Args, n: usize) -> Vec<u8> {
-    a.str(n).as_bytes().to_vec()
-}
-
-fn str_value(b: Vec<u8>) -> Value {
-    Value::Str(ZStr::from(b))
 }
 
 /// `SimpleXMLElement::__construct()`.
 pub fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let data = bytes(a, 0);
+    let data = a.str(0);
     let options = a.int(1);
     let is_url = a.bool(2);
-    let ns = bytes(a, 3);
+    let ns = a.str(3);
     let is_prefix = a.bool(4);
     lent(vm, a, |_| {
         Sxe::construct(&st, &data, options, is_url, &ns, is_prefix)
@@ -62,26 +55,26 @@ pub fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `SimpleXMLElement::xpath()`.
 pub fn xpath(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let expr = bytes(a, 0);
+    let expr = a.str(0);
     lent(vm, a, |h| Sxe::xpath(&st, h, &expr))
 }
 
 /// `SimpleXMLElement::registerXPathNamespace()`.
 pub fn register_xpath_namespace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let (prefix, ns) = (bytes(a, 0), bytes(a, 1));
+    let (prefix, ns) = (a.str(0), a.str(1));
     lent(vm, a, |_| Sxe::register_xpath_namespace(&st, &prefix, &ns)).map(Value::Bool)
 }
 
 /// `SimpleXMLElement::asXML()` / `saveXML()`.
 pub fn as_xml(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let filename = opt_bytes(a, 0);
+    let filename = opt_str(a, 0);
     let plain_path = filename.as_ref().is_none_or(|f| !f.contains(&0));
     if st.is_modern_document() && plain_path {
         if let Some(xml) = modern_xml(vm, &st)? {
             return Ok(match filename {
-                None => str_value(xml),
+                None => Value::Str(xml),
                 Some(f) => {
                     use std::os::unix::ffi::OsStrExt;
                     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&f));
@@ -97,7 +90,7 @@ pub fn as_xml(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// through the document's handlers, i.e. DOM's spec-compliant serializer
 /// (which reconciles namespace declarations). The root element stands
 /// for the whole document. `None` falls back to libxml2's serializer.
-fn modern_xml(vm: &mut Vm, st: &SxeRef) -> VmResult<Option<Vec<u8>>> {
+fn modern_xml(vm: &mut Vm, st: &SxeRef) -> VmResult<Option<ZStr>> {
     let Some(node) = direct(vm, |_| Sxe::export_node(st))? else {
         return Ok(None);
     };
@@ -136,25 +129,25 @@ pub fn get_doc_namespaces(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `SimpleXMLElement::children()`.
 pub fn children(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let ns = opt_bytes(a, 0);
+    let ns = opt_str(a, 0);
     let is_prefix = a.bool(1);
-    direct(vm, |h| Sxe::children(&st, h, ns.as_deref(), is_prefix))
+    direct(vm, |h| Sxe::children(&st, h, ns.as_ref(), is_prefix))
 }
 
 /// `SimpleXMLElement::attributes()`.
 pub fn attributes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let ns = opt_bytes(a, 0);
+    let ns = opt_str(a, 0);
     let is_prefix = a.bool(1);
-    direct(vm, |h| Sxe::attributes(&st, h, ns.as_deref(), is_prefix))
+    direct(vm, |h| Sxe::attributes(&st, h, ns.as_ref(), is_prefix))
 }
 
 /// `SimpleXMLElement::addChild()`.
 pub fn add_child(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let qname = bytes(a, 0);
-    let value = opt_bytes(a, 1);
-    let ns = opt_bytes(a, 2);
+    let qname = a.str(0);
+    let value = opt_str(a, 1);
+    let ns = opt_str(a, 2);
     lent(vm, a, |h| {
         Sxe::add_child(&st, h, &qname, value.as_deref(), ns.as_deref())
     })
@@ -163,9 +156,9 @@ pub fn add_child(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `SimpleXMLElement::addAttribute()`.
 pub fn add_attribute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    let qname = bytes(a, 0);
-    let value = bytes(a, 1);
-    let ns = opt_bytes(a, 2);
+    let qname = a.str(0);
+    let value = a.str(1);
+    let ns = opt_str(a, 2);
     lent(vm, a, |h| {
         Sxe::add_attribute(&st, h, &qname, &value, ns.as_deref())
     })?;
@@ -175,7 +168,7 @@ pub fn add_attribute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `SimpleXMLElement::getName()`.
 pub fn get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    direct(vm, |_| Sxe::get_name(&st)).map(str_value)
+    direct(vm, |_| Sxe::get_name(&st)).map(Value::Str)
 }
 
 /// `SimpleXMLElement::__toString()`.
@@ -218,7 +211,7 @@ pub fn current(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `SimpleXMLElement::key()`.
 pub fn key(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = this_sxe(vm, a)?;
-    direct(vm, |h| Sxe::key(&st, h)).map(str_value)
+    direct(vm, |h| Sxe::key(&st, h)).map(Value::Str)
 }
 
 /// `SimpleXMLElement::next()`.
@@ -264,10 +257,10 @@ fn class_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Option<Rc<Class>>> {
 
 /// `simplexml_load_string()`.
 pub fn load_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let data = bytes(a, 0);
+    let data = a.str(0);
     let class = class_arg(vm, a, 1)?.map(|c| c.name.clone());
     let options = a.int(2);
-    let ns = bytes(a, 3);
+    let ns = a.str(3);
     let is_prefix = a.bool(4);
     lent(vm, a, |h| {
         Sxe::load_string(h, &data, class.as_ref(), options, &ns, is_prefix)
@@ -276,10 +269,10 @@ pub fn load_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `simplexml_load_file()`.
 pub fn load_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let filename = bytes(a, 0);
+    let filename = a.str(0);
     let class = class_arg(vm, a, 1)?.map(|c| c.name.clone());
     let options = a.int(2);
-    let ns = bytes(a, 3);
+    let ns = a.str(3);
     let is_prefix = a.bool(4);
     lent(vm, a, |h| {
         Sxe::load_file(h, &filename, class.as_ref(), options, &ns, is_prefix)

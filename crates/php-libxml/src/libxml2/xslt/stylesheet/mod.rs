@@ -92,7 +92,6 @@ use crate::libxml2::xml::tree::free_doc;
 use std::os::raw::c_void;
 use std::ptr;
 
-
 /// Create an empty stylesheet.
 ///
 /// Allocates a zero-initialized `_xsltStylesheet` and returns a pointer
@@ -458,9 +457,9 @@ pub(crate) enum StyleKind {
 ///
 /// The caller frees the result with `xsltFreeStylesheet`.
 fn stylesheet_create() -> *mut _xsltStylesheet {
-    let style = crate::libxml2::abi::allocator::xmlMallocZero(
-        core::mem::size_of::<_xsltStylesheet>(),
-    ) as *mut _xsltStylesheet;
+    let style =
+        crate::libxml2::abi::allocator::xmlMallocZero(core::mem::size_of::<_xsltStylesheet>())
+            as *mut _xsltStylesheet;
     if style.is_null() {
         return ptr::null_mut();
     }
@@ -510,6 +509,7 @@ pub unsafe fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
         return;
     }
     forget_tables(style as *const c_void);
+    crate::libxml2::xslt::plan::free(style);
     if !(*style).exclPrefixTab.is_null() {
         libc::free((*style).exclPrefixTab.cast());
         (*style).exclPrefixTab = ptr::null_mut();
@@ -721,12 +721,6 @@ pub(crate) unsafe fn parse_stylesheet_doc_as(
     }
     style
 }
-
-
-
-
-
-
 
 #[cfg(test)]
 pub(crate) unsafe fn xsltParseStylesheetMemory(

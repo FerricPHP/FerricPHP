@@ -95,6 +95,15 @@ pub(crate) fn attr_value(attr: N) -> Vec<u8> {
     unsafe { php_libxml::raw::tree::node_get_content(attr.p().cast()) }.unwrap_or_default()
 }
 
+/// The text of `n`'s only child when that is a text or CDATA node: what
+/// `xmlNodeGetContent` makes of an element, attribute or fragment `n`,
+/// without the buffer it assembles the text in.
+pub(crate) fn only_text(n: N) -> Option<&'static [u8]> {
+    let child = n.children()?;
+    let only = child.is_text_like() && child.next().is_none() && !child.content_ptr().is_null();
+    only.then(|| child.content())
+}
+
 /// `php_dom_get_content_into_zval`: `None` means "failure" (PHP returns
 /// NULL or "" depending on the caller).
 pub(crate) fn get_content(n: N) -> Option<Vec<u8>> {

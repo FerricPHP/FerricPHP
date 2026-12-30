@@ -448,25 +448,32 @@ pub unsafe fn xsltAttrListTemplateProcess(
             return ptr::null_mut();
         }
 
-        // Set the value.
-
-        // libxslt 1.1.39 xsltCompileAttr makes an attribute value with a
-        // brace an attribute value template; this port compiles none, so
-        // such a value is evaluated from its text.
-        let has_brace = !libc::strchr(value as *const c_char, b'{' as c_int).is_null()
-            || !libc::strchr(value as *const c_char, b'}' as c_int).is_null();
-        let text: *mut _xmlNode = if (*attr).psvi.is_null() && has_brace {
-            let value_avt = crate::libxml2::xslt::transform::eval_avt(ctxt, value);
-            let content: *mut xmlChar = if value_avt.is_null() {
-                xmlStrdup(c"".as_ptr() as *const xmlChar)
-            } else {
-                value_avt
+        // Set the value: xsltCompileAttr makes one with a brace an
+        // attribute value template, checked when the stylesheet was compiled
+        // (literal_attribute_templates in compiler/mod.rs).
+        let has_brace = !libc::strpbrk(value.cast(), c"{}".as_ptr()).is_null();
+        let text: *mut _xmlNode = if has_brace {
+            let Some(value) = crate::libxml2::xslt::transform::eval_literal_avt(ctxt, attr, value)
+            else {
+                let mut msg = b"Internal error: Failed to evaluate the AVT of attribute '".to_vec();
+                msg.extend_from_slice(
+                    crate::libxml2::abi::versioning::c_str_to_bytes((*attr).name.cast())
+                        .unwrap_or_default(),
+                );
+                msg.extend_from_slice(b"'.\n");
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ctxt,
+                    ptr::null_mut(),
+                    (*attr).parent,
+                    &msg,
+                );
+                (*ctxt).insert = old_insert;
+                return ptr::null_mut();
             };
-            new_attr_text_node(copy, content)
-        } else if (*attr).psvi.is_null() {
-            // No precompiled AVT: copy the value verbatim (upstream keeps
-            // the dictionary-owned string when internalized).
-
+            new_attr_text_node(copy, crate::libxml2::xml::string::bytes_to_xmlstr(&value))
+        } else {
+            // Copy the value verbatim (upstream keeps the dictionary-owned
+            // string when internalized).
             let content: *mut xmlChar = if (*ctxt).internalized != 0
                 && !(*target).doc.is_null()
                 && (*(*target).doc).dict == (*ctxt).dict
@@ -476,17 +483,6 @@ pub unsafe fn xsltAttrListTemplateProcess(
                 value as *mut xmlChar
             } else {
                 xmlStrdup(value)
-            };
-            new_attr_text_node(copy, content)
-        } else {
-            // Evaluate the precompiled AVT. In this engine the compiled
-            // tree stores AVT strings verbatim (see xsltEvalAVT), so the
-            // compiled form is a raw string.
-            let value_avt = xsltEvalAVT(ctxt, (*attr).psvi, (*attr).parent);
-            let content: *mut xmlChar = if value_avt.is_null() {
-                xmlStrdup(c"".as_ptr() as *const xmlChar)
-            } else {
-                value_avt
             };
             new_attr_text_node(copy, content)
         };
@@ -503,7 +499,6 @@ pub unsafe fn xsltAttrListTemplateProcess(
     (*ctxt).insert = old_insert;
     (*target).properties
 }
-
 
 /// Process the given string, allowing to pass a namespace mapping context,
 /// and return the new string value.
@@ -537,22 +532,11 @@ pub unsafe fn xsltAttrTemplateValueProcessNode(
     if *str == 0 {
         return crate::libxml2::xml::string::bytes_to_xmlstr(&[]);
     }
-    if inst.is_null() {
-        // Upstream xsltAttrTemplateValueProcess() passes a NULL @inst: the
-        // expressions are evaluated against the current context node with
-        // no extra namespace mapping.
-        return crate::libxml2::xslt::transform::eval_avt(ctxt, str);
-    }
-    // The expressions take their namespaces from @inst (the engine's XPath
-    // evaluation reads them from `ctxt->inst`) and keep the source context
-    // node, as upstream's xmlGetNsList(inst->doc, inst) does.
-    let saved_inst = (*ctxt).inst;
-    (*ctxt).inst = inst;
-    let ret = crate::libxml2::xslt::transform::eval_avt(ctxt, str);
-    (*ctxt).inst = saved_inst;
-    ret
+    // Upstream xsltAttrTemplateValueProcess() passes a NULL @inst: the
+    // expressions are evaluated against the current context node with no
+    // namespaces but the registered ones.
+    crate::libxml2::xslt::transform::eval_avt(ctxt, str, inst)
 }
-
 
 /// Evaluate a precompiled attribute value template.
 ///
@@ -592,7 +576,7 @@ pub unsafe fn xsltEvalAVT(
     if ctxt.is_null() || avt.is_null() || node.is_null() {
         return ptr::null_mut();
     }
-    crate::libxml2::xslt::transform::eval_avt(ctxt, avt as *const xmlChar)
+    crate::libxml2::xslt::transform::eval_avt(ctxt, avt as *const xmlChar, node)
 }
 
 /// Evaluate an attribute value template of an attribute on a stylesheet
@@ -693,7 +677,6 @@ pub unsafe fn xsltEvalStaticAttrValueTemplate(
     ret
 }
 
-
 // R-000160: upstream 1.1.45 xsltFreeAVTList frees xsltAttrVT lists this engine
 // never allocates (AVTs are plain strings owned by the stylesheet doc); the
 // empty body is the oracle observable behavior, not a stub.
@@ -701,7 +684,6 @@ pub unsafe fn xsltEvalStaticAttrValueTemplate(
 // ═══════════════════════════════════════════════════════════════════════════════
 // Namespace helpers (namespaces.c / xsltutils.c)
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /// Search and get the value of an attribute anchored in the namespace
 /// specified, or with no namespace when the element is in that namespace.
@@ -821,7 +803,6 @@ pub unsafe fn xsltGetNamespace(
     }
     xsltGetSpecialNamespace(ctxt, cur, uri, (*ns).prefix, out)
 }
-
 
 /// Find a matching (prefix and ns-name) ns-declaration for the requested
 /// `nsName` and `nsPrefix` in the result tree. If none is found a new
@@ -1059,7 +1040,6 @@ unsafe fn xslt_declare_new_prefix(
         }
     }
 }
-
 
 /// Copy a namespace list. If `node` is non-NULL the new namespaces are
 /// added automatically. This handles namespace aliases.
@@ -1312,7 +1292,6 @@ unsafe fn not_bound_error(
     );
 }
 
-
 /// Copy a text string: add `string` to a newly created or an existent text
 /// node child of `target`.
 ///
@@ -1338,6 +1317,22 @@ pub unsafe fn xsltCopyTextString(
     if string.is_null() {
         return ptr::null_mut();
     }
+    let string = core::ffi::CStr::from_ptr(string.cast()).to_bytes();
+    copy_text_bytes(ctxt, target, string, noescape != 0)
+}
+
+/// [`xsltCopyTextString`] for a string without a terminator.
+///
+/// # SAFETY
+///
+/// - `ctxt` and `target` must be valid or NULL; `string` is no part of
+///   `target`.
+pub(crate) unsafe fn copy_text_bytes(
+    ctxt: *mut _xsltTransformContext,
+    target: *mut _xmlNode,
+    string: &[u8],
+    noescape: bool,
+) -> *mut _xmlNode {
     // Defensive: upstream dereferences @ctxt unconditionally (crash on
     // NULL); returning NULL keeps the Rust build free of UB.
     if ctxt.is_null() {
@@ -1349,7 +1344,8 @@ pub unsafe fn xsltCopyTextString(
     }
 
     // Handle coalescing of text nodes here.
-    let len = xmlStrlen(string);
+    let len = c_int::try_from(string.len()).unwrap_or(c_int::MAX);
+    let string = string.as_ptr();
     let cdata_section = (*ctxt).type_ == XSLT_OUTPUT_XML
         && !(*ctxt).style.is_null()
         && !(*(*ctxt).style).cdataSection.is_null()
@@ -1375,7 +1371,7 @@ pub unsafe fn xsltCopyTextString(
             return xslt_add_text_string(ctxt, (*target).last, string, len);
         }
         copy = xmlNewCDataBlock((*ctxt).output, string, len);
-    } else if noescape != 0 {
+    } else if noescape {
         // Process "disable-output-escaping".
         if !target.is_null()
             && !(*target).last.is_null()
@@ -1517,8 +1513,6 @@ pub(crate) unsafe fn xslt_add_text_string(
 // String / QName utilities (xsltutils.c, xslt.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
-
 /// Analyze `*name`; if the name contains a prefix, search the associated
 /// namespace in scope for it. `*name` is replaced with the NCName (the old
 /// value being freed). Errors in the prefix lookup are signalled by setting
@@ -1537,10 +1531,7 @@ pub(crate) unsafe fn xslt_add_text_string(
 ///
 /// - `node` must be a valid node or NULL.
 /// - `name` must be a valid `xmlChar **` or NULL.
-pub unsafe fn xsltGetQNameURI(
-    node: *mut _xmlNode,
-    name: *mut *mut xmlChar,
-) -> *const xmlChar {
+pub unsafe fn xsltGetQNameURI(node: *mut _xmlNode, name: *mut *mut xmlChar) -> *const xmlChar {
     if name.is_null() {
         return ptr::null();
     }
@@ -1599,7 +1590,6 @@ pub unsafe fn xsltGetQNameURI(
     xmlFreeImpl(qname as *mut c_void);
     (*ns).href
 }
-
 
 /// Read one UTF-8 char from `utf` (copied from libxml2
 /// `xmlGetUTF8Char()`).
@@ -1684,4 +1674,3 @@ unsafe fn error_utf8(len: *mut c_int) -> c_int {
     }
     -1
 }
-

@@ -1,0 +1,1233 @@
+== <x a="{}" b="{$u}"/><y/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+== <x b="{$u}" a="{}"/><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element x
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'b'.
+== <x b="1{" a="}"/> 
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+== <x b="}" a="1{" c="{a+}"/> 
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '}'.
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '{'.
+  Invalid expression
+  compilation error: file / line 1 element x
+  Attribute 'c': Failed to compile the expression 'a+' in the AVT.
+== <x b="1{"/><xsl:value-of select="a+"/><x b="2{"/> 
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '{'.
+  Invalid expression
+  compilation error: file / line 1 element value-of
+  xsl:value-of : could not compile select expression 'a+'
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '{'.
+== <xsl:value-of select="a+"/><x b="2{"/><xsl:for-each/> <xsl:template match="b"><z q="{"/></xsl:template><xsl:key name="k"/>
+bool(false)
+  compilation error: file / line 1 element z
+  Attribute 'q': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element key
+  xsl:key : error missing match
+  Invalid expression
+  compilation error: file / line 1 element value-of
+  xsl:value-of : could not compile select expression 'a+'
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element for-each
+  xsl:for-each : select is missing
+== <x b="2{"/> <x xmlns="u" b="3{"/><xsl:variable name="v"><y b="4{"/></xsl:variable><xsl:key name="k"/>
+bool(false)
+  xmlns: URI u is not absolute
+  compilation error: file / line 1 element y
+  Attribute 'b': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element key
+  xsl:key : error missing match
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '{'.
+== <x b="2{" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xsl:use-attribute-sets="{" xsl:foo="{"><y b="5{"/></x> 
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element x
+  Attribute 'use-attribute-sets': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element x
+  Attribute 'foo': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element y
+  Attribute 'b': The AVT has an unmatched '{'.
+== <xsl:if test="{"><y b="5{"/></xsl:if> 
+bool(false)
+  Invalid expression
+  compilation error: file / line 1 element if
+  xsl:if : could not compile test expression '{'
+  compilation error: file / line 1 element y
+  Attribute 'b': The AVT has an unmatched '{'.
+== <x a="{a}}b"/> 
+bool(true)
+string(40) "<?xml version="1.0"?>
+<o><x a="A"/></o>
+"
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+== <x a="{a}b}"/> 
+bool(true)
+string(40) "<?xml version="1.0"?>
+<o><x a="A"/></o>
+"
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+== <x a="}{a}"/> 
+bool(true)
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+== <x a="}}{a}"/> 
+bool(true)
+string(41) "<?xml version="1.0"?>
+<o><x a="}A"/></o>
+"
+== <x a="{{"/> 
+bool(true)
+string(40) "<?xml version="1.0"?>
+<o><x a="{"/></o>
+"
+== <x a="{{}"/> 
+bool(true)
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+== <x a="{}{}{a}"/> 
+bool(true)
+string(40) "<?xml version="1.0"?>
+<o><x a="A"/></o>
+"
+== <x a="{ }"/> 
+bool(false)
+  Invalid expression
+  compilation error: file / line 1 element x
+  Attribute 'a': Failed to compile the expression ' ' in the AVT.
+== <x a="{ {}"/> 
+bool(false)
+  Invalid expression
+  compilation error: file / line 1 element x
+  Attribute 'a': Failed to compile the expression ' {' in the AVT.
+== <x a="{{}}"/> 
+bool(true)
+string(41) "<?xml version="1.0"?>
+<o><x a="{}"/></o>
+"
+== <xsl:element name="e{a}}b"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'eA}b' is not a valid QName.
+== <xsl:element name="e{a}b}"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'eAb}' is not a valid QName.
+== <xsl:element name="e}{a}"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'e}A' is not a valid QName.
+== <xsl:element name="e}}{a}"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'e}A' is not a valid QName.
+== <xsl:element name="{{"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The effective name '{' is not a valid QName.
+== <xsl:element name="e{{}"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'e{}' is not a valid QName.
+== <xsl:element name="e{}{}{a}"/> 
+bool(true)
+bool(false)
+  Invalid expression
+  Invalid expression
+== <xsl:element name="e{ }"/> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:element name="e{ {}"/> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:element name="e{a"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'e{a' is not a valid QName.
+== <xsl:element name="e{}"/> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:element name="e}"/> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The value 'e}' of the attribute 'name' is not a valid QName.
+== <xsl:element name="e}}"/> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The value 'e}}' of the attribute 'name' is not a valid QName.
+== <xsl:element name="e{$u}x"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:element name="e{a+}"/> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:attribute name="e{a}}b"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The effective name 'eA}b' is not a valid QName.
+== <xsl:attribute name="{{"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The effective name '{' is not a valid QName.
+== <xsl:attribute name="e{ }"/> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:attribute name="e{a"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The effective name 'e{a' is not a valid QName.
+== <xsl:attribute name="e}"/> 
+bool(false)
+  compilation error: file / line 1 element attribute
+  xsl:attribute: The value 'e}' of the attribute 'name' is not a valid QName.
+== <xsl:attribute name="e}}"/> 
+bool(false)
+  compilation error: file / line 1 element attribute
+  xsl:attribute: The value 'e}}' of the attribute 'name' is not a valid QName.
+== <xsl:attribute name="e{$u}x"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:processing-instruction name="e{a}}b"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element processing-instruction
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+== <xsl:processing-instruction name="e{ }"/> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:processing-instruction name="e{a"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element processing-instruction
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+== <xsl:processing-instruction name="e}"/> 
+bool(true)
+string(36) "<?xml version="1.0"?>
+<o><?e}?></o>
+"
+== <xsl:processing-instruction name="e}}"/> 
+bool(true)
+string(37) "<?xml version="1.0"?>
+<o><?e}}?></o>
+"
+== <xsl:processing-instruction name="e{$u}x"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element processing-instruction
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:processing-instruction name="x:e"/> 
+bool(true)
+string(37) "<?xml version="1.0"?>
+<o><?x:e?></o>
+"
+== <xsl:element name="p:e" namespace="{a}}b"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+== <xsl:element name="p:e" namespace="{a"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+== <xsl:element name="p:e" namespace="}"/> 
+bool(true)
+string(48) "<?xml version="1.0"?>
+<o><p:e xmlns:p="}"/></o>
+"
+== <xsl:element name="p:e" namespace="}}"/> 
+bool(true)
+string(49) "<?xml version="1.0"?>
+<o><p:e xmlns:p="}}"/></o>
+"
+== <xsl:element name="p:e" namespace="{$u}x"/> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:element name="p:e" namespace="{{"/> 
+bool(true)
+string(48) "<?xml version="1.0"?>
+<o><p:e xmlns:p="{"/></o>
+"
+== <x a="a{}b}" b="1"><z/><xsl:message>M</xsl:message></x><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+  M
+  M
+== <x a="x{a}y}" b="1"><z/><xsl:message>M</xsl:message></x><xsl:message>M</xsl:message> 
+bool(true)
+string(54) "<?xml version="1.0"?>
+<o><x a="xA" b="1"><z/></x></o>
+"
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  M
+  M
+== <x a="{}" b="1"><z/><xsl:message>M</xsl:message></x><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+  M
+  M
+== <x a="a{}" b="1"><z/><xsl:message>M</xsl:message></x><xsl:message>M</xsl:message> 
+bool(true)
+string(53) "<?xml version="1.0"?>
+<o><x a="a" b="1"><z/></x></o>
+"
+  M
+  M
+== <x a="}" b="1"><z/><xsl:message>M</xsl:message></x><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+  M
+  M
+== <x a="{a}{$u}" b="1"><z/><xsl:message>M</xsl:message></x><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element x
+  Variable 'u' has not been declared.
+  Undefined variable
+== <x a="}" b="{$u}"/><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+  M
+== <x a="{a}}" b="}"><xsl:attribute name="c">1</xsl:attribute></x> 
+bool(true)
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  compilation error: file / line 1 element x
+  Attribute 'b': The AVT has an unmatched '}'.
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'b'.
+== <xsl:element name="e{a}}x}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'eA}x}' is not a valid QName.
+  M
+== <xsl:attribute name="e{a}}x}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element attribute
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The effective name 'eA}x}' is not a valid QName.
+  M
+== <xsl:processing-instruction name="e{a}}x}">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element processing-instruction
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  runtime error: file / line 1 element processing-instruction
+  xsltAttrTemplateValueProcessNode: unmatched '}'
+  M
+== <xsl:element name="{$u}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element element
+  xsl:element: The attribute 'name' is missing.
+== <xsl:attribute name="{$u}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The attribute 'name' is missing.
+== <xsl:processing-instruction name="{$u}">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element processing-instruction
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element processing-instruction
+  xsl:processing-instruction : name is missing
+== <xsl:element name="{}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+  runtime error: file / line 1 element element
+  xsl:element: The attribute 'name' is missing.
+== <xsl:attribute name="{}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The attribute 'name' is missing.
+== <xsl:processing-instruction name="{}">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+  runtime error: file / line 1 element processing-instruction
+  xsl:processing-instruction : name is missing
+== <xsl:element name="{ }">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+  runtime error: file / line 1 element element
+  xsl:element: The attribute 'name' is missing.
+== <xsl:attribute name="{ }">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The attribute 'name' is missing.
+== <xsl:processing-instruction name="{ }">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+  runtime error: file / line 1 element processing-instruction
+  xsl:processing-instruction : name is missing
+== <xsl:element name="{b/c}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The effective name '' is not a valid QName.
+  M
+== <xsl:attribute name="{b/c}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The effective name '' is not a valid QName.
+  M
+== <xsl:processing-instruction name="{b/c}">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+string(36) "<?xml version="1.0"?>
+<o><? v?></o>
+"
+  M
+== <xsl:element name="a:{b}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The QName 'a:B' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+  M
+== <xsl:attribute name="a:{b}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The QName 'a:B' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+  M
+== <xsl:processing-instruction name="a:{b}">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+string(39) "<?xml version="1.0"?>
+<o><?a:B v?></o>
+"
+  M
+== <xsl:element name="e{a">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element element
+  xsl:element: The effective name 'e{a' is not a valid QName.
+  M
+== <xsl:attribute name="e{a">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element attribute
+  xsl:attribute: The effective name 'e{a' is not a valid QName.
+  M
+== <xsl:processing-instruction name="e{a">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element processing-instruction
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  M
+== <xsl:element name="e{}z">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:attribute name="e{}z">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:processing-instruction name="e{}z">v</xsl:processing-instruction><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:element name="p:e" namespace="{$u}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:element name="p:e" namespace="{a+}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:element name="p:e" namespace="{b/c}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+string(38) "<?xml version="1.0"?>
+<o><e>v</e></o>
+"
+  M
+== <xsl:element name="p:e" namespace="{a">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  M
+== <xsl:attribute name="p:e" namespace="{$u}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:attribute name="p:e" namespace="{a+}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:attribute name="p:e" namespace="{b/c}">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+string(33) "<?xml version="1.0"?>
+<o e="v"/>
+"
+  M
+== <xsl:attribute name="p:e" namespace="{a">v</xsl:attribute><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  M
+== <xsl:for-each select="*"><xsl:sort select="." order="{a"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element sort
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element sort
+  xsltDoSortFunction: invalid value {a for order
+  M
+== <xsl:for-each select="*"><xsl:sort select="." data-type="{a"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element sort
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element sort
+  xsltDoSortFunction: no support for data-type = {a
+  M
+== <xsl:for-each select="*"><xsl:sort select="." lang="{a"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element sort
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  M
+== <xsl:for-each select="*"><xsl:sort select="." case-order="{a"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  M
+== <xsl:for-each select="*"><xsl:sort select="." order="{$u}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element for-each
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:for-each select="*"><xsl:sort select="." data-type="{$u}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element for-each
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:for-each select="*"><xsl:sort select="." lang="{$u}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element for-each
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:for-each select="*"><xsl:sort select="." case-order="{$u}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  M
+== <xsl:for-each select="*"><xsl:sort select="." order="descend{b/c}ing"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>BA</o>
+"
+  M
+== <xsl:for-each select="*"><xsl:sort select="." data-type="descend{b/c}ing"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element sort
+  xsltDoSortFunction: no support for data-type = descending
+  M
+== <xsl:for-each select="*"><xsl:sort select="." lang="descend{b/c}ing"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  M
+== <xsl:for-each select="*"><xsl:sort select="." case-order="descend{b/c}ing"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  M
+== <xsl:for-each select="*"><xsl:sort select="." order="}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  compilation error: file / line 1 element sort
+  xsltSortComp: invalid value } for order
+  M
+== <xsl:for-each select="*"><xsl:sort select="." data-type="}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  compilation error: file / line 1 element sort
+  xsltSortComp: no support for data-type = }
+  M
+== <xsl:for-each select="*"><xsl:sort select="." lang="}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  M
+== <xsl:for-each select="*"><xsl:sort select="." case-order="}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  compilation error: file / line 1 element sort
+  xsltSortComp: invalid value (null) for order
+  M
+== <xsl:for-each select="*"><xsl:sort select="." order="{a+}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:for-each select="*"><xsl:sort select="." data-type="{a+}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:for-each select="*"><xsl:sort select="." lang="{a+}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:for-each select="*"><xsl:sort select="." case-order="{a+}"/><xsl:value-of select="."/></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>AB</o>
+"
+  M
+== <xsl:element name="e" use-attribute-sets="{a">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element element
+  The name '{a' in use-attribute-sets is not a valid QName.
+  M
+== <xsl:element name="e" use-attribute-sets="{$u}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:element name="e" use-attribute-sets="{b/c}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+string(38) "<?xml version="1.0"?>
+<o><e>v</e></o>
+"
+  M
+== <xsl:element name="e" use-attribute-sets="}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  The name '}' in use-attribute-sets is not a valid QName.
+  M
+== <xsl:element name="e" use-attribute-sets="{a+}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Invalid expression
+== <xsl:element name="a:b">v</xsl:element><xsl:message>M</xsl:message> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The prefixed QName 'a:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="xmlns:b">v</xsl:element><xsl:message>M</xsl:message> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The prefixed QName 'xmlns:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="xml:b">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+string(27) "<?xml version="1.0"?>
+<o/>
+"
+  M
+== <xsl:element name="{'xml:b'}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+string(46) "<?xml version="1.0"?>
+<o><xml:b>v</xml:b></o>
+"
+  M
+== <xsl:element name="{'a:b'}" namespace="">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+string(38) "<?xml version="1.0"?>
+<o><b>v</b></o>
+"
+  M
+== <xsl:element name="{'a:b'}" namespace="{b/c}">v</xsl:element><xsl:message>M</xsl:message> 
+bool(true)
+string(38) "<?xml version="1.0"?>
+<o><b>v</b></o>
+"
+  M
+== <xsl:choose><xsl:when xmlns:q="u" test="q:x or true()">w</xsl:when></xsl:choose><xsl:message>M</xsl:message> 
+bool(true)
+string(31) "<?xml version="1.0"?>
+<o>w</o>
+"
+  M
+== <xsl:choose><xsl:when test="q:x or true()">w</xsl:when></xsl:choose><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  Undefined namespace prefix
+== <xsl:for-each select="a|b"><xsl:if test="position()=last()">w</xsl:if></xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+string(31) "<?xml version="1.0"?>
+<o>w</o>
+"
+  M
+== <xsl:apply-templates select="a"><xsl:sort select="q:z"/></xsl:apply-templates><xsl:message>M</xsl:message> 
+bool(true)
+string(31) "<?xml version="1.0"?>
+<o>A</o>
+"
+  M
+== <xsl:call-template name="zz"/><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element call-template
+  The called template 'zz' was not found.
+  M
+== <xsl:value-of select="$u"/><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element value-of
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element value-of
+  XPath evaluation returned no result.
+== <xsl:copy-of select="$u"/><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element copy-of
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:if test="$u">x</xsl:if><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element if
+  Variable 'u' has not been declared.
+  Undefined variable
+== <xsl:variable name="z" select="$u"/><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element variable
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element variable
+  Failed to evaluate the expression of variable 'z'.
+== <xsl:for-each select="3">x</xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element for-each
+  The 'select' expression does not evaluate to a node set.
+  M
+== <xsl:for-each select="$u">x</xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element for-each
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element for-each
+  Failed to evaluate the 'select' expression.
+== <xsl:apply-templates select="3"/><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element apply-templates
+  The 'select' expression did not evaluate to a node set.
+== <xsl:apply-templates select="b[generate-id()=generate-id(current()/b)]"/><xsl:message>M</xsl:message> 
+bool(true)
+string(31) "<?xml version="1.0"?>
+<o>B</o>
+"
+  M
+== <xsl:value-of select="count(*[document('',.)])"/><xsl:message>M</xsl:message> 
+bool(true)
+string(31) "<?xml version="1.0"?>
+<o>2</o>
+"
+  M
+== <xsl:variable name="v"><p>1</p></xsl:variable><xsl:for-each select="$v">x</xsl:for-each><xsl:message>M</xsl:message> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element for-each
+  The 'select' expression does not evaluate to a node set.
+  M
+== <xsl:variable name="v"><p>1</p></xsl:variable><xsl:value-of select="$v"/><xsl:if test="$v">y</xsl:if><xsl:message>M</xsl:message> 
+bool(true)
+string(32) "<?xml version="1.0"?>
+<o>1y</o>
+"
+  M
+== <xsl:apply-templates select="//text()"/><xsl:message>M</xsl:message> <xsl:template match="a[1]/text()">[<xsl:value-of select="position()"/>]</xsl:template><xsl:template match="b[last()]/text()">(<xsl:value-of select="position()"/>)</xsl:template>
+bool(true)
+string(36) "<?xml version="1.0"?>
+<o>[1](2)</o>
+"
+  M
+== <xsl:element name="xmlfoo:b">v</xsl:element> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The prefixed QName 'xmlfoo:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="xmlfoo:b" namespace="u">v</xsl:element> 
+bool(true)
+string(27) "<?xml version="1.0"?>
+<o/>
+"
+== <xsl:element name="{'xmlfoo:b'}" namespace="u">v</xsl:element> 
+bool(true)
+string(69) "<?xml version="1.0"?>
+<o><xmlfoo:b xmlns:xmlfoo="u">v</xmlfoo:b></o>
+"
+== <xsl:element name="{'xmlfoo:b'}">v</xsl:element> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The QName 'xmlfoo:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="XML:b">v</xsl:element> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The prefixed QName 'XML:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="XML:b" namespace="u">v</xsl:element> 
+bool(true)
+string(27) "<?xml version="1.0"?>
+<o/>
+"
+== <xsl:element name="{'XML:b'}" namespace="u">v</xsl:element> 
+bool(true)
+string(60) "<?xml version="1.0"?>
+<o><XML:b xmlns:XML="u">v</XML:b></o>
+"
+== <xsl:element name="{'XML:b'}">v</xsl:element> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The QName 'XML:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="xmlns:b">v</xsl:element> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The prefixed QName 'xmlns:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="xmlns:b" namespace="u">v</xsl:element> 
+bool(true)
+string(27) "<?xml version="1.0"?>
+<o/>
+"
+== <xsl:element name="{'xmlns:b'}" namespace="u">v</xsl:element> 
+bool(true)
+string(63) "<?xml version="1.0"?>
+<o><ns_1:b xmlns:ns_1="u">v</ns_1:b></o>
+"
+== <xsl:element name="{'xmlns:b'}">v</xsl:element> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The QName 'xmlns:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="xm:b">v</xsl:element> 
+bool(false)
+  compilation error: file / line 1 element element
+  xsl:element: The prefixed QName 'xm:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:element name="xm:b" namespace="u">v</xsl:element> 
+bool(true)
+string(57) "<?xml version="1.0"?>
+<o><xm:b xmlns:xm="u">v</xm:b></o>
+"
+== <xsl:element name="{'xm:b'}" namespace="u">v</xsl:element> 
+bool(true)
+string(57) "<?xml version="1.0"?>
+<o><xm:b xmlns:xm="u">v</xm:b></o>
+"
+== <xsl:element name="{'xm:b'}">v</xsl:element> 
+bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsl:element: The QName 'xm:b' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+== <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:q="urn:q" extension-element-prefixes="q"><xsl:template match="/r"><q:z a="{" b="}"><y c="{"/><xsl:fallback><y d="{"/></xsl:fallback></q:z></xsl:template></xsl:stylesheet>
+bool(false)
+  compilation error: file / line 1 element y
+  Attribute 'c': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element y
+  Attribute 'd': The AVT has an unmatched '{'.
+== <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:q="urn:q" extension-element-prefixes="q"><xsl:template match="/r"><q:z a="{}" b="}"><xsl:fallback><y d="1"/></xsl:fallback></q:z></xsl:template></xsl:stylesheet>
+bool(true)
+string(33) "<?xml version="1.0"?>
+<y d="1"/>
+"
+== <x xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xsl:version="1.0" a="{"><y b="}"/></x>
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element y
+  Attribute 'b': The AVT has an unmatched '}'.
+== <x xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xsl:version="1.0" a="{'}'}"><y b="{/r/a}"/></x>
+bool(true)
+string(46) "<?xml version="1.0"?>
+<x a="}"><y b="A"/></x>
+"
+== <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:f="http://exslt.org/functions" xmlns:m="urn:m" extension-element-prefixes="f"><f:function name="m:g"><y b="{"/><f:result select="1"/></f:function><xsl:template match="/r"/></xsl:stylesheet>
+bool(false)
+  compilation error: file / line 1 element y
+  Attribute 'b': The AVT has an unmatched '{'.
+== <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:attribute-set name="s"><xsl:attribute name="a"><y b="{"/></xsl:attribute></xsl:attribute-set><xsl:param name="p"><y b="}"/></xsl:param><xsl:template match="/r"><x xmlns:k="{" xsl:z="}" k:l="{a}"/></xsl:template></xsl:stylesheet>
+bool(false)
+  xmlns:k: '{' is not a valid URI
+  compilation error: file / line 1 element y
+  Attribute 'b': The AVT has an unmatched '{'.
+  compilation error: file / line 1 element y
+  Attribute 'b': The AVT has an unmatched '}'.
+  compilation error: file / line 1 element x
+  Attribute 'z': The AVT has an unmatched '}'.
+== <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/r"><xsl:foo z="{"/><x a="{&#65;}&#x20AC;{a}"/><xsl:for-each select="a"><x p="{position()}/{last()}{../b}" xmlns:n="urn:n" n:q="{name()}"/></xsl:for-each></xsl:template></xsl:stylesheet>
+bool(true)
+string(78) "<?xml version="1.0"?>
+<x a="&#x20AC;A"/><x xmlns:n="urn:n" p="1/1B" n:q="a"/>
+"
+  compilation error: file / line 1 element foo
+  xsltStylePreCompute: unknown xsl:foo
+  xsltApplySequenceConstructor: foo was not compiled
+-- value templates
+== lre {'}'}: bool(true)
+string(40) "<?xml version="1.0"?>
+<o><x a="}"/></o>
+"
+== name {'}'}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {"}"}x: bool(true)
+string(41) "<?xml version="1.0"?>
+<o><x a="}x"/></o>
+"
+== name {"}"}x: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {}: bool(true)
+bool(false)
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+== name {}: bool(true)
+bool(false)
+  Invalid expression
+== lre a{}b: bool(true)
+string(41) "<?xml version="1.0"?>
+<o><x a="ab"/></o>
+"
+== name a{}b: bool(true)
+bool(false)
+  Invalid expression
+== lre a}b: bool(true)
+bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '}'.
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+== name a}b: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre a{b: bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '{'.
+== name a{b: bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {{a}}: bool(true)
+string(42) "<?xml version="1.0"?>
+<o><x a="{a}"/></o>
+"
+== name {{a}}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {{{a}}}: bool(true)
+string(42) "<?xml version="1.0"?>
+<o><x a="{A}"/></o>
+"
+== name {{{a}}}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre }}: bool(true)
+string(40) "<?xml version="1.0"?>
+<o><x a="}"/></o>
+"
+== name }}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {a}{b}: bool(true)
+string(41) "<?xml version="1.0"?>
+<o><x a="AB"/></o>
+"
+== name {a}{b}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {a/: bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '{'.
+== name {a/: bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {a+}: bool(false)
+  Invalid expression
+  compilation error: file / line 1 element x
+  Attribute 'a': Failed to compile the expression 'a+' in the AVT.
+== name {a+}: bool(true)
+bool(false)
+  Invalid expression
+== lre {'a}': bool(false)
+  compilation error: file / line 1 element x
+  Attribute 'a': The AVT has an unmatched '{'.
+== name {'a}': bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  xsltAttrTemplateValueProcessNode: unmatched '{'
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre : bool(true)
+string(39) "<?xml version="1.0"?>
+<o><x a=""/></o>
+"
+== name : bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {1}{'x'}: bool(true)
+string(41) "<?xml version="1.0"?>
+<o><x a="1x"/></o>
+"
+== name {1}{'x'}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {$v}: bool(true)
+string(40) "<?xml version="1.0"?>
+<o><x a="7"/></o>
+"
+== name {$v}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+== lre {$u}: bool(true)
+bool(false)
+  runtime error: file / line 1 element x
+  Variable 'u' has not been declared.
+  Undefined variable
+  runtime error: file / line 1 element x
+  Internal error: Failed to evaluate the AVT of attribute 'a'.
+== name {$u}: bool(true)
+bool(false)
+  runtime error: file / line 1 element element
+  Variable 'u' has not been declared.
+  Undefined variable
+== lre {concat('{',a,'}')}: bool(true)
+string(42) "<?xml version="1.0"?>
+<o><x a="{A}"/></o>
+"
+== name {concat('{',a,'}')}: bool(true)
+bool(false)
+  runtime error: file / line 1 element attribute
+  xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+-- instructions
+valueof: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 0Item 1Item 2Item 3Item 4Item 5Item 6Item 7</r>
+literal: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><b class="x">t</b><b class="x">t</b><b class="x">t</b><b class="x">t</b><b class="x">t</b><b class="x">t</b><b class="x">t</b><b class="x">t</b></r>
+literalns: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><q:b q:class="x"><c/></q:b><q:b q:class="x"><c/></q:b><q:b q:class="x"><c/></q:b><q:b q:class="x"><c/></q:b><q:b q:class="x"><c/></q:b><q:b q:class="x"><c/></q:b><q:b q:class="x"><c/></q:b><q:b q:class="x"><c/></q:b></r>
+avt: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><b class="0-Item 0"/><b class="1-Item 1"/><b class="2-Item 2"/><b class="3-Item 3"/><b class="4-Item 4"/><b class="5-Item 5"/><b class="6-Item 6"/><b class="7-Item 7"/></r>
+text: <?xml version="1.0"?>
+<r xmlns:q="urn:q">abcabcabcabcabcabcabcabc</r>
+number: <?xml version="1.0"?>
+<r xmlns:q="urn:q">12345678</r>
+numberpos: <?xml version="1.0"?>
+<r xmlns:q="urn:q">1. 2. 3. 4. 5. 6. 7. 8. </r>
+position: <?xml version="1.0"?>
+<r xmlns:q="urn:q">1,2,3,4,5,6,7,8</r>
+var: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 0Item 1Item 2Item 3Item 4Item 5Item 6Item 7</r>
+varrvt: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 0xItem 1xItem 2xItem 3xItem 4xItem 5xItem 6xItem 7x</r>
+call: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 01Item 11Item 21Item 31Item 41Item 51Item 61Item 71</r>
+recurse: <?xml version="1.0"?>
+<r xmlns:q="urn:q">xxxxxxxx</r>
+copyof: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><item id="0"><name>Item 0</name><price>0</price><cat>c0</cat></item><item id="1"><name>Item 1</name><price>1.5</price><cat>c1</cat></item><item id="2"><name>Item 2</name><price>3</price><cat>c2</cat></item><item id="3"><name>Item 3</name><price>4.5</price><cat>c3</cat></item><item id="4"><name>Item 4</name><price>6</price><cat>c4</cat></item><item id="5"><name>Item 5</name><price>7.5</price><cat>c0</cat></item><item id="6"><name>Item 6</name><price>9</price><cat>c1</cat></item><item id="7"><name>Item 7</name><price>10.5</price><cat>c2</cat></item></r>
+copyofeach: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><name>Item 0</name><price>0</price><cat>c0</cat><name>Item 1</name><price>1.5</price><cat>c1</cat><name>Item 2</name><price>3</price><cat>c2</cat><name>Item 3</name><price>4.5</price><cat>c3</cat><name>Item 4</name><price>6</price><cat>c4</cat><name>Item 5</name><price>7.5</price><cat>c0</cat><name>Item 6</name><price>9</price><cat>c1</cat><name>Item 7</name><price>10.5</price><cat>c2</cat></r>
+element: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><k0 z="1"/><k1 z="1"/><k2 z="1"/><k3 z="1"/><k4 z="1"/><k5 z="1"/><k6 z="1"/><k7 z="1"/></r>
+elementns: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><k xmlns="urn:z0"/><k xmlns="urn:z1"/><k xmlns="urn:z2"/><k xmlns="urn:z3"/><k xmlns="urn:z4"/><k xmlns="urn:z5"/><k xmlns="urn:z6"/><k xmlns="urn:z7"/></r>
+key: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 0Item 1Item 2Item 3Item 4Item 5Item 6Item 7</r>
+keygrp: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><g>Item 0Item 5</g><g>Item 1Item 6</g><g>Item 2Item 7</g><g>Item 3</g><g>Item 4</g></r>
+sort: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 0Item 1Item 2Item 3Item 4Item 5Item 6Item 7</r>
+sortnum: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 7Item 6Item 5Item 4Item 3Item 2Item 1Item 0</r>
+apply: <?xml version="1.0"?>
+<r xmlns:q="urn:q">zzc0zzyzzc2zzc3zzc4zzc0zzyzzc2</r>
+builtin: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 00c0Item 11.5c1Item 23c2Item 34.5c3Item 46c4Item 57.5c0Item 69c1Item 710.5c2</r>
+identity: <?xml version="1.0"?>
+<items><item id="0"><name>Item 0</name><price>0</price><cat>c0</cat></item><item id="1"><name>Item 1</name><price>1.5</price><cat>c1</cat></item><item id="2"><name>Item 2</name><price>3</price><cat>c2</cat></item><item id="3"><name>Item 3</name><price>4.5</price><cat>c3</cat></item><item id="4"><name>Item 4</name><price>6</price><cat>c4</cat></item><item id="5"><name>Item 5</name><price>7.5</price><cat>c0</cat></item><item id="6"><name>Item 6</name><price>9</price><cat>c1</cat></item><item id="7"><name>Item 7</name><price>10.5</price><cat>c2</cat></item></items>
+fmt: <?xml version="1.0"?>
+<r xmlns:q="urn:q">0.001.503.004.506.007.509.0010.50</r>
+str: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Ited06Ited16Ited26Ited36Ited46Ited06Ited16Ited26</r>
+sib: <?xml version="1.0"?>
+<r xmlns:q="urn:q">01234567</r>
+sum: <?xml version="1.0"?>
+<r xmlns:q="urn:q">424</r>
+php: <?xml version="1.0"?>
+<r xmlns:q="urn:q">0 metI1 metI2 metI3 metI4 metI5 metI6 metI7 metI</r>
+nodeset: <?xml version="1.0"?>
+<r xmlns:q="urn:q">Item 0Item 1Item 2Item 3Item 4Item 5Item 6Item 7</r>
+choose: <?xml version="1.0"?>
+<r xmlns:q="urn:q">31233312</r>
+attrset: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><b a="1" b="0"/><b a="1" b="1"/><b a="1" b="2"/><b a="1" b="3"/><b a="1" b="4"/><b a="1" b="5"/><b a="1" b="6"/><b a="1" b="7"/></r>
+comment: <?xml version="1.0"?>
+<r xmlns:q="urn:q"><!--abc--><?x y?><!--abc--><?x y?><!--abc--><?x y?><!--abc--><?x y?><!--abc--><?x y?><!--abc--><?x y?><!--abc--><?x y?><!--abc--><?x y?></r>
+<r><g/><g/></r>
+<r><g/><g/></r>
+<r>true,true,false,</r>
+<r><g/><g/></r>
+<r>3</r>
+<r>3</r>
+<r>3</r>
+<r>1</r>
+<r>0</r>
+<r>1</r>
+<r>[  a 　 b]</r>
+-- the processor
+<o p="default" q="rtf">1/3:two 2/3:three 3/3:one </o>
+<o p="it's &quot;set&quot;" q="also">1/3:two 2/3:three 3/3:one </o>
+string(10) "it's "set""
+bool(true)
+bool(false)
+<o p="default" q="also">1/3:two 2/3:three 3/3:one </o>
+<o p="default" q="also">1/3:two 2/3:three 3/3:one </o>
+<o p="changed later" q="also">1/3:two 2/3:three 3/3:one </o>
+DOMDocument o changed later
+<o p="changed later" q="also">1/3:two 2/3:three 3/3:one </o>
+<o>1i=one,i=two,i=three;2string'1';3string'one';4booleantrue;<new>made</new>;three</o>
+LogicException from the function

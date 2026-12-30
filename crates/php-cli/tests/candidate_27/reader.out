@@ -1,0 +1,681 @@
+== plain
+bool(true)
+pre 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+node 0 0 F F F F "a" "a" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 1 "" "" ""
+  ["t cd\n ","<b id=\"1\" k=\"\">t<\/b><c\/><d\/> <!--c--><?pi x y?><![CDATA[cd]]><e>\n <\/e>","<a><b id=\"1\" k=\"\">t<\/b><c\/><d\/> <!--c--><?pi x y?><![CDATA[cd]]><e>\n <\/e><\/a>"]
+node 2 1 T F F F "b" "b" "" 1 "" "" ""
+  get id="1"
+  get k=""
+  no -1="1"
+  no 0="1"
+  no 1=""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 2 F T F F "id" "id" "" 2 "" "1" ""
+   [null,null,""]
+  attr 0 2 F T F F "k" "k" "" 2 "" "" ""
+   [null,null,""]
+bool(true)
+back 2 1 T F F F "b" "b" "" 1 "" "" ""
+  to id 0 2 F T F F "id" "id" "" 2 "" "1" ""
+  first 0 2 F T F F "id" "id" "" 2 "" "1" ""
+  no1 0 2 F T F F "k" "k" "" 2 "" "" ""
+  ["","t","<b id=\"1\" k=\"\">t<\/b>"]
+node 0 2 F T F F "#text" "#text" "" 3 "" "t" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 2 F T F F "#text" "#text" "" 3 "" "t" ""
+  ["t","","t"]
+node 0 1 T F F F "b" "b" "" 15 "" "" ""
+  get id="1"
+  get k=""
+  no -1="1"
+  no 0="1"
+  no 1=""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 2 F T F F "id" "id" "" 2 "" "1" ""
+   [null,null,""]
+  attr 0 2 F T F F "k" "k" "" 2 "" "" ""
+   [null,null,""]
+bool(true)
+back 0 1 T F F F "b" "b" "" 15 "" "" ""
+  to id 0 2 F T F F "id" "id" "" 2 "" "1" ""
+  first 0 2 F T F F "id" "id" "" 2 "" "1" ""
+  no1 0 2 F T F F "k" "k" "" 2 "" "" ""
+  ["","","<b id=\"1\" k=\"\"\/>"]
+node 0 1 F F F T "c" "c" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F T "c" "c" "" 1 "" "" ""
+  ["","","<c\/>"]
+node 0 1 F F F F "d" "d" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "d" "d" "" 1 "" "" ""
+  ["","","<d\/>"]
+node 0 1 F F F F "d" "d" "" 15 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "d" "d" "" 15 "" "" ""
+  ["","","<d\/>"]
+node 0 1 F T F F "#text" "#text" "" 14 "" " " ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#text" "#text" "" 14 "" " " ""
+  [" ",""," "]
+node 0 1 F T F F "#comment" "#comment" "" 8 "" "c" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#comment" "#comment" "" 8 "" "c" ""
+  ["","","<!--c-->"]
+node 0 1 F T F F "pi" "pi" "" 7 "" "x y" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "pi" "pi" "" 7 "" "x y" ""
+  ["","","<?pi x y?>"]
+node 0 1 F T F F "#cdata-section" "#cdata-section" "" 4 "" "cd" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#cdata-section" "#cdata-section" "" 4 "" "cd" ""
+  ["","","<![CDATA[cd]]>"]
+node 0 1 F F F F "e" "e" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "e" "e" "" 1 "" "" ""
+  ["\n ","\n ","<e>\n <\/e>"]
+node 0 2 F T F F "#text" "#text" "" 14 "" "\n " ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 2 F T F F "#text" "#text" "" 14 "" "\n " ""
+  ["\n ","","\n "]
+node 0 1 F F F F "e" "e" "" 15 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "e" "e" "" 15 "" "" ""
+  ["","","<e\/>"]
+node 0 0 F F F F "a" "a" "" 15 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 15 "" "" ""
+  ["","","<a\/>"]
+post 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+bool(false)
+post2 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+== ns
+bool(true)
+pre 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+node 6 0 T F F F "a" "x:a" "u" 1 "x" "" "en"
+  get id="2"
+  get x:id="1"
+  get xml:lang="en"
+  get xmlns="d"
+  get xmlns:x="u"
+  getns id u="1"
+  getns lang http://www.w3.org/XML/1998/namespace="en"
+  getns x http://www.w3.org/2000/xmlns/="u"
+  getns xmlns http://www.w3.org/2000/xmlns/="d"
+  no -1="u"
+  no 0="u"
+  no 1="d"
+  no 2="1"
+  no 3="2"
+  no 4="en"
+  no 5="q"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+   [null,null,""]
+  attr 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+   [null,null,""]
+  attr 0 1 F T F F "id" "x:id" "u" 2 "x" "1" "en"
+   [null,null,""]
+  attr 0 1 F T F F "id" "id" "" 2 "" "2" "en"
+   [null,null,""]
+  attr 0 1 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "en" "en"
+   [null,null,""]
+  attr 0 1 F T F F "id" "xml:id" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "q" "en"
+   [null,null,""]
+bool(true)
+back 6 0 T F F F "a" "x:a" "u" 1 "x" "" "en"
+  to id 0 1 F T F F "id" "id" "" 2 "" "2" "en"
+  to x:id 0 1 F T F F "id" "x:id" "u" 2 "x" "1" "en"
+  to xml:lang 0 1 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "en" "en"
+  to xmlns 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+  to xmlns:x 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+  tons id u 0 1 F T F F "id" "x:id" "u" 2 "x" "1" "en"
+  tons lang http://www.w3.org/XML/1998/namespace 0 1 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "en" "en"
+  tons x http://www.w3.org/2000/xmlns/ 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+  tons xmlns http://www.w3.org/2000/xmlns/ 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+  first 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+  no1 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+  ["","<b xmlns=\"d\" xmlns:x=\"u\" x:id=\"3\" xml:space=\"preserve\">t<\/b><c xmlns=\"d\" xml:lang=\"de\"><d\/><\/c>","<x:a xmlns:x=\"u\" xmlns=\"d\" x:id=\"1\" id=\"2\" xml:lang=\"en\" xml:id=\"q\"><b x:id=\"3\" xml:space=\"preserve\">t<\/b><c xml:lang=\"de\"><d\/><\/c><\/x:a>"]
+node 2 1 T F F F "b" "b" "d" 1 "" "" "en"
+  get x:id="3"
+  getns id u="3"
+  no -1="3"
+  no 0="3"
+  no 1="preserve"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+   [null,null,""]
+  attr 0 2 F T F F "space" "xml:space" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "preserve" "en"
+   [null,null,""]
+bool(true)
+back 2 1 T F F F "b" "b" "d" 1 "" "" "en"
+  to x:id 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+  tons id u 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+  first 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+  no1 0 2 F T F F "space" "xml:space" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "preserve" "en"
+  ["","t","<b xmlns=\"d\" xmlns:x=\"u\" x:id=\"3\" xml:space=\"preserve\">t<\/b>"]
+node 0 2 F T F F "#text" "#text" "" 3 "" "t" "en"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 2 F T F F "#text" "#text" "" 3 "" "t" "en"
+  ["t","","t"]
+node 0 1 T F F F "b" "b" "d" 15 "" "" "en"
+  get x:id="3"
+  getns id u="3"
+  no -1="3"
+  no 0="3"
+  no 1="preserve"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+   [null,null,""]
+  attr 0 2 F T F F "space" "xml:space" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "preserve" "en"
+   [null,null,""]
+bool(true)
+back 0 1 T F F F "b" "b" "d" 15 "" "" "en"
+  to x:id 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+  tons id u 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+  first 0 2 F T F F "id" "x:id" "u" 2 "x" "3" "en"
+  no1 0 2 F T F F "space" "xml:space" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "preserve" "en"
+  ["","","<b xmlns=\"d\" xmlns:x=\"u\" x:id=\"3\" xml:space=\"preserve\"\/>"]
+node 1 1 T F F F "c" "c" "d" 1 "" "" "de"
+  get xml:lang="de"
+  getns lang http://www.w3.org/XML/1998/namespace="de"
+  no -1="de"
+  no 0="de"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+   [null,null,""]
+bool(true)
+back 1 1 T F F F "c" "c" "d" 1 "" "" "de"
+  to xml:lang 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+  tons lang http://www.w3.org/XML/1998/namespace 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+  first 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+  ["","<d xmlns=\"d\"\/>","<c xmlns=\"d\" xml:lang=\"de\"><d\/><\/c>"]
+node 0 2 F F F T "d" "d" "d" 1 "" "" "de"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 2 F F F T "d" "d" "d" 1 "" "" "de"
+  ["","","<d xmlns=\"d\"\/>"]
+node 0 1 T F F F "c" "c" "d" 15 "" "" "de"
+  get xml:lang="de"
+  getns lang http://www.w3.org/XML/1998/namespace="de"
+  no -1="de"
+  no 0="de"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+   [null,null,""]
+bool(true)
+back 0 1 T F F F "c" "c" "d" 15 "" "" "de"
+  to xml:lang 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+  tons lang http://www.w3.org/XML/1998/namespace 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+  first 0 2 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "de" "de"
+  ["","","<c xmlns=\"d\" xml:lang=\"de\"\/>"]
+node 0 0 T F F F "a" "x:a" "u" 15 "x" "" "en"
+  get id="2"
+  get x:id="1"
+  get xml:lang="en"
+  get xmlns="d"
+  get xmlns:x="u"
+  getns id u="1"
+  getns lang http://www.w3.org/XML/1998/namespace="en"
+  getns x http://www.w3.org/2000/xmlns/="u"
+  getns xmlns http://www.w3.org/2000/xmlns/="d"
+  no -1="u"
+  no 0="u"
+  no 1="d"
+  no 2="1"
+  no 3="2"
+  no 4="en"
+  no 5="q"
+  look x="u"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+   [null,null,""]
+  attr 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+   [null,null,""]
+  attr 0 1 F T F F "id" "x:id" "u" 2 "x" "1" "en"
+   [null,null,""]
+  attr 0 1 F T F F "id" "id" "" 2 "" "2" "en"
+   [null,null,""]
+  attr 0 1 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "en" "en"
+   [null,null,""]
+  attr 0 1 F T F F "id" "xml:id" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "q" "en"
+   [null,null,""]
+bool(true)
+back 0 0 T F F F "a" "x:a" "u" 15 "x" "" "en"
+  to id 0 1 F T F F "id" "id" "" 2 "" "2" "en"
+  to x:id 0 1 F T F F "id" "x:id" "u" 2 "x" "1" "en"
+  to xml:lang 0 1 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "en" "en"
+  to xmlns 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+  to xmlns:x 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+  tons id u 0 1 F T F F "id" "x:id" "u" 2 "x" "1" "en"
+  tons lang http://www.w3.org/XML/1998/namespace 0 1 F T F F "lang" "xml:lang" "http:\/\/www.w3.org\/XML\/1998\/namespace" 2 "xml" "en" "en"
+  tons x http://www.w3.org/2000/xmlns/ 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+  tons xmlns http://www.w3.org/2000/xmlns/ 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+  first 0 1 F T F F "x" "xmlns:x" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "xmlns" "u" "en"
+  no1 0 1 F T F F "xmlns" "xmlns" "http:\/\/www.w3.org\/2000\/xmlns\/" 2 "" "d" "en"
+  ["","","<x:a xmlns:x=\"u\" xmlns=\"d\" x:id=\"1\" id=\"2\" xml:lang=\"en\" xml:id=\"q\"\/>"]
+post 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+bool(false)
+post2 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+== ent
+bool(true)
+pre 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+node 0 0 F F F F "a" "a" "" 10 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 10 "" "" ""
+  ["","","<!DOCTYPE a [\n<!ENTITY e \"ee\">\n<!ENTITY f \"<z>zz<\/z>\">\n<!ATTLIST a dd CDATA \"def\">\n]>"]
+node 2 0 T F F F "a" "a" "" 1 "" "" ""
+  get p="1ee2"
+  get q="<A"
+  get dd="def"
+  no -1="1ee2"
+  no 0="1ee2"
+  no 1="<A"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+   [null,null,""]
+  attr 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+   [null,null,""]
+bool(true)
+back 2 0 T F F F "a" "a" "" 1 "" "" ""
+  first 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+  no1 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+  ["","x&e;y&f;w","<a p=\"1&e;2\" q=\"&lt;A\">x&e;y&f;w<\/a>"]
+node 0 1 F T F F "#text" "#text" "" 3 "" "x" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#text" "#text" "" 3 "" "x" ""
+  ["x","","x"]
+node 0 1 F F F F "e" "e" "" 5 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "e" "e" "" 5 "" "" ""
+  ["","","&e;"]
+node 0 1 F T F F "#text" "#text" "" 3 "" "y" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#text" "#text" "" 3 "" "y" ""
+  ["y","","y"]
+node 0 1 F F F F "f" "f" "" 5 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "f" "f" "" 5 "" "" ""
+  ["","","&f;"]
+node 0 1 F T F F "#text" "#text" "" 3 "" "w" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#text" "#text" "" 3 "" "w" ""
+  ["w","","w"]
+node 0 0 T F F F "a" "a" "" 15 "" "" ""
+  get p="1ee2"
+  get q="<A"
+  get dd="def"
+  no -1="1ee2"
+  no 0="1ee2"
+  no 1="<A"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+   [null,null,""]
+  attr 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+   [null,null,""]
+bool(true)
+back 0 0 T F F F "a" "a" "" 15 "" "" ""
+  first 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+  no1 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+  ["","","<a p=\"1&e;2\" q=\"&lt;A\"\/>"]
+post 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+bool(false)
+post2 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+== entsub
+bool(true)
+pre 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+node 0 0 F F F F "a" "a" "" 10 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 10 "" "" ""
+  ["","","<!DOCTYPE a [\n<!ENTITY e \"ee\">\n<!ENTITY f \"<z>zz<\/z>\">\n<!ATTLIST a dd CDATA \"def\">\n]>"]
+node 2 0 T F F F "a" "a" "" 1 "" "" ""
+  get p="1ee2"
+  get q="<A"
+  get dd="def"
+  no -1="1ee2"
+  no 0="1ee2"
+  no 1="<A"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+   [null,null,""]
+  attr 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+   [null,null,""]
+bool(true)
+back 2 0 T F F F "a" "a" "" 1 "" "" ""
+  first 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+  no1 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+  ["","xeey<z>zz<\/z>w","<a p=\"1ee2\" q=\"&lt;A\">xeey<z>zz<\/z>w<\/a>"]
+node 0 1 F T F F "#text" "#text" "" 3 "" "xeey" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#text" "#text" "" 3 "" "xeey" ""
+  ["xeey","","xeey"]
+node 0 1 F F F F "z" "z" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "z" "z" "" 1 "" "" ""
+  ["zz","zz","<z>zz<\/z>"]
+node 0 2 F T F F "#text" "#text" "" 3 "" "zz" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 2 F T F F "#text" "#text" "" 3 "" "zz" ""
+  ["zz","","zz"]
+node 0 1 F F F F "z" "z" "" 15 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "z" "z" "" 15 "" "" ""
+  ["","","<z\/>"]
+node 0 1 F T F F "#text" "#text" "" 3 "" "w" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#text" "#text" "" 3 "" "w" ""
+  ["w","","w"]
+node 0 0 T F F F "a" "a" "" 15 "" "" ""
+  get p="1ee2"
+  get q="<A"
+  get dd="def"
+  no -1="1ee2"
+  no 0="1ee2"
+  no 1="<A"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+   [null,null,""]
+  attr 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+   [null,null,""]
+bool(true)
+back 0 0 T F F F "a" "a" "" 15 "" "" ""
+  first 0 1 F T F F "p" "p" "" 2 "" "1ee2" ""
+  no1 0 1 F T F F "q" "q" "" 2 "" "<A" ""
+  ["","","<a p=\"1ee2\" q=\"&lt;A\"\/>"]
+post 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+bool(false)
+post2 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+== dtdattr
+bool(true)
+pre 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+node 0 0 F F F F "a" "a" "" 10 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 10 "" "" ""
+  ["","","<!DOCTYPE a [\n<!ELEMENT a ANY>\n<!ATTLIST a dd CDATA \"def\">\n]>"]
+node 2 0 T F F T "a" "a" "" 1 "" "" ""
+  get dd="def"
+  no -1="1"
+  no 0="1"
+  no 1="def"
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+  attr 0 1 F T F F "z" "z" "" 2 "" "1" ""
+   [null,null,""]
+  attr 0 1 F T F F "dd" "dd" "" 2 "" "def" ""
+   [null,null,""]
+bool(true)
+back 2 0 T F F T "a" "a" "" 1 "" "" ""
+  first 0 1 F T F F "z" "z" "" 2 "" "1" ""
+  no1 0 1 F T F F "dd" "dd" "" 2 "" "def" ""
+  ["","","<a z=\"1\" dd=\"def\"\/>"]
+post 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+bool(false)
+post2 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+== blank
+bool(true)
+pre 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+node 0 0 F F F F "a" "a" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 1 "" "" ""
+  [" ","<b> <\/b>","<a><b> <\/b><\/a>"]
+node 0 1 F F F F "b" "b" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "b" "b" "" 1 "" "" ""
+  [" "," ","<b> <\/b>"]
+node 0 2 F T F F "#text" "#text" "" 14 "" " " ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 2 F T F F "#text" "#text" "" 14 "" " " ""
+  [" ",""," "]
+node 0 1 F F F F "b" "b" "" 15 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F F F F "b" "b" "" 15 "" "" ""
+  ["","","<b\/>"]
+node 0 0 F F F F "a" "a" "" 15 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 15 "" "" ""
+  ["","","<a\/>"]
+post 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+bool(false)
+post2 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+== cdata
+bool(true)
+pre 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+node 0 0 F F F F "a" "a" "" 1 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 1 "" "" ""
+  ["xy ","xy ","<a>xy <\/a>"]
+node 0 1 F T F F "#text" "#text" "" 3 "" "xy " ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 1 F T F F "#text" "#text" "" 3 "" "xy " ""
+  ["xy ","","xy "]
+node 0 0 F F F F "a" "a" "" 15 "" "" ""
+  look xml="http:\/\/www.w3.org\/XML\/1998\/namespace"
+bool(false)
+back 0 0 F F F F "a" "a" "" 15 "" "" ""
+  ["","","<a\/>"]
+post 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+bool(false)
+post2 0 0 F F F "!Failed to read property because no XML data has been read yet" "" "" "" 0 "" "" ""
+1:a:0:"" |
+1:a:0:"" N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E | 1:c:1:"" 15:a:0:""
+1:a:0:"" 1:b:1:""E N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" | 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" | 1:d:2:"" 15:c:1:"" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" | 15:c:1:"" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" | 15:d:2:"" 15:c:1:"" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" | 15:c:1:"" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" 15:c:1:"" | 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" 15:c:1:"" N
+<a><b/><c>t<d>u</d></c></a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <a/> 
+["tu","<b\/><c>t<d>u<\/d><\/c>","<a><b\/><c>t<d>u<\/d><\/c><\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<a\/>"] 
+1:a:0:"" |
+1:a:0:"" N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E | 1:c:1:"" 8:#comment:1:"x" 1:e:1:"" 1:f:1:""E 3:#text:1:"z" 15:a:0:""
+1:a:0:"" 1:b:1:""E N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" | 8:#comment:1:"x" 1:e:1:"" 1:f:1:""E 3:#text:1:"z" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" | 1:d:2:"" 15:c:1:"" 8:#comment:1:"x" 1:e:1:"" 1:f:1:""E 3:#text:1:"z" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" | 15:c:1:"" 8:#comment:1:"x" 1:e:1:"" 1:f:1:""E 3:#text:1:"z" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" | 15:d:2:"" 15:c:1:"" 8:#comment:1:"x" 1:e:1:"" 1:f:1:""E 3:#text:1:"z" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" | 15:c:1:"" 8:#comment:1:"x" 1:e:1:"" 1:f:1:""E 3:#text:1:"z" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" 15:c:1:"" | 8:#comment:1:"x" 1:e:1:"" 1:f:1:""E 3:#text:1:"z" 15:a:0:""
+1:a:0:"" 1:b:1:""E 1:c:1:"" 3:#text:2:"t" 1:d:2:"" 3:#text:3:"u" 15:d:2:"" 15:c:1:"" N
+<a><b/><c>t<d>u</d></c><!--x--><e/><f/>z</a> <b/> <c>t<d>u</d></c> t <d>u</d> u <d/> <c/> <!--x--> <e/> <e/> <f/> z <a/> 
+["tuz","<b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z","<a><b\/><c>t<d>u<\/d><\/c><!--x--><e\/><f\/>z<\/a>"] ["","","<b\/>"] ["tu","t<d>u<\/d>","<c>t<d>u<\/d><\/c>"] ["t","","t"] ["u","u","<d>u<\/d>"] ["u","","u"] ["","","<d\/>"] ["","","<c\/>"] ["","","<!--x-->"] ["","","<e\/>"] ["","","<e\/>"] ["","","<f\/>"] ["z","","z"] ["","","<a\/>"] 
+1:a:0:"" | 8:#comment:0:"p"
+1:a:0:"" N
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+1:a:0:"" 1:b:1:"" | 1:b:1:""E 15:a:0:"" 8:#comment:0:"p"
+1:a:0:"" 1:b:1:"" N 1:b:1:""E
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+1:a:0:"" 1:b:1:"" 1:c:2:""E | 15:b:1:"" 1:b:1:""E 15:a:0:"" 8:#comment:0:"p"
+1:a:0:"" 1:b:1:"" 1:c:2:""E N 15:b:1:"" 1:b:1:""E
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" | 1:b:1:""E 15:a:0:"" 8:#comment:0:"p"
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" N 1:b:1:""E
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E | 15:a:0:"" 8:#comment:0:"p"
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E N
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E 15:a:0:"" | 8:#comment:0:"p"
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E 15:a:0:"" N
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E 15:a:0:"" 8:#comment:0:"p" |
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E 15:a:0:"" 8:#comment:0:"p" N
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E 15:a:0:"" 8:#comment:0:"p" |
+1:a:0:"" 1:b:1:"" 1:c:2:""E 15:b:1:"" 1:b:1:""E 15:a:0:"" 8:#comment:0:"p" N
+<a><b><c/></b><b/></a> <b><c/></b> <c/> <b/> <b/> <a/> <!--p--> 
+["","<b><c\/><\/b><b\/>","<a><b><c\/><\/b><b\/><\/a>"] ["","<c\/>","<b><c\/><\/b>"] ["","","<c\/>"] ["","","<b\/>"] ["","","<b\/>"] ["","","<a\/>"] ["","","<!--p-->"] 
+8:#comment:0:" q " | 10:a:0:"" 1:a:0:""
+8:#comment:0:" q " N
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+8:#comment:0:" q " 10:a:0:"" | 1:a:0:""
+8:#comment:0:" q " 10:a:0:"" N
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" |
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" N
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" | 5:e:1:"" 3:#text:1:"2" 1:b:1:"" 15:a:0:""
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" N 1:b:1:""
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" | 3:#text:1:"2" 1:b:1:"" 15:a:0:""
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" N 1:b:1:""
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" 3:#text:1:"2" | 1:b:1:"" 15:a:0:""
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" 3:#text:1:"2" N 1:b:1:""
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" 3:#text:1:"2" 1:b:1:"" | 15:a:0:""
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" 3:#text:1:"2" 1:b:1:"" N
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" 3:#text:1:"2" 1:b:1:"" 5:e:2:"" | 15:b:1:"" 15:a:0:""
+8:#comment:0:" q " 10:a:0:"" 1:a:0:"" 3:#text:1:"1" 5:e:1:"" 3:#text:1:"2" 1:b:1:"" 5:e:2:"" N 15:b:1:""
+<!-- q --> noexp <a>1&e;2<b>&e;</b></a> 1 &e; 2 <b>&e;</b> &e; <b/> <a/> 
+["","","<!-- q -->"] ["","","<!DOCTYPE a [\n<!ENTITY e \"x<y\/>z\">\n]>"] ["12","1&e;2<b>&e;<\/b>","<a>1&e;2<b>&e;<\/b><\/a>"] ["1","","1"] ["","","&e;"] ["2","","2"] ["","&e;","<b>&e;<\/b>"] ["","","&e;"] ["","","<b\/>"] ["","","<a\/>"] 
+1:a:0:""http://x/y/
+1:b:1:""http://x/y/z
+1:c:2:""Ehttp://x/y/z
+15:b:1:""http://x/y/z
+1:d:1:""http://x/y/
+14:#text:2:" "http://x/y/
+1:e:2:""http://x/y/
+14:#text:3:" "http://x/y/
+15:e:2:""http://x/y/
+15:d:1:""http://x/y/
+15:a:0:""http://x/y/
+== properties
+string(0) ""
+int(0)
+int(1)
+bool(true)
+bool(true)
+bool(true)
+string(7) "default"
+Error Cannot modify readonly property R::$name
+Error Data must be loaded before reading
+string(1) "a" refcount(2)
+string(1) "a" refcount(1)
+string(20) "value of some length" refcount(1)
+string(19) "text of some length" refcount(1)
+string(5) "#text" refcount(1)
+string(19) "text of some length"
+bool(true)
+getAttribute "" ValueError XMLReader::getAttribute(): Argument #1 ($name) must not be empty
+getAttribute 1 NULL
+getAttribute null ValueError XMLReader::getAttribute(): Argument #1 ($name) must not be empty
+getAttribute [] TypeError XMLReader::getAttribute(): Argument #1 ($name) must be of type string, array given
+getAttributeNo "" TypeError XMLReader::getAttributeNo(): Argument #1 ($index) must be of type int, string given
+getAttributeNo 1 NULL
+getAttributeNo null string(20) "value of some length"
+getAttributeNo [] TypeError XMLReader::getAttributeNo(): Argument #1 ($index) must be of type int, array given
+moveToAttribute "" ValueError XMLReader::moveToAttribute(): Argument #1 ($name) must not be empty
+moveToAttribute 1 bool(false)
+moveToAttribute null ValueError XMLReader::moveToAttribute(): Argument #1 ($name) must not be empty
+moveToAttribute [] TypeError XMLReader::moveToAttribute(): Argument #1 ($name) must be of type string, array given
+moveToAttributeNo "" TypeError XMLReader::moveToAttributeNo(): Argument #1 ($index) must be of type int, string given
+moveToAttributeNo 1 bool(false)
+moveToAttributeNo null bool(true)
+moveToAttributeNo [] TypeError XMLReader::moveToAttributeNo(): Argument #1 ($index) must be of type int, array given
+lookupNamespace "" ValueError XMLReader::lookupNamespace(): Argument #1 ($prefix) must not be empty
+lookupNamespace 1 NULL
+lookupNamespace null ValueError XMLReader::lookupNamespace(): Argument #1 ($prefix) must not be empty
+lookupNamespace [] TypeError XMLReader::lookupNamespace(): Argument #1 ($prefix) must be of type string, array given
+~R
+gone
+a b 3
+<i n="1">a</i><i n="2">b</i>
+4902 efb51167
+7590

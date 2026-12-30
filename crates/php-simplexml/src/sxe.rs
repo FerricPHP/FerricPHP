@@ -14,7 +14,8 @@
 //! handlers one to one.
 
 use php_runtime::{Kind, Owned};
-use std::cell::RefCell;
+use std::any::Any;
+use std::cell::{OnceCell, RefCell};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -26,7 +27,7 @@ use php_runtime::{
 };
 
 use crate::ffi_extra as fx;
-use crate::xnode::{c_string, cstr, XNode};
+use crate::xnode::{c_bytes, c_string, cstr, RawNode, RawNs, XNode};
 
 /// What `SimpleXML` needs from the VM besides [`RuntimeContext`]
 /// (diagnostics, conversions).
@@ -73,8 +74,10 @@ pub enum IterType {
 #[derive(Debug, Clone, Default)]
 struct Iter {
     kind: IterType,
-    name: Option<Vec<u8>>,
-    nsprefix: Option<Vec<u8>>,
+    /// The name asked for, up to its first NUL.
+    name: Option<ZStr>,
+    /// The namespace URI or prefix, up to its first NUL.
+    nsprefix: Option<ZStr>,
     isprefix: bool,
 }
 
@@ -101,11 +104,15 @@ struct State {
     /// The document belongs to the modern DOM (`Dom\XMLDocument`, PHP's
     /// `PHP_LIBXML_CLASS_MODERN`); inherited by derived objects.
     modern: bool,
+    /// The table last made for `get_properties` (C's `sxe->properties`):
+    /// its objects live as long as the object does or until the next one.
+    properties: Option<ZArray>,
 }
 
 /// The state of one `SimpleXMLElement` object.
 pub struct Sxe {
     class: ZStr,
+    host_class: OnceCell<Rc<dyn Any>>,
     state: RefCell<State>,
 }
 
@@ -163,7 +170,7 @@ pub enum PropertyPtr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Member {
     Long(i64),
-    Str(Vec<u8>),
+    Str(ZStr),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -188,41 +195,60 @@ fn warn(host: &mut dyn SxeHost, msg: &str) -> RtResult<()> {
     host.diagnostic(ErrorLevel::Warning, msg)
 }
 
-/// `match_ns`.
-fn match_ns(node: &XNode, name: Option<&[u8]>, prefix: bool) -> bool {
-    let ns = node.ns();
-    if name.is_none() && ns.as_ref().is_none_or(|n| n.prefix.is_none()) {
-        return true;
+/// `name` up to its first NUL, as libxml2 reads it.
+fn c_name(name: &ZStr) -> ZStr {
+    let bytes = name.as_bytes();
+    let c = cstr(bytes);
+    if c.len() == bytes.len() {
+        name.clone()
+    } else {
+        ZStr::new(c)
     }
-    if let Some(ns) = ns {
-        let have = if prefix { ns.prefix } else { Some(ns.href) };
-        return have.as_deref() == name.map(cstr);
-    }
-    false
 }
 
+/// `match_ns` (`name` without a NUL).
+fn match_ns(node: RawNode<'_>, name: Option<&[u8]>, prefix: bool) -> bool {
+    match (node.ns(), name) {
+        (None, name) => name.is_none(),
+        (Some(ns), None) => !ns.has_prefix(),
+        (Some(ns), Some(name)) => ns.is(name, prefix),
+    }
+}
+
+/// The walks of simplexml.c. They read the tree through [`RawNode`]s and
+/// run no PHP code; the names in an `Iter` have no NUL.
 impl Iter {
-    fn match_ns(&self, node: &XNode) -> bool {
-        match_ns(node, self.nsprefix.as_deref(), self.isprefix)
+    #[inline]
+    fn match_ns(&self, node: RawNode<'_>) -> bool {
+        match_ns(
+            node,
+            self.nsprefix.as_ref().map(ZStr::as_bytes),
+            self.isprefix,
+        )
     }
 
-    fn name_is(&self, node: &XNode) -> bool {
-        self.name.as_deref().is_some_and(|n| node.name_is(n))
+    fn name_is(&self, node: RawNode<'_>) -> bool {
+        self.name
+            .as_ref()
+            .is_some_and(|n| node.name_is(n.as_bytes()))
     }
 
     /// `php_sxe_iterator_fetch` (without storing data).
-    fn fetch(&self, mut node: Option<XNode>) -> Option<XNode> {
+    fn fetch<'a>(&self, node: Option<RawNode<'a>>) -> Option<RawNode<'a>> {
+        self.fetch_as(self.kind, node)
+    }
+
+    /// [`Iter::fetch`] with `iter.type` set to `kind` for the time of it.
+    fn fetch_as<'a>(&self, kind: IterType, mut node: Option<RawNode<'a>>) -> Option<RawNode<'a>> {
         while let Some(n) = node {
-            let hit = match self.kind {
+            let hit = match kind {
                 IterType::AttrList => {
-                    n.is_attribute()
-                        && (self.name.is_none() || self.name_is(&n))
-                        && self.match_ns(&n)
+                    n.is_attribute() && (self.name.is_none() || self.name_is(n)) && self.match_ns(n)
                 }
                 IterType::Element if self.name.is_some() => {
-                    n.is_element() && self.name_is(&n) && self.match_ns(&n)
+                    n.is_element() && self.name_is(n) && self.match_ns(n)
                 }
-                _ => n.is_element() && self.match_ns(&n),
+                _ => n.is_element() && self.match_ns(n),
             };
             if hit {
                 return Some(n);
@@ -232,8 +258,26 @@ impl Iter {
         None
     }
 
+    /// `php_sxe_reset_iterator_no_clear_iter_data(sxe, 0)` for an object
+    /// of `node`.
+    fn first<'a>(&self, node: RawNode<'a>) -> Option<RawNode<'a>> {
+        self.fetch(match self.kind {
+            IterType::AttrList => node.properties(),
+            _ => node.children(),
+        })
+    }
+
+    /// `php_sxe_get_first_node_non_destructive(sxe, node)`.
+    fn first_node<'a>(&self, node: RawNode<'a>) -> Option<RawNode<'a>> {
+        if self.kind == IterType::None {
+            Some(node)
+        } else {
+            self.first(node)
+        }
+    }
+
     /// `sxe_get_element_by_offset`.
-    fn element_by_offset(&self, offset: i64, node: XNode) -> (Option<XNode>, i64) {
+    fn element_by_offset<'a>(&self, offset: i64, node: RawNode<'a>) -> (Option<RawNode<'a>>, i64) {
         if self.kind == IterType::None {
             return if offset == 0 {
                 (Some(node), 0)
@@ -243,14 +287,14 @@ impl Iter {
         }
         let mut idx = 0;
         let mut cur = Some(node);
-        while let Some(n) = cur.clone() {
+        while let Some(n) = cur {
             if !(offset < 0 || idx <= offset) {
                 break;
             }
             if n.is_element()
-                && self.match_ns(&n)
+                && self.match_ns(n)
                 && (self.kind == IterType::Child
-                    || (self.kind == IterType::Element && self.name_is(&n)))
+                    || (self.kind == IterType::Element && self.name_is(n)))
             {
                 if idx == offset {
                     break;
@@ -262,10 +306,14 @@ impl Iter {
         (cur, idx)
     }
 
-    /// `sxe_find_element_by_name`.
-    fn find_element_by_name(&self, mut node: Option<XNode>, name: &[u8]) -> Option<XNode> {
+    /// `sxe_find_element_by_name` (`name` without a NUL).
+    fn find_element_by_name<'a>(
+        &self,
+        mut node: Option<RawNode<'a>>,
+        name: &[u8],
+    ) -> Option<RawNode<'a>> {
         while let Some(n) = node {
-            if n.is_element() && self.match_ns(&n) && n.name_is(name) {
+            if n.is_element() && n.name_is(name) && self.match_ns(n) {
                 return Some(n);
             }
             node = n.next();
@@ -273,9 +321,64 @@ impl Iter {
         None
     }
 
+    /// Whether `sxe_get_element_by_name` finds an element `name` (without
+    /// a NUL) in the object of `node`.
+    fn has_element_by_name(&self, node: RawNode<'_>, name: &[u8]) -> bool {
+        let mut cur = match self.kind {
+            IterType::AttrList => Some(node),
+            IterType::None => self.fetch_as(IterType::Child, node.children()),
+            kind => self.fetch_as(kind, node.children()),
+        };
+        if self.kind == IterType::Element {
+            let own = self.name.as_ref().map_or(&b""[..], ZStr::as_bytes);
+            match self.find_element_by_name(cur, own) {
+                Some(element) => cur = element.children(),
+                None => return false,
+            }
+        }
+        self.find_element_by_name(cur, name).is_some()
+    }
+
     /// The attribute filter of the prop/dim handlers.
-    fn attr_matches(&self, attr: &XNode, test: bool) -> bool {
+    fn attr_matches(&self, attr: RawNode<'_>, test: bool) -> bool {
         (!test || self.name_is(attr)) && self.match_ns(attr)
+    }
+
+    /// The prop/dim handlers' search for the attribute `member` in the
+    /// list that starts with `attr`, and how many it counted before.
+    fn find_attribute<'a>(
+        &self,
+        mut attr: Option<RawNode<'a>>,
+        test: bool,
+        member: &Member,
+    ) -> (Option<RawNode<'a>>, i64) {
+        let mut idx = 0;
+        match member {
+            Member::Long(n) => {
+                while let Some(a) = attr {
+                    if idx > *n {
+                        break;
+                    }
+                    if self.attr_matches(a, test) {
+                        if idx == *n {
+                            return (Some(a), idx);
+                        }
+                        idx += 1;
+                    }
+                    attr = a.next();
+                }
+            }
+            Member::Str(name) => {
+                let name = cstr(name.as_bytes());
+                while let Some(a) = attr {
+                    if a.name_is(name) && self.attr_matches(a, test) {
+                        return (Some(a), idx);
+                    }
+                    attr = a.next();
+                }
+            }
+        }
+        (None, idx)
     }
 }
 
@@ -303,6 +406,7 @@ impl Sxe {
     pub fn new(class: impl Into<ZStr>) -> SxeRef {
         Rc::new(Sxe {
             class: class.into(),
+            host_class: OnceCell::new(),
             state: RefCell::new(State::default()),
         })
     }
@@ -334,6 +438,17 @@ impl Sxe {
         self.state.borrow().modern
     }
 
+    /// What the host keeps for the object's class ([`Sxe::class`]): its
+    /// own class, which every object made from this one is of as well.
+    pub fn host_class(&self) -> Option<&Rc<dyn Any>> {
+        self.host_class.get()
+    }
+
+    /// Sets [`Sxe::host_class`] (once).
+    pub fn set_host_class(&self, class: Rc<dyn Any>) {
+        let _ = self.host_class.set(class);
+    }
+
     /// The iteration mode (`sxe->iter.type`).
     pub fn iter_type(&self) -> IterType {
         self.state.borrow().iter.kind
@@ -348,12 +463,25 @@ impl Sxe {
         self.node().ok_or_else(not_initialized)
     }
 
+    /// `php_sxe_get_first_node_non_destructive(sxe, GET_NODE(sxe))`.
+    fn first_held(&self) -> RtResult<Option<XNode>> {
+        let st = self.state.borrow();
+        let base = st.base()?;
+        Ok(st.iter.first_node(base.raw()).map(|n| base.hold(n)))
+    }
+
     /// `sxe_throw_if_document_read_only`.
     fn throw_if_document_read_only(&self, host: &mut dyn SxeHost) -> RtResult<()> {
-        let Some(node) = self.node() else {
+        let Some((doc, node)) = self
+            .state
+            .borrow()
+            .node
+            .as_ref()
+            .map(|n| (n.doc_ptr(), n.ptr()))
+        else {
             return Ok(());
         };
-        if host.is_node_read_only(node.document().as_ptr().cast(), node.ptr().cast()) {
+        if host.is_node_read_only(doc.cast(), node.cast()) {
             return Err(RuntimeError::Error(
                 "Cannot modify a node while an XPath evaluation or XSLT transformation that uses it is in progress"
                     .into(),
@@ -361,32 +489,31 @@ impl Sxe {
         }
         Ok(())
     }
+}
 
-    /// `php_sxe_reset_iterator_no_clear_iter_data(sxe, 0)`.
-    fn reset_first(&self) -> RtResult<Option<XNode>> {
-        let node = self.get_node()?;
-        let iter = self.iter_state();
-        let start = match iter.kind {
-            IterType::AttrList => node.properties(),
-            _ => node.children(),
-        };
-        Ok(iter.fetch(start))
+impl State {
+    /// `GET_NODE`, to walk from.
+    fn base(&self) -> RtResult<&XNode> {
+        self.node.as_ref().ok_or_else(not_initialized)
     }
 
-    /// `php_sxe_get_first_node_non_destructive`.
-    fn first_node(&self, node: Option<XNode>) -> RtResult<Option<XNode>> {
-        if self.iter_type() == IterType::None {
-            Ok(node)
-        } else {
-            self.reset_first()
+    /// The contents ([`Sxe::cast_contents`]) of an object of `node`.
+    fn contents(&self, node: &XNode) -> Option<ZStr> {
+        let node = node.raw();
+        if self.iter.kind != IterType::None {
+            return self
+                .iter
+                .first(node)
+                .and_then(RawNode::children)
+                .and_then(RawNode::list_get_string);
         }
-    }
-
-    fn with_iter_kind<T>(&self, kind: IterType, f: impl FnOnce(&Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.state.borrow_mut().iter.kind, kind);
-        let out = f(self);
-        self.state.borrow_mut().iter.kind = saved;
-        out
+        if let Some(c) = node.children() {
+            return c.list_get_string();
+        }
+        if matches!(node.kind(), lx::XML_COMMENT_NODE | lx::XML_PI_NODE) {
+            return node.raw_content().map(ZStr::new);
+        }
+        None
     }
 }
 
@@ -396,33 +523,55 @@ fn wrap(
     host: &mut dyn SxeHost,
     node: Option<XNode>,
     kind: IterType,
-    name: Option<&[u8]>,
-    nsprefix: Option<&[u8]>,
+    name: Option<&ZStr>,
+    nsprefix: Option<&ZStr>,
     isprefix: bool,
 ) -> RtResult<Value> {
-    let document = this
-        .document()
-        .or_else(|| node.as_ref().map(|n| n.document().clone()));
     let mut iter = Iter {
         kind,
-        name: name.map(|n| cstr(n).to_vec()),
+        name: name.map(c_name),
         ..Iter::default()
     };
-    if let Some(p) = nsprefix.filter(|p| !p.is_empty()) {
-        iter.nsprefix = Some(p.to_vec());
+    if let Some(p) = nsprefix.map(c_name).filter(|p| !p.is_empty()) {
+        iter.nsprefix = Some(p);
         iter.isprefix = isprefix;
     }
+    let (document, modern) = {
+        let st = this.state.borrow();
+        (st.document.clone(), st.modern)
+    };
+    let document = document.or_else(|| node.as_ref().map(XNode::document));
     let sxe = Rc::new(Sxe {
         class: this.class.clone(),
+        host_class: this.host_class.clone(),
         state: RefCell::new(State {
             node,
             document,
             iter,
-            modern: this.state.borrow().modern,
+            modern,
             ..State::default()
         }),
     });
     host.sxe_wrap(&this.class, sxe)
+}
+
+/// [`wrap`] of an element or attribute in the namespace the object looks
+/// in: `node_as_zval(sxe, node, rv, SXE_ITER_NONE, NULL,
+/// sxe->iter.nsprefix, sxe->iter.isprefix)`.
+fn wrap_found(this: &Sxe, host: &mut dyn SxeHost, node: Option<XNode>) -> RtResult<Value> {
+    let (nsprefix, isprefix) = {
+        let st = this.state.borrow();
+        (st.iter.nsprefix.clone(), st.iter.isprefix)
+    };
+    wrap(
+        this,
+        host,
+        node,
+        IterType::None,
+        None,
+        nsprefix.as_ref(),
+        isprefix,
+    )
 }
 
 /// The state behind a value holding a `SimpleXML` object.
@@ -440,9 +589,9 @@ fn state_of(host: &mut dyn SxeHost, v: &Value) -> Option<SxeRef> {
 fn member_for_read(host: &mut dyn SxeHost, v: &Value) -> RtResult<Member> {
     match v.kind() {
         Kind::Int(i) => Ok(Member::Long(*i)),
-        Kind::Str(s) => Ok(Member::Str(s.as_bytes().to_vec())),
+        Kind::Str(s) => Ok(Member::Str(s.clone())),
         Kind::Reference(r) => member_for_read(host, &r.get()),
-        _ => Ok(Member::Str(v.to_zstr(host)?.as_bytes().to_vec())),
+        _ => Ok(Member::Str(v.to_zstr(host)?)),
     }
 }
 
@@ -460,16 +609,11 @@ impl Sxe {
     pub fn read_property(
         this: &SxeRef,
         host: &mut dyn SxeHost,
-        name: &[u8],
+        name: impl Into<ZStr>,
         mode: FetchMode,
     ) -> RtResult<Value> {
-        Self::prop_dim_read(
-            this,
-            host,
-            Some(Member::Str(name.to_vec())),
-            Access::Elements,
-            mode,
-        )
+        let member = Member::Str(name.into());
+        Self::prop_dim_read(this, host, Some(&member), Access::Elements, mode)
     }
 
     /// `read_dimension` (`None` = `$sxe[]`).
@@ -483,19 +627,23 @@ impl Sxe {
             Some(v) => Some(member_for_read(host, v)?),
             None => None,
         };
-        Self::prop_dim_read(this, host, member, Access::Attribs, mode)
+        Self::prop_dim_read(this, host, member.as_ref(), Access::Attribs, mode)
     }
 
+    /// `sxe_prop_dim_read`.
     #[allow(clippy::too_many_lines)]
     fn prop_dim_read(
         this: &SxeRef,
         host: &mut dyn SxeHost,
-        member: Option<Member>,
+        member: Option<&Member>,
         mut access: Access,
         mode: FetchMode,
     ) -> RtResult<Value> {
-        let iter = this.iter_state();
-        match &member {
+        // Borrowed for the search, which runs nothing that could reach
+        // this object, and given back before `host` is called.
+        let st = this.state.borrow();
+        let iter = &st.iter;
+        match member {
             None => {
                 if iter.kind == IterType::AttrList {
                     return Err(RuntimeError::Error(
@@ -505,20 +653,21 @@ impl Sxe {
                 access = Access::Elements;
             }
             Some(Member::Long(_)) if iter.kind != IterType::AttrList => access = Access::Elements,
-            _ => {}
+            Some(_) => {}
         }
-        let mut node = Some(this.get_node()?);
+        let base = st.base()?;
+        let mut node = Some(base.raw());
         let mut attr = None;
         let mut test = false;
         if iter.kind == IterType::AttrList {
             access = Access::Attribs;
-            node = this.first_node(node)?;
-            attr.clone_from(&node);
+            node = iter.first_node(base.raw());
+            attr = node;
             test = iter.name.is_some();
         } else if iter.kind != IterType::Child {
-            node = this.first_node(node)?;
-            attr = node.as_ref().and_then(XNode::properties);
-            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_xml_document) {
+            node = iter.first_node(base.raw());
+            attr = node.and_then(RawNode::properties);
+            if member.is_none() && node.is_some_and(RawNode::parent_is_xml_document) {
                 return Err(RuntimeError::Error(
                     "Cannot create unnamed attribute".into(),
                 ));
@@ -527,138 +676,98 @@ impl Sxe {
         let Some(node) = node else {
             return Ok(Value::Null);
         };
-        let nsprefix = iter.nsprefix.clone();
-        let ns = nsprefix.as_deref();
-        if access == Access::Attribs {
-            let long = matches!(member, Some(Member::Long(_)));
-            if !long || iter.kind == IterType::AttrList {
-                let mut idx = 0;
-                while let Some(a) = attr {
-                    match &member {
-                        Some(Member::Long(n)) => {
-                            if idx > *n {
-                                break;
-                            }
-                            if iter.attr_matches(&a, test) {
-                                if idx == *n {
-                                    return wrap(
-                                        this,
-                                        host,
-                                        Some(a),
-                                        IterType::None,
-                                        None,
-                                        ns,
-                                        iter.isprefix,
-                                    );
-                                }
-                                idx += 1;
-                            }
-                        }
-                        Some(Member::Str(name)) => {
-                            if iter.attr_matches(&a, test) && a.name_is(name) {
-                                return wrap(
-                                    this,
-                                    host,
-                                    Some(a),
-                                    IterType::None,
-                                    None,
-                                    ns,
-                                    iter.isprefix,
-                                );
-                            }
-                        }
-                        None => break,
-                    }
-                    attr = a.next();
+        if let (Access::Attribs, Some(member)) = (access, member) {
+            let Some(found) = iter.find_attribute(attr, test, member).0 else {
+                return Ok(Value::Null);
+            };
+            let found = base.hold(found);
+            drop(st);
+            return wrap_found(this, host, Some(found));
+        }
+        let offset = match member {
+            Some(Member::Str(name)) => {
+                if mode == FetchMode::IsSet
+                    && iter
+                        .find_element_by_name(node.children(), cstr(name.as_bytes()))
+                        .is_none()
+                {
+                    return Ok(Value::Null);
                 }
+                let node = base.hold(node);
+                let (nsprefix, isprefix) = (iter.nsprefix.clone(), iter.isprefix);
+                drop(st);
+                return wrap(
+                    this,
+                    host,
+                    Some(node),
+                    IterType::Element,
+                    Some(name),
+                    nsprefix.as_ref(),
+                    isprefix,
+                );
             }
+            Some(Member::Long(n)) => Some(*n),
+            None => None,
+        };
+        let mut cnt = 0;
+        let mut appendable = true;
+        let found = if iter.kind == IterType::None {
+            if offset.is_some_and(|n| n != 0) {
+                appendable = false;
+                None
+            } else {
+                Some(node)
+            }
+        } else if let Some(n) = offset {
+            let start = if iter.kind == IterType::Child {
+                iter.first_node(base.raw())
+            } else {
+                Some(node)
+            };
+            start.and_then(|start| {
+                let (found, count) = iter.element_by_offset(n, start);
+                cnt = count;
+                found
+            })
+        } else {
+            None
+        };
+        if let Some(found) = found {
+            let found = base.hold(found);
+            drop(st);
+            return wrap_found(this, host, Some(found));
+        }
+        if !matches!(mode, FetchMode::Write | FetchMode::ReadWrite) {
             return Ok(Value::Null);
         }
-        match member {
-            None | Some(Member::Long(_)) => {
-                let offset = match member {
-                    Some(Member::Long(n)) => Some(n),
-                    _ => None,
-                };
-                let mynode = node.clone();
-                let mut cur = Some(node);
-                let mut cnt = 0;
-                let mut appendable = true;
-                if iter.kind == IterType::Child {
-                    cur = this.first_node(cur)?;
-                }
-                if iter.kind == IterType::None {
-                    if offset.is_some_and(|n| n != 0) {
-                        cur = None;
-                        appendable = false;
-                    }
-                } else if let Some(n) = offset {
-                    match cur {
-                        Some(c) => {
-                            let (found, count) = iter.element_by_offset(n, c);
-                            cur = found;
-                            cnt = count;
-                        }
-                        None => cur = None,
-                    }
-                } else {
-                    cur = None;
-                }
-                if let Some(c) = cur {
-                    return wrap(this, host, Some(c), IterType::None, None, ns, iter.isprefix);
-                }
-                if matches!(mode, FetchMode::Write | FetchMode::ReadWrite) {
-                    if let Some(n) = offset {
-                        if n < 0 || cnt < n {
-                            warn(
-                                host,
-                                &format!(
-                                    "Cannot add element {} number {n} when only {cnt} such elements exist",
-                                    php_runtime::message::text(&mynode.name().unwrap_or_default())
-                                ),
-                            )?;
-                        }
-                    }
-                    if appendable && offset.is_none_or(|n| n >= 0) {
-                        let created = mynode.parent().and_then(|p| {
-                            p.new_text_child(
-                                mynode.ns_ptr(),
-                                &mynode.name().unwrap_or_default(),
-                                None,
-                            )
-                        });
-                        if created.is_some() {
-                            return wrap(
-                                this,
-                                host,
-                                created,
-                                IterType::None,
-                                None,
-                                ns,
-                                iter.isprefix,
-                            );
-                        }
-                    }
-                }
-                Ok(Value::Null)
-            }
-            Some(Member::Str(name)) => {
-                if mode != FetchMode::IsSet
-                    || iter.find_element_by_name(node.children(), &name).is_some()
-                {
-                    return wrap(
-                        this,
-                        host,
-                        Some(node),
-                        IterType::Element,
-                        Some(&name),
-                        ns,
-                        iter.isprefix,
-                    );
-                }
-                Ok(Value::Null)
+        let node = base.hold(node);
+        drop(st);
+        if let Some(n) = offset {
+            if n < 0 || cnt < n {
+                Self::warn_missing_elements(host, &node, n, cnt)?;
             }
         }
+        if appendable && offset.is_none_or(|n| n >= 0) {
+            if let Some(created) = node.new_text_sibling(None) {
+                return wrap_found(this, host, Some(created));
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn warn_missing_elements(
+        host: &mut dyn SxeHost,
+        node: &XNode,
+        n: i64,
+        cnt: i64,
+    ) -> RtResult<()> {
+        let msg = format!(
+            "Cannot add element {} number {n} when only {cnt} such elements exist",
+            php_runtime::message::text(node.raw().name().unwrap_or_default())
+        );
+        warn(host, &msg)
     }
 
     /// `write_property`. Returns `false` when PHP returns `&EG(error_zval)`
@@ -666,17 +775,12 @@ impl Sxe {
     pub fn write_property(
         this: &SxeRef,
         host: &mut dyn SxeHost,
-        name: &[u8],
+        name: impl Into<ZStr>,
         value: &Value,
     ) -> RtResult<bool> {
-        Self::prop_dim_write(
-            this,
-            host,
-            Some(&Member::Str(name.to_vec())),
-            Some(value),
-            Access::Elements,
-        )
-        .map(|(ok, _)| ok)
+        let member = Member::Str(name.into());
+        Self::prop_dim_write(this, host, Some(&member), Some(value), Access::Elements)
+            .map(|(ok, _)| ok)
     }
 
     /// `write_dimension` (`None` = `$sxe[] = ...`).
@@ -699,24 +803,24 @@ impl Sxe {
     fn member_for_write(host: &mut dyn SxeHost, v: &Value) -> RtResult<Member> {
         Ok(match v.kind() {
             Kind::Int(i) => Member::Long(*i),
-            Kind::Str(s) => Member::Str(s.as_bytes().to_vec()),
+            Kind::Str(s) => Member::Str(s.clone()),
             Kind::Reference(r) => return Self::member_for_write(host, &r.get()),
-            _ => Member::Str(php_trim(v.to_zstr(host)?.as_bytes()).to_vec()),
+            _ => Member::Str(ZStr::new(php_trim(v.to_zstr(host)?.as_bytes()))),
         })
     }
 
     /// The string a written value is converted to (`zval_get_string` for
     /// scalars, the `SimpleXML` cast for `SimpleXMLElement` objects).
-    fn value_string(host: &mut dyn SxeHost, value: &Value, access: Access) -> RtResult<Vec<u8>> {
+    fn value_string(host: &mut dyn SxeHost, value: &Value, access: Access) -> RtResult<ZStr> {
         match value.kind() {
             Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => {
-                Ok(value.to_zstr(host)?.as_bytes().to_vec())
+                value.to_zstr(host)
             }
             Kind::Reference(r) => Self::value_string(host, &r.get(), access),
             Kind::Object(o) if o.class_name().as_bytes() == b"SimpleXMLElement" => {
                 match host.sxe_unwrap(o) {
                     Some(s) => Ok(Self::cast_contents(&s)?.unwrap_or_default()),
-                    None => Ok(Vec::new()),
+                    None => Ok(ZStr::empty()),
                 }
             }
             _ => Err(RuntimeError::TypeError(format!(
@@ -770,36 +874,36 @@ impl Sxe {
             }
         }
         let start = this.get_node()?;
-        let mut node = Some(start.clone());
-        let mut attr = None;
-        let mut test = false;
-        if iter.kind == IterType::AttrList {
-            access = Access::Attribs;
-            attr = this.first_node(node.clone())?;
-            test = iter.name.is_some();
-        } else if iter.kind != IterType::Child {
-            let mynode = start.clone();
-            node = this.first_node(node)?;
-            attr = node.as_ref().and_then(XNode::properties);
-            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_xml_document) {
-                return Err(RuntimeError::ValueError(
-                    "Cannot append to an attribute list".into(),
-                ));
+        let node = match iter.kind {
+            IterType::AttrList => {
+                access = Access::Attribs;
+                Some(start.clone())
             }
-            if access == Access::Attribs && node.is_none() && iter.kind == IterType::Element {
-                node = mynode.new_child(
-                    mynode.ns_ptr(),
-                    iter.name.as_deref().unwrap_or_default(),
-                    None,
-                );
-                attr = node.as_ref().and_then(XNode::properties);
+            IterType::Child => Some(start.clone()),
+            IterType::None | IterType::Element => {
+                let first = iter.first_node(start.raw());
+                if member.is_none() && first.is_some_and(RawNode::parent_is_xml_document) {
+                    return Err(RuntimeError::ValueError(
+                        "Cannot append to an attribute list".into(),
+                    ));
+                }
+                match first {
+                    Some(n) => Some(start.hold(n)),
+                    None if access == Access::Attribs && iter.kind == IterType::Element => start
+                        .new_child(
+                            start.raw().ns_ptr(),
+                            iter.name.as_ref().map_or(&b""[..], ZStr::as_bytes),
+                            None,
+                        ),
+                    None => None,
+                }
             }
-        }
-        let mynode = node.clone();
+        };
         let value_str = match value {
             Some(v) => Some(Self::value_string(host, v, access)?),
             None => None,
         };
+        let value_str = value_str.as_ref().map(ZStr::as_bytes);
         let Some(node) = node else {
             return Ok((true, None));
         };
@@ -808,86 +912,69 @@ impl Sxe {
             _ => None,
         };
         let mut counter = 0;
-        let mut is_attr = false;
         let mut nodendx = 0;
         let mut cnt = 0;
         let mut newnode: Option<XNode> = None;
-        // `node` after the element search (the C loop variable).
-        let mut loop_node = Some(node.clone());
-        if access == Access::Attribs {
-            while let Some(a) = attr.clone() {
-                match member {
-                    Some(Member::Long(n)) => {
-                        if nodendx > *n {
+        match member {
+            Some(member) if access == Access::Attribs => {
+                let (attr, test) = match iter.kind {
+                    IterType::AttrList => (iter.first(start.raw()), iter.name.is_some()),
+                    IterType::Child => (None, false),
+                    IterType::None | IterType::Element => (node.raw().properties(), false),
+                };
+                let (found, before) = iter.find_attribute(attr, test, member);
+                nodendx = before;
+                if let Some(a) = found {
+                    counter = 1;
+                    newnode = Some(node.hold(a));
+                }
+            }
+            Some(Member::Str(name)) => {
+                let name = cstr(name.as_bytes());
+                let mut c = node.raw().children();
+                let mut last = None;
+                while let Some(child) = c {
+                    if !child.is_text() && child.name_is(name) && iter.match_ns(child) {
+                        last = Some(child);
+                        counter += 1;
+                        if counter > 1 {
+                            // More than one is all there is to know.
                             break;
                         }
-                        if iter.attr_matches(&a, test) {
-                            if nodendx == *n {
-                                is_attr = true;
-                                counter += 1;
-                                break;
-                            }
-                            nodendx += 1;
-                        }
                     }
-                    Some(Member::Str(name)) => {
-                        if iter.attr_matches(&a, test) && a.name_is(name) {
-                            is_attr = true;
-                            counter += 1;
-                            break;
-                        }
+                    c = child.next();
+                }
+                newnode = last.map(|n| node.hold(n));
+            }
+            Some(Member::Long(_)) | None => {
+                if node.raw().is_attribute() {
+                    return Err(RuntimeError::Error(
+                        "Cannot create duplicate attribute".into(),
+                    ));
+                }
+                if iter.kind == IterType::None {
+                    if let Some(n) = offset.filter(|n| *n != 0) {
+                        Self::warn_missing_elements(host, &node, n, 0)?;
+                        return Ok((false, None));
                     }
-                    None => break,
-                }
-                attr = a.next();
-            }
-        } else if let Some(Member::Str(name)) = member {
-            let mut c = node.children();
-            while let Some(child) = c {
-                if !child.is_text() && child.name_is(name) && iter.match_ns(&child) {
-                    newnode = Some(child.clone());
+                    newnode = Some(node.clone());
                     counter += 1;
+                } else if let Some(n) = offset {
+                    let (found, count) = iter.element_by_offset(n, node.raw());
+                    cnt = count;
+                    if let Some(found) = found {
+                        counter += 1;
+                        newnode = Some(node.hold(found));
+                    }
                 }
-                c = child.next();
-            }
-            loop_node = None;
-        } else {
-            if node.is_attribute() {
-                return Err(RuntimeError::Error(
-                    "Cannot create duplicate attribute".into(),
-                ));
-            }
-            if iter.kind == IterType::None {
-                if let Some(n) = offset.filter(|n| *n != 0) {
-                    warn(
-                        host,
-                        &format!(
-                            "Cannot add element {} number {n} when only 0 such elements exist",
-                            php_runtime::message::text(&node.name().unwrap_or_default())
-                        ),
-                    )?;
-                    return Ok((false, None));
-                }
-                newnode = Some(node.clone());
-                counter += 1;
-            } else if let Some(n) = offset {
-                let (found, count) = iter.element_by_offset(n, node.clone());
-                cnt = count;
-                if found.is_some() {
-                    counter += 1;
-                }
-                newnode = found;
             }
         }
         let mut ok = true;
         if counter == 1 {
-            if is_attr {
-                newnode.clone_from(&attr);
-            }
-            if let (Some(v), Some(target)) = (&value_str, &newnode) {
-                let mut c = target.children();
+            if let (Some(v), Some(target)) = (value_str, &newnode) {
+                let mut c = target.raw().children().map(|n| target.hold(n));
                 while let Some(child) = c {
-                    c = child.next();
+                    c = child.raw().next().map(|n| child.hold(n));
                     child.unlink();
                 }
                 target.set_value(v);
@@ -899,42 +986,18 @@ impl Sxe {
             )?;
             ok = false;
         } else if access == Access::Elements {
-            let mynode = mynode.unwrap_or_else(|| node.clone());
-            if loop_node.is_none() {
-                newnode = match member {
-                    Some(Member::Str(name)) => {
-                        mynode.new_text_child(std::ptr::null_mut(), name, value_str.as_deref())
-                    }
-                    _ => mynode.parent().and_then(|p| {
-                        p.new_text_child(
-                            mynode.ns_ptr(),
-                            &mynode.name().unwrap_or_default(),
-                            value_str.as_deref(),
-                        )
-                    }),
-                };
+            if let Some(Member::Str(name)) = member {
+                newnode = node.new_text_child(std::ptr::null_mut(), name.as_bytes(), value_str);
             } else {
                 if let Some(n) = offset {
                     if n < 0 || cnt < n {
-                        warn(
-                                host,
-                                &format!(
-                                    "Cannot add element {} number {n} when only {cnt} such elements exist",
-                                    php_runtime::message::text(&mynode.name().unwrap_or_default())
-                                ),
-                            )?;
+                        Self::warn_missing_elements(host, &node, n, cnt)?;
                     }
                 }
                 if offset.is_some_and(|n| n < 0) {
                     ok = false;
                 } else {
-                    newnode = mynode.parent().and_then(|p| {
-                        p.new_text_child(
-                            mynode.ns_ptr(),
-                            &mynode.name().unwrap_or_default(),
-                            value_str.as_deref(),
-                        )
-                    });
+                    newnode = node.new_text_sibling(value_str);
                 }
             }
         } else if let Some(n) = offset {
@@ -943,7 +1006,7 @@ impl Sxe {
                 &format!("Cannot change attribute number {n} when only {nodendx} attributes exist"),
             )?;
         } else if let Some(Member::Str(name)) = member {
-            newnode = node.new_prop(std::ptr::null_mut(), name, value_str.as_deref());
+            newnode = node.new_prop(std::ptr::null_mut(), name.as_bytes(), value_str);
         }
         Ok((ok, newnode))
     }
@@ -952,72 +1015,42 @@ impl Sxe {
     pub fn property_ptr(
         this: &SxeRef,
         host: &mut dyn SxeHost,
-        name: &[u8],
+        name: impl Into<ZStr>,
     ) -> RtResult<PropertyPtr> {
-        let node = this.get_node()?;
-        if Self::element_by_name(this, &node, name)?.is_some() {
-            return Ok(PropertyPtr::Fallback);
+        let name = name.into();
+        {
+            let st = this.state.borrow();
+            let base = st.base()?;
+            if st
+                .iter
+                .has_element_by_name(base.raw(), cstr(name.as_bytes()))
+            {
+                return Ok(PropertyPtr::Fallback);
+            }
         }
-        let (ok, newnode) = Self::prop_dim_write(
-            this,
-            host,
-            Some(&Member::Str(name.to_vec())),
-            None,
-            Access::Elements,
-        )?;
+        let member = Member::Str(name);
+        let (ok, newnode) =
+            Self::prop_dim_write(this, host, Some(&member), None, Access::Elements)?;
         if !ok {
             return Ok(PropertyPtr::Error);
         }
-        let iter = this.iter_state();
-        let v = wrap(
-            this,
-            host,
-            newnode,
-            IterType::None,
-            None,
-            iter.nsprefix.as_deref(),
-            iter.isprefix,
-        )?;
-        this.state.borrow_mut().tmp = Some(v.clone());
+        let v = wrap_found(this, host, newnode)?;
+        let old = this.state.borrow_mut().tmp.replace(v.clone());
+        // (Its destructor may come back to this object.)
+        drop(old);
         Ok(PropertyPtr::Value(v))
-    }
-
-    /// `sxe_get_element_by_name`.
-    fn element_by_name(this: &SxeRef, node: &XNode, name: &[u8]) -> RtResult<Option<XNode>> {
-        let iter = this.iter_state();
-        let mut orgnode = Some(node.clone());
-        let mut cur = Some(node.clone());
-        if iter.kind != IterType::AttrList {
-            let kind = if iter.kind == IterType::None {
-                IterType::Child
-            } else {
-                iter.kind
-            };
-            cur = this.with_iter_kind(kind, |s| s.first_node(cur))?;
-        }
-        if iter.kind == IterType::Element {
-            orgnode = iter.find_element_by_name(cur, iter.name.as_deref().unwrap_or_default());
-            let Some(o) = &orgnode else { return Ok(None) };
-            cur = o.children();
-        }
-        while let Some(n) = cur {
-            if n.is_element() && iter.match_ns(&n) && n.name_is(name) {
-                return Ok(orgnode);
-            }
-            cur = n.next();
-        }
-        Ok(None)
     }
 
     /// `has_property`.
     pub fn has_property(
         this: &SxeRef,
         host: &mut dyn SxeHost,
-        name: &[u8],
+        name: impl Into<ZStr>,
         check: CheckKind,
     ) -> RtResult<bool> {
         let _ = host;
-        Self::prop_dim_exists(this, &Member::Str(name.to_vec()), check, Access::Elements)
+        let member = Member::Str(name.into());
+        Self::prop_dim_exists(this, &member, check, Access::Elements)
     }
 
     /// `has_dimension`.
@@ -1031,76 +1064,64 @@ impl Sxe {
         Self::prop_dim_exists(this, &member, check, Access::Attribs)
     }
 
+    /// What `sxe_prop_dim_exists` and `sxe_prop_dim_delete` look through
+    /// for `member`: the way of access, the node it starts at, the first
+    /// attribute and whether attributes have to be of the iterated name.
+    fn scope<'a>(
+        iter: &Iter,
+        base: RawNode<'a>,
+        member: &Member,
+        mut access: Access,
+    ) -> (Access, Option<RawNode<'a>>, Option<RawNode<'a>>, bool) {
+        if matches!(member, Member::Long(_)) && iter.kind != IterType::AttrList {
+            access = Access::Elements;
+            if iter.kind == IterType::Child {
+                return (access, iter.first_node(base), None, false);
+            }
+        }
+        match iter.kind {
+            IterType::AttrList => {
+                let first = iter.first_node(base);
+                (Access::Attribs, first, first, iter.name.is_some())
+            }
+            IterType::Child => (access, Some(base), None, false),
+            IterType::None | IterType::Element => {
+                let first = iter.first_node(base);
+                (access, first, first.and_then(RawNode::properties), false)
+            }
+        }
+    }
+
+    /// `sxe_prop_dim_exists`.
     fn prop_dim_exists(
         this: &SxeRef,
         member: &Member,
         check: CheckKind,
-        mut access: Access,
+        access: Access,
     ) -> RtResult<bool> {
-        let iter = this.iter_state();
-        let mut node = Some(this.get_node()?);
-        if matches!(member, Member::Long(_)) && iter.kind != IterType::AttrList {
-            access = Access::Elements;
-            if iter.kind == IterType::Child {
-                node = this.first_node(node)?;
-            }
-        }
-        let mut attr = None;
-        let mut test = false;
-        if iter.kind == IterType::AttrList {
-            access = Access::Attribs;
-            node = this.first_node(node)?;
-            attr.clone_from(&node);
-            test = iter.name.is_some();
-        } else if iter.kind != IterType::Child {
-            node = this.first_node(node)?;
-            attr = node.as_ref().and_then(XNode::properties);
-        }
+        let st = this.state.borrow();
+        let iter = &st.iter;
+        let base = st.base()?.raw();
+        let (access, node, attr, test) = Self::scope(iter, base, member, access);
         let Some(node) = node else { return Ok(false) };
-        let empty_text = |v: Option<Vec<u8>>| v.is_none_or(|c| c.is_empty() || c == b"0");
+        let empty_text = |v: Option<&[u8]>| v.is_none_or(|c| c.is_empty() || c == b"0");
         if access == Access::Attribs {
-            let mut found = None;
-            let mut idx = 0;
-            while let Some(a) = attr {
-                match member {
-                    Member::Long(n) => {
-                        if idx > *n {
-                            break;
-                        }
-                        if iter.attr_matches(&a, test) {
-                            if idx == *n {
-                                found = Some(a);
-                                break;
-                            }
-                            idx += 1;
-                        }
-                    }
-                    Member::Str(name) => {
-                        if iter.attr_matches(&a, test) && a.name_is(name) {
-                            found = Some(a);
-                            break;
-                        }
-                    }
-                }
-                attr = a.next();
-            }
-            let Some(a) = found else { return Ok(false) };
-            if check == CheckKind::NotEmpty
-                && empty_text(a.children().and_then(|c| c.raw_content()))
-            {
+            let Some(a) = iter.find_attribute(attr, test, member).0 else {
                 return Ok(false);
-            }
-            return Ok(true);
+            };
+            return Ok(check != CheckKind::NotEmpty
+                || !empty_text(a.children().and_then(RawNode::raw_content)));
         }
         let found = match member {
             Member::Long(n) => {
-                let mut start = Some(node);
-                if iter.kind == IterType::Child {
-                    start = this.first_node(start)?;
-                }
+                let start = if iter.kind == IterType::Child {
+                    iter.first_node(base)
+                } else {
+                    Some(node)
+                };
                 start.and_then(|s| iter.element_by_offset(*n, s).0)
             }
-            Member::Str(name) => iter.find_element_by_name(node.children(), name),
+            Member::Str(name) => iter.find_element_by_name(node.children(), cstr(name.as_bytes())),
         };
         let Some(n) = found else { return Ok(false) };
         if check == CheckKind::NotEmpty {
@@ -1116,8 +1137,13 @@ impl Sxe {
     }
 
     /// `unset_property`.
-    pub fn unset_property(this: &SxeRef, host: &mut dyn SxeHost, name: &[u8]) -> RtResult<()> {
-        Self::prop_dim_delete(this, host, &Member::Str(name.to_vec()), Access::Elements)
+    pub fn unset_property(
+        this: &SxeRef,
+        host: &mut dyn SxeHost,
+        name: impl Into<ZStr>,
+    ) -> RtResult<()> {
+        let member = Member::Str(name.into());
+        Self::prop_dim_delete(this, host, &member, Access::Elements)
     }
 
     /// `unset_dimension`.
@@ -1133,74 +1159,46 @@ impl Sxe {
         this: &SxeRef,
         host: &mut dyn SxeHost,
         member: &Member,
-        mut access: Access,
+        access: Access,
     ) -> RtResult<()> {
         this.throw_if_document_read_only(host)?;
         let iter = this.iter_state();
-        let mut node = Some(this.get_node()?);
-        if matches!(member, Member::Long(_)) && iter.kind != IterType::AttrList {
-            access = Access::Elements;
-            if iter.kind == IterType::Child {
-                node = this.first_node(node)?;
-            }
-        }
-        let mut attr = None;
-        let mut test = false;
-        if iter.kind == IterType::AttrList {
-            access = Access::Attribs;
-            node = this.first_node(node)?;
-            attr.clone_from(&node);
-            test = iter.name.is_some();
-        } else if iter.kind != IterType::Child {
-            node = this.first_node(node)?;
-            attr = node.as_ref().and_then(XNode::properties);
-        }
+        let base = this.get_node()?;
+        let (access, node, attr, test) = Self::scope(&iter, base.raw(), member, access);
         let Some(node) = node else { return Ok(()) };
+        // Every node to unlink, and the one the walk goes on from, gets a
+        // reference of its own first.
         if access == Access::Attribs {
-            let mut idx = 0;
-            while let Some(a) = attr {
-                let next = a.next();
-                match member {
-                    Member::Long(n) => {
-                        if idx > *n {
-                            break;
-                        }
-                        if iter.attr_matches(&a, test) {
-                            if idx == *n {
-                                a.unlink();
-                                break;
-                            }
-                            idx += 1;
-                        }
-                    }
-                    Member::Str(name) => {
-                        if iter.attr_matches(&a, test) && a.name_is(name) {
-                            a.unlink();
-                            break;
-                        }
-                    }
-                }
-                attr = next;
+            if let Some(a) = iter.find_attribute(attr, test, member).0 {
+                base.hold(a).unlink();
             }
             return Ok(());
         }
         match member {
             Member::Long(n) => {
-                let mut start = Some(node);
-                if iter.kind == IterType::Child {
-                    start = this.first_node(start)?;
-                }
+                let start = if iter.kind == IterType::Child {
+                    iter.first_node(base.raw())
+                } else {
+                    Some(node)
+                };
                 if let Some(found) = start.and_then(|s| iter.element_by_offset(*n, s).0) {
-                    found.unlink();
+                    base.hold(found).unlink();
                 }
             }
             Member::Str(name) => {
-                let mut c = node.children();
-                while let Some(child) = c {
-                    c = child.next();
-                    if !child.is_text() && child.name_is(name) && iter.match_ns(&child) {
-                        child.unlink();
+                let name = cstr(name.as_bytes());
+                let mut from = node.children().map(|c| base.hold(c));
+                while let Some(start) = from {
+                    let mut c = Some(start.raw());
+                    while let Some(child) = c {
+                        if !child.is_text() && child.name_is(name) && iter.match_ns(child) {
+                            break;
+                        }
+                        c = child.next();
                     }
+                    let Some(found) = c else { break };
+                    from = found.next().map(|n| base.hold(n));
+                    base.hold(found).unlink();
                 }
             }
         }
@@ -1212,29 +1210,32 @@ impl Sxe {
 impl Sxe {
     /// The text a string cast yields (`sxe_object_cast_ex` before the type
     /// conversion); `None` is PHP's NULL contents.
-    fn cast_contents(this: &Sxe) -> RtResult<Option<Vec<u8>>> {
-        if this.iter_type() != IterType::None {
-            let node = this.first_node(None)?;
-            return Ok(node
-                .and_then(|n| n.children())
-                .and_then(|c| c.list_get_string()));
-        }
-        if this.node().is_none() {
-            let root = this.document().and_then(|d| d.root()).map(XNode::from_node);
-            if root.is_some() {
-                this.state.borrow_mut().node = root;
+    fn cast_contents(this: &Sxe) -> RtResult<Option<ZStr>> {
+        {
+            let st = this.state.borrow();
+            if let Some(node) = &st.node {
+                return Ok(st.contents(node));
+            }
+            if st.iter.kind != IterType::None {
+                return Err(not_initialized());
             }
         }
-        let Some(node) = this.node() else {
+        let root = this.document().and_then(|d| d.root()).map(XNode::from_node);
+        let Some(node) = root else {
             return Ok(None);
         };
-        if let Some(c) = node.children() {
-            return Ok(c.list_get_string());
-        }
-        if matches!(node.kind(), lx::XML_COMMENT_NODE | lx::XML_PI_NODE) {
-            return Ok(node.raw_content());
-        }
-        Ok(None)
+        let mut st = this.state.borrow_mut();
+        let contents = st.contents(&node);
+        st.node = Some(node);
+        Ok(contents)
+    }
+
+    /// What `__toString()` answers, when the object refers to a node: read
+    /// from the tree alone, without the VM.
+    pub fn text(this: &Sxe) -> Option<ZStr> {
+        let st = this.state.borrow();
+        let node = st.node.as_ref()?;
+        Some(st.contents(node).unwrap_or_default())
     }
 
     /// `cast_object` (`sxe_object_cast_ex`). `Ok(None)` is `FAILURE`
@@ -1246,15 +1247,19 @@ impl Sxe {
         target: CastTarget,
     ) -> RtResult<Option<Value>> {
         if target == CastTarget::Bool {
-            let node = this.first_node(None)?;
-            if node.is_some() {
-                return Ok(Some(Value::Bool(true)));
-            }
-            return Ok(Some(Value::Bool(!Self::is_empty(this)?)));
+            let has_first = {
+                let st = this.state.borrow();
+                if st.iter.kind == IterType::None {
+                    false
+                } else {
+                    let base = st.base()?;
+                    st.iter.first(base.raw()).is_some()
+                }
+            };
+            return Ok(Some(Value::Bool(has_first || !Self::is_empty(this)?)));
         }
-        let contents = Self::cast_contents(this)?;
-        let base = match contents {
-            Some(c) => Value::Str(ZStr::new(c)),
+        let base = match Self::cast_contents(this)? {
+            Some(c) => Value::Str(c),
             None => Value::Null,
         };
         Ok(match target {
@@ -1280,28 +1285,26 @@ impl Sxe {
 
     /// `sxe_prop_is_empty` (used by the bool cast).
     pub fn is_empty(this: &SxeRef) -> RtResult<bool> {
-        let iter = this.iter_state();
-        let Some(start) = this.node() else {
-            return Err(not_initialized());
+        let st = this.state.borrow();
+        let iter = &st.iter;
+        let base = st.base()?.raw();
+        let first = iter.first_node(base);
+        let attrs_of = if iter.kind == IterType::Element {
+            first
+        } else {
+            Some(base)
         };
-        let mut node = Some(start);
-        if iter.kind == IterType::Element {
-            node = this.first_node(node)?;
-        }
-        if let Some(n) = &node {
-            if n.kind() != lx::XML_ENTITY_DECL {
-                let test = iter.name.is_some() && iter.kind == IterType::AttrList;
-                let mut attr = n.properties();
-                while let Some(a) = attr {
-                    if iter.attr_matches(&a, test) {
-                        return Ok(false);
-                    }
-                    attr = a.next();
+        if let Some(n) = attrs_of.filter(|n| n.kind() != lx::XML_ENTITY_DECL) {
+            let test = iter.name.is_some() && iter.kind == IterType::AttrList;
+            let mut attr = n.properties();
+            while let Some(a) = attr {
+                if iter.attr_matches(a, test) {
+                    return Ok(false);
                 }
+                attr = a.next();
             }
         }
-        let node = this.first_node(this.node())?;
-        let Some(node) = node else { return Ok(true) };
+        let Some(node) = first else { return Ok(true) };
         if iter.kind == IterType::AttrList {
             return Ok(true);
         }
@@ -1316,15 +1319,13 @@ impl Sxe {
             let simple = iter.kind == IterType::None
                 || first.is_none()
                 || !node.has_parent()
-                || first
-                    .as_ref()
-                    .is_some_and(|c| c.has_next() || c.has_children())
+                || first.is_some_and(|c| c.has_next() || c.has_children())
                 || node.parent_has_single_child();
             if simple {
                 first
             } else {
                 use_iter = true;
-                this.reset_first()?
+                iter.first(base)
             }
         };
         while let Some(n) = cur {
@@ -1338,15 +1339,14 @@ impl Sxe {
             } else {
                 false
             };
-            let ns_ok = !n.is_element() || iter.match_ns(&n);
+            let ns_ok = !n.is_element() || iter.match_ns(n);
             if !skip && ns_ok && n.name().is_some() {
                 return Ok(false);
             }
-            cur = if use_iter {
-                iter.fetch(n.next())
-            } else {
-                n.next()
-            };
+            cur = n.next();
+            if use_iter {
+                cur = iter.fetch(cur);
+            }
         }
         Ok(true)
     }
@@ -1355,23 +1355,21 @@ impl Sxe {
     fn base_node_value(
         this: &Sxe,
         host: &mut dyn SxeHost,
-        node: XNode,
+        node: &XNode,
         iter: &Iter,
     ) -> RtResult<Value> {
-        if let Some(c) = node.children() {
+        if let Some(c) = node.raw().children() {
             if c.is_text() && !c.is_blank() {
-                return Ok(Value::Str(ZStr::new(
-                    c.list_get_string().unwrap_or_default(),
-                )));
+                return Ok(Value::Str(c.list_get_string().unwrap_or_default()));
             }
         }
         wrap(
             this,
             host,
-            Some(node),
+            Some(node.clone()),
             IterType::None,
             None,
-            iter.nsprefix.as_deref(),
+            iter.nsprefix.as_ref(),
             iter.isprefix,
         )
     }
@@ -1379,33 +1377,49 @@ impl Sxe {
     /// `sxe_get_prop_hash`: the property table used by `var_dump()`/
     /// `print_r()`/`var_export()` (`is_debug`, i.e. `__debugInfo()`) and by
     /// `(array)`, `get_object_vars()`, `json_encode()`, `foreach` over
-    /// properties (`!is_debug`, the `get_properties` handler).
-    #[allow(clippy::too_many_lines)]
+    /// properties (`!is_debug`, the `get_properties` handler). The latter
+    /// table is kept by the object, which shows in the handles and in the
+    /// time its elements are released: the next one empties it first.
     pub fn properties(this: &SxeRef, host: &mut dyn SxeHost, is_debug: bool) -> RtResult<ZArray> {
+        if is_debug {
+            return Self::prop_hash(this, host, true);
+        }
+        let old = this.state.borrow_mut().properties.take();
+        // (Outside the borrow: a destructor may come back to this object.)
+        drop(old);
+        let table = Self::prop_hash(this, host, false)?;
+        let old = this.state.borrow_mut().properties.replace(table.clone());
+        drop(old);
+        Ok(table)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn prop_hash(this: &SxeRef, host: &mut dyn SxeHost, is_debug: bool) -> RtResult<ZArray> {
         let mut rv = HashTable::new();
         let iter = this.iter_state();
-        let Some(start) = this.node() else {
-            return Err(not_initialized());
-        };
+        let start = this.get_node()?;
+        let base = start.raw();
+        let first = iter.first_node(base);
         if is_debug || iter.kind != IterType::Child {
-            let mut node = Some(start.clone());
-            if iter.kind == IterType::Element {
-                node = this.first_node(node)?;
-            }
+            let node = if iter.kind == IterType::Element {
+                first
+            } else {
+                Some(base)
+            };
             if let Some(n) = node.filter(|n| n.kind() != lx::XML_ENTITY_DECL) {
                 let test = iter.name.is_some() && iter.kind == IterType::AttrList;
                 let mut attrs: Option<HashTable> = None;
                 let mut attr = n.properties();
                 while let Some(a) = attr {
-                    if iter.attr_matches(&a, test) {
+                    if iter.attr_matches(a, test) {
                         let value = a
                             .children()
-                            .and_then(|c| c.list_get_string())
+                            .and_then(RawNode::list_get_string)
                             .unwrap_or_default();
                         let name = a.name().unwrap_or_default();
                         attrs
                             .get_or_insert_with(HashTable::new)
-                            .insert(ArrayKey::from_bytes(&name), Value::Str(ZStr::new(value)));
+                            .insert(ArrayKey::from_bytes(name), Value::Str(value));
                     }
                     attr = a.next();
                 }
@@ -1414,20 +1428,19 @@ impl Sxe {
                 }
             }
         }
-        let node = this.first_node(Some(start))?;
-        let Some(node) = node else {
+        let Some(node) = first else {
             return Ok(ZArray::from_table(rv));
         };
         if iter.kind == IterType::AttrList {
             return Ok(ZArray::from_table(rv));
         }
         let mut use_iter = false;
-        let mut cur = if node.is_attribute() {
+        let cur = if node.is_attribute() {
             let s = node
                 .children()
-                .and_then(|c| c.list_get_string())
+                .and_then(RawNode::list_get_string)
                 .unwrap_or_default();
-            let _ = rv.push(Value::Str(ZStr::new(s)));
+            let _ = rv.push(Value::Str(s));
             None
         } else if iter.kind == IterType::Child {
             Some(node)
@@ -1437,23 +1450,25 @@ impl Sxe {
                 || first.is_none()
                 || !node.has_parent()
                 || !node.has_next()
-                || first
-                    .as_ref()
-                    .is_some_and(|c| c.has_next() || c.has_children())
+                || first.is_some_and(|c| c.has_next() || c.has_children())
                 || node.parent_has_single_child();
             if simple {
                 first
             } else {
                 use_iter = true;
-                this.reset_first()?
+                iter.first(base)
             }
         };
-        while let Some(n) = cur {
+        // The walk goes on from a reference of its own: making an object
+        // for a child calls the host in between.
+        let mut cur = cur.map(|n| start.hold(n));
+        while let Some(held) = cur {
             if out_of_memory() {
                 // Stop building: the VM raises the pending "Allowed memory
                 // size" fatal error at its next check.
                 break;
             }
+            let n = held.raw();
             let mut process = true;
             if n.has_children() || n.has_prev() || n.has_next() || n.is_blank() {
                 if n.is_text() {
@@ -1461,32 +1476,30 @@ impl Sxe {
                 }
             } else if n.is_text() {
                 if n.raw_content().is_some_and(|c| !c.is_empty()) {
-                    let s = n.list_get_string().unwrap_or_default();
-                    let _ = rv.push(Value::Str(ZStr::new(s)));
+                    let _ = rv.push(Value::Str(n.list_get_string().unwrap_or_default()));
                 }
                 process = false;
             }
-            if process && n.is_element() && !iter.match_ns(&n) {
+            if process && n.is_element() && !iter.match_ns(n) {
                 process = false;
             }
-            if process {
-                if let Some(name) = n.name() {
-                    let value = Self::base_node_value(this, host, n.clone(), &iter)?;
-                    if use_iter {
-                        let _ = rv.push(value);
-                    } else {
-                        add_prop(&mut rv, &name, value);
-                    }
+            if process && n.name().is_some() {
+                let value = Self::base_node_value(this, host, &held, &iter)?;
+                if use_iter {
+                    let _ = rv.push(value);
+                } else {
+                    add_prop(&mut rv, n.name().unwrap_or_default(), value);
                 }
             }
             if n.kind() == lx::XML_ENTITY_DECL {
                 break;
             }
-            cur = if use_iter {
-                iter.fetch(n.next())
-            } else {
-                n.next()
-            };
+            let mut next = n.next();
+            if use_iter {
+                next = iter.fetch(next);
+            }
+            let next = next.map(|n| held.hold(n));
+            cur = next;
         }
         Ok(ZArray::from_table(rv))
     }
@@ -1497,19 +1510,19 @@ impl Sxe {
         if Rc::ptr_eq(a, b) {
             return Ok(0);
         }
-        match (a.node(), b.node()) {
+        let (sa, sb) = (a.state.borrow(), b.state.borrow());
+        match (&sa.node, &sb.node) {
             (Some(na), Some(nb)) => {
-                let same_ptr = na == nb;
-                let n1 = a.first_node(Some(na))?;
-                let n2 = b.first_node(Some(nb))?;
-                let equal = match (&n1, &n2) {
+                let n1 = sa.iter.first_node(na.raw());
+                let n2 = sb.iter.first_node(nb.raw());
+                let equal = match (n1, n2) {
                     (Some(x), Some(y)) => x == y,
-                    (None, None) => same_ptr,
+                    (None, None) => na == nb,
                     _ => false,
                 };
                 Ok(i32::from(!equal))
             }
-            (None, None) => match (a.document(), b.document()) {
+            (None, None) => match (&sa.document, &sb.document) {
                 (Some(d1), Some(d2)) if d1 == d2 => Ok(0),
                 _ => Ok(1),
             },
@@ -1520,12 +1533,12 @@ impl Sxe {
     /// `SimpleXMLElement::count()` / the `count_elements` handler (the VM
     /// calls a user `count()` override instead when there is one).
     pub fn count(this: &SxeRef) -> RtResult<i64> {
-        let iter = this.iter_state();
+        let st = this.state.borrow();
         let mut n = 0;
-        let mut node = this.reset_first()?;
+        let mut node = st.iter.first(st.base()?.raw());
         while let Some(cur) = node {
             n += 1;
-            node = iter.fetch(cur.next());
+            node = st.iter.fetch(cur.next());
         }
         Ok(n)
     }
@@ -1536,7 +1549,7 @@ impl Sxe {
     pub fn clone_object(this: &SxeRef) -> RtResult<SxeRef> {
         let st = this.state.borrow();
         let node = st.node.clone();
-        let is_root = node.as_ref().is_some_and(XNode::parent_is_document);
+        let is_root = node.as_ref().is_some_and(|n| n.raw().parent_is_document());
         let mut out = State {
             iter: Iter {
                 kind: st.iter.kind,
@@ -1568,6 +1581,7 @@ impl Sxe {
         }
         Ok(Rc::new(Sxe {
             class: this.class.clone(),
+            host_class: this.host_class.clone(),
             state: RefCell::new(out),
         }))
     }
@@ -1602,13 +1616,19 @@ impl Sxe {
     }
 
     fn init(&self, doc: Document, ns: &[u8], is_prefix: bool) {
+        // A constructor called again keeps what the object iterates over and
+        // the values it holds; only the document and the node are new.
         let mut st = self.state.borrow_mut();
+        let old = std::mem::take(&mut *st);
         *st = State {
+            data: old.data,
+            tmp: old.tmp,
+            properties: old.properties,
             iter: Iter {
-                kind: st.iter.kind,
-                nsprefix: (!ns.is_empty()).then(|| cstr(ns).to_vec()),
+                kind: old.iter.kind,
+                name: old.iter.name,
+                nsprefix: (!ns.is_empty()).then(|| ZStr::new(cstr(ns))),
                 isprefix: is_prefix,
-                name: None,
             },
             node: doc.root().map(XNode::from_node),
             document: Some(doc),
@@ -1784,8 +1804,8 @@ impl Sxe {
     /// `simplexml_export_node` (the `dom_import_simplexml()` hook): the
     /// node the object currently designates.
     pub fn export_node(this: &SxeRef) -> RtResult<Option<Node>> {
-        let node = this.get_node()?;
-        Ok(this.first_node(Some(node))?.and_then(|n| n.node().cloned()))
+        let node = this.first_held()?;
+        Ok(node.and_then(|n| n.node().cloned()))
     }
 }
 
@@ -1797,8 +1817,7 @@ impl Sxe {
         if this.iter_type() == IterType::AttrList {
             return Ok(Value::Null);
         }
-        let node = this.get_node()?;
-        let Some(node) = this.first_node(Some(node))? else {
+        let Some(node) = this.first_held()? else {
             return Ok(Value::Null);
         };
         let ctx = this.xpath_ctx()?;
@@ -1840,7 +1859,7 @@ impl Sxe {
                     Some(parent),
                     IterType::AttrList,
                     Some(&name),
-                    href.as_deref(),
+                    href.as_ref(),
                     false,
                 )?,
             };
@@ -1891,13 +1910,12 @@ impl Sxe {
                     .into(),
             ));
         }
-        let node = this.get_node()?;
-        let Some(node) = this.first_node(Some(node))? else {
+        let Some(node) = this.first_held()? else {
             return Ok(Value::Bool(false));
         };
-        let doc = node.document().clone();
+        let doc = node.document();
         let encoding = doc.encoding();
-        let whole_doc = node.parent_is_xml_document();
+        let whole_doc = node.raw().parent_is_xml_document();
         if let Some(f) = filename {
             php_libxml::raw::ensure_init();
             let path = c_string(f);
@@ -1946,14 +1964,12 @@ impl Sxe {
     /// `SimpleXMLElement::getNamespaces($recursive)`.
     pub fn get_namespaces(this: &SxeRef, recursive: bool) -> RtResult<ZArray> {
         let mut out = HashTable::new();
-        let node = this.get_node()?;
-        if let Some(node) = this.first_node(Some(node))? {
+        let st = this.state.borrow();
+        if let Some(node) = st.iter.first_node(st.base()?.raw()) {
             if node.is_element() {
-                add_namespaces(&node, recursive, &mut out);
-            } else if node.is_attribute() {
-                if let Some(ns) = node.ns() {
-                    add_ns_name(&mut out, ns.prefix.as_deref(), &ns.href);
-                }
+                add_namespaces(node, recursive, &mut out);
+            } else if let Some(ns) = node.ns() {
+                add_namespace(&mut out, ns);
             }
         }
         Ok(ZArray::from_table(out))
@@ -1976,7 +1992,7 @@ impl Sxe {
             return Ok(Value::Bool(false));
         };
         let mut out = HashTable::new();
-        add_registered_namespaces(&node, recursive, include_xmlns_attributes, &mut out);
+        add_registered_namespaces(node.raw(), recursive, include_xmlns_attributes, &mut out);
         Ok(Value::Array(ZArray::from_table(out)))
     }
 
@@ -1984,14 +2000,13 @@ impl Sxe {
     pub fn children(
         this: &SxeRef,
         host: &mut dyn SxeHost,
-        ns: Option<&[u8]>,
+        ns: Option<&ZStr>,
         is_prefix: bool,
     ) -> RtResult<Value> {
         if this.iter_type() == IterType::AttrList {
             return Ok(Value::Null);
         }
-        let node = this.get_node()?;
-        let Some(node) = this.first_node(Some(node))? else {
+        let Some(node) = this.first_held()? else {
             return Ok(Value::Null);
         };
         wrap(this, host, Some(node), IterType::Child, None, ns, is_prefix)
@@ -2001,11 +2016,10 @@ impl Sxe {
     pub fn attributes(
         this: &SxeRef,
         host: &mut dyn SxeHost,
-        ns: Option<&[u8]>,
+        ns: Option<&ZStr>,
         is_prefix: bool,
     ) -> RtResult<Value> {
-        let node = this.get_node()?;
-        let Some(node) = this.first_node(Some(node))? else {
+        let Some(node) = this.first_held()? else {
             return Ok(Value::Null);
         };
         if this.iter_type() == IterType::AttrList {
@@ -2023,12 +2037,10 @@ impl Sxe {
     }
 
     /// `SimpleXMLElement::getName()`.
-    pub fn get_name(this: &SxeRef) -> RtResult<Vec<u8>> {
-        let node = this.get_node()?;
-        Ok(this
-            .first_node(Some(node))?
-            .and_then(|n| n.name())
-            .unwrap_or_default())
+    pub fn get_name(this: &SxeRef) -> RtResult<ZStr> {
+        let st = this.state.borrow();
+        let first = st.iter.first_node(st.base()?.raw());
+        Ok(first.map(RawNode::name_str).unwrap_or_default())
     }
 
     /// `SimpleXMLElement::addChild($qualifiedName, $value, $namespace)`.
@@ -2045,13 +2057,13 @@ impl Sxe {
                     .into(),
             ));
         }
-        let node = this.get_node()?;
+        this.get_node()?;
         this.throw_if_document_read_only(host)?;
         if this.iter_type() == IterType::AttrList {
             warn(host, "Cannot add element to attributes")?;
             return Ok(Value::Null);
         }
-        let Some(node) = this.first_node(Some(node))? else {
+        let Some(node) = this.first_held()? else {
             warn(
                 host,
                 "Cannot add child. Parent is not a permanent member of the XML tree",
@@ -2075,7 +2087,7 @@ impl Sxe {
             }
         }
         let retprefix = if prefix.is_some() || namespace.is_some() {
-            newnode.ns().and_then(|n| n.prefix)
+            newnode.raw().ns().and_then(RawNs::prefix).map(ZStr::new)
         } else {
             None
         };
@@ -2084,8 +2096,8 @@ impl Sxe {
             host,
             Some(newnode),
             IterType::None,
-            Some(&local),
-            retprefix.as_deref(),
+            Some(&ZStr::from(local)),
+            retprefix.as_ref(),
             true,
         )
     }
@@ -2104,13 +2116,11 @@ impl Sxe {
                     .into(),
             ));
         }
-        let node = this.get_node()?;
+        this.get_node()?;
         this.throw_if_document_read_only(host)?;
-        let mut node = this.first_node(Some(node))?;
-        if let Some(n) = &node {
-            if !n.is_element() {
-                node = n.parent();
-            }
+        let mut node = this.first_held()?;
+        if let Some(n) = node.as_ref().filter(|n| !n.raw().is_element()) {
+            node = n.raw().parent().map(|p| n.hold(p));
         }
         let Some(node) = node else {
             return warn(host, "Unable to locate parent Element");
@@ -2142,7 +2152,7 @@ enum Hit {
     /// An element, comment or PI (text nodes map to their parent).
     Node(XNode),
     /// An attribute: its element, name and namespace URI.
-    Attr(XNode, Vec<u8>, Option<Vec<u8>>),
+    Attr(XNode, ZStr, Option<ZStr>),
 }
 
 /// Evaluates `expression` with `node` as context node and the node's
@@ -2157,7 +2167,8 @@ fn eval_xpath(
     let mut hits = Vec::new();
     // SAFETY: the context belongs to the node's document; the node and the
     // namespace array are live during the evaluation; every result node is
-    // pinned (located) before the result object is freed.
+    // held before the result object is freed. An expression's nodes are
+    // those of the document, or of the detached tree of the context node.
     unsafe {
         (*ctx).node = node.ptr();
         let mut ns = php_libxml::raw::tree::ns_list(node.ptr().cast());
@@ -2189,24 +2200,26 @@ fn eval_xpath(
                 let p = *(*set).nodeTab.add(idx);
                 match (*p).type_ {
                     lx::XML_TEXT_NODE => {
-                        if let Some(parent) = node.locate((*p).parent) {
-                            hits.push(Hit::Node(parent));
+                        if let Some(parent) = NonNull::new((*p).parent) {
+                            hits.push(Hit::Node(node.adopt(parent)));
                         }
                     }
                     lx::XML_ATTRIBUTE_NODE => {
                         let attr = p.cast::<lx::xmlAttr>();
-                        let name = crate::xnode::opt_bytes((*attr).name).unwrap_or_default();
-                        let href = (*attr)
-                            .ns
-                            .as_ref()
-                            .and_then(|ns| crate::xnode::opt_bytes(ns.href));
-                        if let Some(parent) = node.locate((*attr).parent) {
-                            hits.push(Hit::Attr(parent, name, href));
+                        let name = ZStr::new(c_bytes((*attr).name).unwrap_or_default());
+                        let ns = (*attr).ns;
+                        let href = if ns.is_null() {
+                            None
+                        } else {
+                            c_bytes((*ns).href).map(ZStr::new)
+                        };
+                        if let Some(parent) = NonNull::new((*attr).parent) {
+                            hits.push(Hit::Attr(node.adopt(parent), name, href));
                         }
                     }
                     lx::XML_ELEMENT_NODE | lx::XML_PI_NODE | lx::XML_COMMENT_NODE => {
-                        if let Some(x) = node.locate(p) {
-                            hits.push(Hit::Node(x));
+                        if let Some(p) = NonNull::new(p) {
+                            hits.push(Hit::Node(node.adopt(p)));
                         }
                     }
                     _ => {}
@@ -2239,15 +2252,20 @@ fn add_ns_name(out: &mut HashTable, prefix: Option<&[u8]>, href: &[u8]) {
     }
 }
 
+/// `sxe_add_namespace_name`.
+fn add_namespace(out: &mut HashTable, ns: RawNs<'_>) {
+    add_ns_name(out, ns.prefix(), ns.href());
+}
+
 /// `sxe_add_namespaces`.
-fn add_namespaces(node: &XNode, recursive: bool, out: &mut HashTable) {
+fn add_namespaces(node: RawNode<'_>, recursive: bool, out: &mut HashTable) {
     if let Some(ns) = node.ns() {
-        add_ns_name(out, ns.prefix.as_deref(), &ns.href);
+        add_namespace(out, ns);
     }
     let mut attr = node.properties();
     while let Some(a) = attr {
         if let Some(ns) = a.ns() {
-            add_ns_name(out, ns.prefix.as_deref(), &ns.href);
+            add_namespace(out, ns);
         }
         attr = a.next();
     }
@@ -2255,7 +2273,7 @@ fn add_namespaces(node: &XNode, recursive: bool, out: &mut HashTable) {
         let mut c = node.children();
         while let Some(child) = c {
             if child.is_element() {
-                add_namespaces(&child, recursive, out);
+                add_namespaces(child, recursive, out);
             }
             c = child.next();
         }
@@ -2265,7 +2283,7 @@ fn add_namespaces(node: &XNode, recursive: bool, out: &mut HashTable) {
 /// `sxe_add_registered_namespaces` (legacy documents: `xmlns` attributes
 /// are not considered).
 fn add_registered_namespaces(
-    node: &XNode,
+    node: RawNode<'_>,
     recursive: bool,
     include_xmlns_attributes: bool,
     out: &mut HashTable,
@@ -2274,24 +2292,18 @@ fn add_registered_namespaces(
     if !node.is_element() {
         return;
     }
-    for (prefix, href) in node.ns_defs() {
-        add_ns_name(out, prefix.as_deref(), &href);
-    }
+    node.each_ns_def(|ns| add_namespace(out, ns));
     if include_xmlns_attributes {
         // Attributes in the xmlns namespace are declarations too.
         let mut attr = node.properties();
         while let Some(a) = attr {
-            if let Some(ns) = a.ns().filter(|ns| ns.href == XMLNS) {
-                let prefix = if ns.prefix.is_some() {
-                    a.name().unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+            if let Some(ns) = a.ns().filter(|ns| ns.href() == XMLNS) {
+                let prefix = a.name().filter(|_| ns.has_prefix()).unwrap_or_default();
                 let href = a
                     .children()
-                    .and_then(|c| c.list_get_string())
+                    .and_then(RawNode::list_get_string)
                     .unwrap_or_default();
-                add_ns_name(out, Some(&prefix), &href);
+                add_ns_name(out, Some(prefix), href.as_bytes());
             }
             attr = a.next();
         }
@@ -2299,7 +2311,7 @@ fn add_registered_namespaces(
     if recursive {
         let mut c = node.children();
         while let Some(child) = c {
-            add_registered_namespaces(&child, recursive, include_xmlns_attributes, out);
+            add_registered_namespaces(child, recursive, include_xmlns_attributes, out);
             c = child.next();
         }
     }
@@ -2308,23 +2320,26 @@ fn add_registered_namespaces(
 /// The iteration protocol (`Iterator`/`RecursiveIterator` methods and the
 /// `get_iterator` handler used by `foreach`).
 impl Sxe {
+    /// Makes `node` the iterator's current element (`iter.data`).
+    fn set_data(this: &SxeRef, host: &mut dyn SxeHost, node: Option<XNode>) -> RtResult<()> {
+        let Some(node) = node else { return Ok(()) };
+        let v = wrap_found(this, host, Some(node))?;
+        let old = this.state.borrow_mut().data.replace(v);
+        drop(old);
+        Ok(())
+    }
+
     /// `php_sxe_reset_iterator`: `rewind()`.
     pub fn rewind(this: &SxeRef, host: &mut dyn SxeHost) -> RtResult<()> {
-        this.state.borrow_mut().data = None;
-        let iter = this.iter_state();
-        if let Some(node) = this.reset_first()? {
-            let v = wrap(
-                this,
-                host,
-                Some(node),
-                IterType::None,
-                None,
-                iter.nsprefix.as_deref(),
-                iter.isprefix,
-            )?;
-            this.state.borrow_mut().data = Some(v);
-        }
-        Ok(())
+        // (The old element's destructor may come back to this object.)
+        let old = this.state.borrow_mut().data.take();
+        drop(old);
+        let first = {
+            let st = this.state.borrow();
+            let base = st.base()?;
+            st.iter.first(base.raw()).map(|n| base.hold(n))
+        };
+        Self::set_data(this, host, first)
     }
 
     /// `valid()`.
@@ -2347,26 +2362,24 @@ impl Sxe {
     }
 
     /// `key()`: the current element's name.
-    pub fn key(this: &SxeRef, host: &mut dyn SxeHost) -> RtResult<Vec<u8>> {
-        let data = this
-            .state
-            .borrow()
-            .data
-            .clone()
-            .ok_or_else(Self::consumed)?;
-        let inner = state_of(host, &data).ok_or_else(Self::consumed)?;
-        let node = inner.node().ok_or_else(Self::consumed)?;
-        Ok(node.name().unwrap_or_default())
+    pub fn key(this: &SxeRef, host: &mut dyn SxeHost) -> RtResult<ZStr> {
+        Self::data_name(this, host).ok_or_else(Self::consumed)
     }
 
     /// The `foreach` key: the current element's name or `null`.
     pub fn iter_key(this: &SxeRef, host: &mut dyn SxeHost) -> Value {
-        let data = this.state.borrow().data.clone();
-        data.and_then(|d| state_of(host, &d))
-            .and_then(|s| s.node())
-            .map_or(Value::Null, |n| {
-                Value::Str(ZStr::new(n.name().unwrap_or_default()))
-            })
+        Self::data_name(this, host).map_or(Value::Null, Value::Str)
+    }
+
+    /// The name of the iterator's current element.
+    fn data_name(this: &SxeRef, host: &mut dyn SxeHost) -> Option<ZStr> {
+        let current = {
+            let st = this.state.borrow();
+            let data = st.data.as_ref()?;
+            state_of(host, data)
+        }?;
+        let st = current.state.borrow();
+        st.node.as_ref().map(|n| n.raw().name_str())
     }
 
     /// `php_sxe_move_forward_iterator`: `next()`.
@@ -2378,34 +2391,30 @@ impl Sxe {
             None => return Ok(()),
         };
         drop(data);
-        let iter = this.iter_state();
-        if let Some(n) = iter.fetch(node.next()) {
-            let v = wrap(
-                this,
-                host,
-                Some(n),
-                IterType::None,
-                None,
-                iter.nsprefix.as_deref(),
-                iter.isprefix,
-            )?;
-            this.state.borrow_mut().data = Some(v);
-        }
-        Ok(())
+        let next = {
+            let st = this.state.borrow();
+            st.iter.fetch(node.raw().next()).map(|n| node.hold(n))
+        };
+        Self::set_data(this, host, next)
     }
 
     /// `hasChildren()`.
     pub fn has_children(this: &SxeRef, host: &mut dyn SxeHost) -> RtResult<bool> {
-        let data = this.state.borrow().data.clone();
-        let Some(data) = data else { return Ok(false) };
-        if this.iter_type() == IterType::AttrList {
-            return Ok(false);
-        }
-        let Some(child) = state_of(host, &data) else {
+        let child = {
+            let st = this.state.borrow();
+            let Some(data) = &st.data else {
+                return Ok(false);
+            };
+            if st.iter.kind == IterType::AttrList {
+                return Ok(false);
+            }
+            state_of(host, data)
+        };
+        let Some(child) = child else {
             return Ok(false);
         };
-        let node = child.get_node()?;
-        let mut c = node.children();
+        let st = child.state.borrow();
+        let mut c = st.base()?.raw().children();
         while let Some(n) = c {
             if n.is_element() {
                 return Ok(true);

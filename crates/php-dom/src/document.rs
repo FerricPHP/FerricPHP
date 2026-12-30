@@ -10,8 +10,9 @@ use crate::ffi;
 use crate::lists::NodeList;
 use crate::object::{ClassType, DocInner, DocRef, Handlers, Node};
 use crate::parse::{self, ParseFlags, ParseOutcome};
-use crate::raw::{c_len, cs, Ns, N};
+use crate::raw::{c_len, cs, CBuf, Ns, N};
 use crate::tree::{self, NodeOrString};
+use php_runtime::ZStr;
 
 /// `dom_copy_document_ref`: copies properties, class map and class type.
 pub(crate) fn copy_document_ref(src: &DocRef, dst: &DocRef) {
@@ -239,7 +240,7 @@ impl Node {
     pub fn document_element(&self) -> DomResult<Option<Node>> {
         let d = self.prop_node()?;
         // SAFETY: live document.
-        Ok(N::new(unsafe { crate::raw::doc_root_element(d.as_doc()) }).map(Node::wrap))
+        Ok(N::new(unsafe { crate::raw::doc_root_element(d.as_doc()) }).map(|r| self.near(r)))
     }
 
     /// `$encoding` / `$xmlEncoding` / `$charset` / ….
@@ -391,21 +392,21 @@ impl Node {
         let node = if self.is_modern() && docp.t() == ffi::XML_HTML_DOCUMENT_NODE {
             let pd = self.private_data_or_err()?;
             let html_ns = pd.mapper.borrow_mut().ensure_html_ns();
-            let lower = cs(&name.to_ascii_lowercase());
+            let lower = CBuf::new(&name.to_ascii_lowercase());
             // SAFETY: live document.
             N::new(unsafe {
-                ffi::xmlNewDocRawNode(docp.as_doc(), html_ns, lower.as_ptr().cast(), ptr::null())
+                ffi::xmlNewDocRawNode(docp.as_doc(), html_ns, lower.as_ptr(), ptr::null())
             })
         } else {
-            let n = cs(name);
-            let v = value.map(cs);
+            let n = CBuf::new(name);
+            let v = value.map(CBuf::new);
             // SAFETY: live document.
             N::new(unsafe {
                 ffi::xmlNewDocNode(
                     docp.as_doc(),
                     ptr::null_mut(),
-                    n.as_ptr().cast(),
-                    v.as_ref().map_or(ptr::null(), |v| v.as_ptr().cast()),
+                    n.as_ptr(),
+                    v.as_ref().map_or(ptr::null(), CBuf::as_ptr),
                 )
             })
         };
@@ -431,9 +432,9 @@ impl Node {
     /// `createTextNode($data)`.
     pub fn create_text_node(&self, data: &[u8]) -> DomResult<Node> {
         let docp = self.doc_node()?;
-        let c = cs(data);
+        let c = CBuf::new(data);
         // SAFETY: live document.
-        let n = N::new(unsafe { ffi::xmlNewDocText(docp.as_doc(), c.as_ptr().cast()) })
+        let n = N::new(unsafe { ffi::xmlNewDocText(docp.as_doc(), c.as_ptr()) })
             .ok_or_else(|| DomError::dom(C::InvalidState))?;
         Ok(Node::wrap_with_doc(n, self.doc_ref()))
     }
@@ -769,7 +770,7 @@ impl Node {
             // SAFETY: live document.
             let attr = N::from_attr(unsafe { ffi::xmlGetID(docp.as_doc(), c.as_ptr().cast()) });
             if let Some(p) = attr.and_then(N::parent) {
-                return Ok(Some(Node::wrap(p)));
+                return Ok(Some(self.near(p)));
             }
             return Ok(None);
         }
@@ -778,7 +779,7 @@ impl Node {
             if n.is_element() {
                 for a in n.attr_iter() {
                     if a.atype() == ffi::XML_ATTRIBUTE_ID && tree::attr_value(a) == id {
-                        return Ok(Some(Node::wrap(n)));
+                        return Ok(Some(self.near(n)));
                     }
                 }
             }
@@ -945,7 +946,7 @@ impl Node {
     }
 
     /// `saveXML($node, $options)` / `saveXml()`.
-    pub fn save_xml(&self, node: Option<&Node>, options: i64) -> DomResult<Option<Vec<u8>>> {
+    pub fn save_xml(&self, node: Option<&Node>, options: i64) -> DomResult<Option<ZStr>> {
         let docp = self.doc_node()?;
         let format = self.doc_flag(DocFlag::FormatOutput);
         let handlers = self
@@ -1148,7 +1149,7 @@ impl Node {
     }
 
     /// `saveHTML($node)` (legacy).
-    pub fn save_html(&self, node: Option<&Node>) -> DomResult<Option<Vec<u8>>> {
+    pub fn save_html(&self, node: Option<&Node>) -> DomResult<Option<ZStr>> {
         let docp = self.doc_node()?;
         if let Some(d) = self.doc_ref() {
             d.with_props(|_| ());

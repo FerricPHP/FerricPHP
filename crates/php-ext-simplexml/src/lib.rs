@@ -35,6 +35,7 @@ impl Extension for SimpleXml {
     }
 
     fn register(&self, mb: &mut ModuleBuilder<'_>) {
+        mb.quick_methods(hooks::quick_method);
         let pb = acc::PUBLIC;
         let sxe = ClassBuilder::new("SimpleXMLElement")
             .flags(class_flags::NOT_SERIALIZABLE)

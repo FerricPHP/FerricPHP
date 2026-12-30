@@ -21,8 +21,9 @@ use crate::ns::{
 };
 use crate::object::DocInner;
 use crate::raw::{cs, N};
-use crate::save::write_vec;
+use crate::save::write_str;
 use crate::stack::{overflowed, StackScope, STACK_OVERFLOW_MESSAGE};
+use php_runtime::string::{ZStr, ZStrBuilder};
 
 /// Why serialization stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -722,15 +723,15 @@ fn private_data_of(node: N) -> Option<Rc<PrivateData>> {
     DocInner::lookup(node.doc_ptr()).and_then(|d| d.private_data())
 }
 
-/// Serializes into a byte vector through a save context and an output
+/// Serializes into a PHP string through a save context and an output
 /// buffer sharing it, as `php_new_dom_dump_node_to_str_ex` does with its
 /// `smart_str`.
-fn serialize_to_vec(
+fn serialize_to_str(
     options: c_int,
     encoding: Option<&[u8]>,
     body: impl FnOnce(*mut ffi::xmlSaveCtxt, *mut ffi::xmlOutputBuffer) -> Res,
-) -> Result<Vec<u8>, Fail> {
-    let mut data: Box<Vec<u8>> = Box::default();
+) -> Result<ZStr, Fail> {
+    let mut data: Box<ZStrBuilder> = Box::default();
     let enc = encoding.map(cs);
     let enc_ptr = enc.as_ref().map_or(ptr::null(), |e| e.as_ptr());
     let data_ptr: *mut c_void = (&raw mut *data).cast();
@@ -740,7 +741,7 @@ fn serialize_to_vec(
         // which outlives them (they are closed here).
         unsafe {
             let ctxt = ffi::xmlSaveToIO(
-                Some(write_vec),
+                Some(write_str),
                 None,
                 data_ptr,
                 enc_ptr,
@@ -750,7 +751,7 @@ fn serialize_to_vec(
                 return;
             }
             let handler = ffi::xmlFindCharEncodingHandler(enc_ptr);
-            let out = ffi::xmlOutputBufferCreateIO(Some(write_vec), None, data_ptr, handler);
+            let out = ffi::xmlOutputBufferCreateIO(Some(write_str), None, data_ptr, handler);
             let mut r = if out.is_null() {
                 ffi::xmlCharEncCloseFunc(handler);
                 Err(Fail::Failed)
@@ -771,7 +772,7 @@ fn serialize_to_vec(
         }
     });
     crate::parse::resume_panic();
-    result.map(|()| *data)
+    result.map(|()| data.finish())
 }
 
 fn stack_error() -> DomError {
@@ -784,9 +785,9 @@ pub(crate) fn dump_node_to_str_ex(
     options: i32,
     format: bool,
     encoding: Option<&[u8]>,
-) -> DomResult<Option<Vec<u8>>> {
+) -> DomResult<Option<ZStr>> {
     let private = private_data_of(node);
-    match serialize_to_vec(options, encoding, |ctxt, out| {
+    match serialize_to_str(options, encoding, |ctxt, out| {
         serialize(ctxt, out, node, format, false, private)
     }) {
         Ok(v) => Ok(Some(v)),
@@ -799,7 +800,7 @@ pub(crate) fn dump_node_to_str_ex(
 pub(crate) fn dump_node_to_file(filename: &[u8], doc: N, node: N, format: bool) -> DomResult<i64> {
     let encoding = crate::raw::opt_cstr(doc.d().encoding);
     let private = private_data_of(node);
-    let data = match serialize_to_vec(0, encoding, |ctxt, out| {
+    let data = match serialize_to_str(0, encoding, |ctxt, out| {
         serialize(ctxt, out, node, format, false, private)
     }) {
         Ok(v) => v,
@@ -815,7 +816,7 @@ pub(crate) fn dump_node_to_file(filename: &[u8], doc: N, node: N, format: bool) 
                 return -1;
             }
             let mut ok = true;
-            for chunk in data.chunks(1 << 20) {
+            for chunk in data.as_bytes().chunks(1 << 20) {
                 let len = c_int::try_from(chunk.len()).unwrap_or(0);
                 if ffi::xmlOutputBufferWrite(out, len, chunk.as_ptr().cast()) < 0 {
                     ok = false;
@@ -837,8 +838,8 @@ pub(crate) fn dump_node_to_file(filename: &[u8], doc: N, node: N, format: bool) 
 /// The XML branch of `dom_element_html_fragment_serialize` (`innerHTML`
 /// of an element of a `Dom\XMLDocument`): the children serialized with
 /// the require-well-formed flag.
-pub(crate) fn fragment_serialize(node: N, private: Option<&Rc<PrivateData>>) -> DomResult<Vec<u8>> {
-    let r = serialize_to_vec(0, Some(b"UTF-8"), |ctxt, out| {
+pub(crate) fn fragment_serialize(node: N, private: Option<&Rc<PrivateData>>) -> DomResult<ZStr> {
+    let r = serialize_to_str(0, Some(b"UTF-8"), |ctxt, out| {
         for child in node.child_iter() {
             serialize(ctxt, out, child, false, true, private.cloned())?;
         }

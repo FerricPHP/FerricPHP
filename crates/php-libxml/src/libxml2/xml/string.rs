@@ -79,7 +79,11 @@ pub(crate) const unsafe fn xml_strlen(str: *const xmlChar) -> usize {
     if str.is_null() {
         return 0;
     }
-    unsafe { core::ffi::CStr::from_ptr(str as *const std::os::raw::c_char).to_bytes().len() }
+    unsafe {
+        core::ffi::CStr::from_ptr(str as *const std::os::raw::c_char)
+            .to_bytes()
+            .len()
+    }
 }
 
 /// Duplicate a null-terminated `xmlChar` string using `xmlMalloc`.
@@ -183,7 +187,6 @@ pub(crate) unsafe fn xml_strcmp(str1: *const xmlChar, str2: *const xmlChar) -> i
     }
 }
 
-
 /// Convert a `*const xmlChar` to a Rust `String`.
 ///
 /// Returns an empty string for NULL pointers.
@@ -219,6 +222,40 @@ pub(crate) unsafe fn xmlstr_to_string(str: *const xmlChar) -> String {
     }
     let bytes = unsafe { xmlstr_to_bytes(str) };
     String::from_utf8_lossy(bytes).to_string()
+}
+
+/// [`xmlstr_to_string`] without a copy when the string is UTF-8, as every
+/// name and content of a parsed document is.
+///
+/// # Safety
+///
+/// `str` must be NULL or point to a null-terminated byte sequence that is
+/// neither changed nor freed during `'a`.
+#[inline]
+pub(crate) unsafe fn xmlstr_lossy<'a>(str: *const xmlChar) -> std::borrow::Cow<'a, str> {
+    String::from_utf8_lossy(unsafe { xmlstr_to_bytes(str) })
+}
+
+/// Whether the C string `a` holds exactly the bytes `b`, which has no NUL
+/// (a NULL `a` holds none). Nothing of `a` after its NUL is read.
+///
+/// # Safety
+///
+/// `a` must be NULL or point to a null-terminated byte sequence.
+#[inline]
+pub(crate) unsafe fn xmlstr_is(a: *const xmlChar, b: &[u8]) -> bool {
+    if a.is_null() {
+        return false;
+    }
+    for (i, &c) in b.iter().enumerate() {
+        // SAFETY: the bytes before this one were equal to `b`'s, so none of
+        // them was the NUL.
+        if unsafe { *a.add(i) } != c {
+            return false;
+        }
+    }
+    // SAFETY: as above.
+    unsafe { *a.add(b.len()) == 0 }
 }
 
 /// Build a QName `prefix:local` (upstream tree.c `xmlBuildQName`):
@@ -331,8 +368,6 @@ pub unsafe fn split_qname3(name: *const xmlChar, len: *mut c_int) -> *mut xmlCha
     }
 }
 
-
-
 /// Check that a byte string is valid UTF-8 (upstream `xmlCheckUTF8`):
 /// returns 1 when valid, 0 otherwise.
 ///
@@ -352,7 +387,11 @@ pub unsafe fn check_utf8(utf: *const xmlChar) -> c_int {
     }
     // SAFETY: the caller guarantees a NUL-terminated string, so `strlen` stays
     // in bounds; the slice then covers exactly its bytes.
-    let len = unsafe { core::ffi::CStr::from_ptr(utf as *const core::ffi::c_char).to_bytes().len() };
+    let len = unsafe {
+        core::ffi::CStr::from_ptr(utf as *const core::ffi::c_char)
+            .to_bytes()
+            .len()
+    };
     let bytes = unsafe { core::slice::from_raw_parts(utf, len) };
     crate::libxml2::xml::parser::scan::parallel::utf8_is_valid_lax(bytes) as c_int
 }
@@ -376,4 +415,3 @@ pub(crate) const unsafe fn xml_str_starts_with(
         i += 1;
     }
 }
-

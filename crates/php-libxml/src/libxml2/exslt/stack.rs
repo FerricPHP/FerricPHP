@@ -174,7 +174,6 @@ pub(super) fn with_state<R>(
         ctx.proximity_position,
         ctx.recursion_depth,
     );
-    let list = ctx.context_list.clone();
     let result = eval(ctx);
     (
         ctx.document,
@@ -184,7 +183,6 @@ pub(super) fn with_state<R>(
         ctx.proximity_position,
         ctx.recursion_depth,
     ) = state;
-    ctx.context_list = list;
     result
 }
 

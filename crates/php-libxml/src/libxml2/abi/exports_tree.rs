@@ -2793,7 +2793,7 @@ pub unsafe fn xmlReplaceNode(old: *mut _xmlNode, cur: *mut _xmlNode) -> *mut _xm
 /// Upstream `xmlNewReconciledNs` — locate a namespace definition in the tree
 /// ancestors or create a new one similar to `ns`, reusing the prefix when
 /// possible.
-unsafe fn new_reconciled_ns(tree: *mut _xmlNode, ns: *mut _xmlNs) -> *mut _xmlNs {
+pub(crate) unsafe fn new_reconciled_ns(tree: *mut _xmlNode, ns: *mut _xmlNs) -> *mut _xmlNs {
     if tree.is_null() || (*tree).type_ != XML_ELEMENT_NODE as c_int {
         return ptr::null_mut();
     }

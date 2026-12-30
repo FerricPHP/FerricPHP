@@ -9,13 +9,18 @@
 //!   or save: the VM must stay reachable from libxml2's stream hooks and
 //!   the user entity loader while the library runs).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use php_ext_streams::bridge;
 use php_runtime::{
     BinaryOp, CastTarget, ErrorLevel, Obj, ObjectDump, PropertyPurpose, RtResult, RuntimeContext,
     RuntimeError, Value, ZArray, ZStr,
 };
-use php_simplexml::{SxeHost, SxeRef};
+use php_simplexml::{Sxe, SxeHost, SxeRef};
+use php_vm::class::Class;
 use php_vm::ext::{Throw, VmResult};
+use php_vm::object::class_of;
 use php_vm::vm::FrameKind;
 use php_vm::Vm;
 
@@ -67,16 +72,48 @@ pub fn sxe_of(o: &Obj) -> Option<SxeRef> {
     php_vm::object::internal::<SxeRef, _>(o, |s| s.clone())
 }
 
+thread_local! {
+    /// Whether the object being created gets its state from
+    /// [`wrap_object`].
+    static WRAPPING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The state of a new object: none yet when [`wrap_object`] makes it, else
+/// an uninitialised one.
+pub fn new_state(o: &Obj) {
+    if WRAPPING.take() {
+        return;
+    }
+    let class = class_of(o);
+    let sxe = Sxe::new(class.name.clone());
+    sxe.set_host_class(class.clone());
+    set_sxe(o, sxe);
+}
+
 /// `php_sxe_object_new` + state: an instance of `class` (no constructor)
 /// carrying `sxe`.
 pub fn wrap_object(vm: &mut Vm, class: &ZStr, sxe: SxeRef) -> Result<Value, Throw> {
-    let cls = vm
-        .find_class(class.as_bytes())
-        .or_else(|| vm.find_class(b"SimpleXMLElement"));
-    let Some(cls) = cls else {
-        return Err(vm.throw("Error", "Class \"SimpleXMLElement\" not found"));
+    // `sxe->zo.ce` of the object the element was reached from, or else the
+    // class by its name.
+    let known = sxe
+        .host_class()
+        .and_then(|c| Rc::clone(c).downcast::<Class>().ok());
+    let cls = if let Some(cls) = known {
+        cls
+    } else {
+        let cls = vm
+            .find_class(class.as_bytes())
+            .or_else(|| vm.find_class(b"SimpleXMLElement"));
+        let Some(cls) = cls else {
+            return Err(vm.throw("Error", "Class \"SimpleXMLElement\" not found"));
+        };
+        sxe.set_host_class(cls.clone());
+        cls
     };
-    let o = vm.new_object(&cls)?;
+    WRAPPING.set(true);
+    let o = vm.new_object(&cls);
+    WRAPPING.set(false);
+    let o = o?;
     set_sxe(&o, sxe);
     Ok(Value::Object(o))
 }

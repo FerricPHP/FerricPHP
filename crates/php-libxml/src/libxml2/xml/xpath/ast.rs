@@ -62,8 +62,9 @@
 //!
 //! # Tempting simplifications that would break parity
 //!
-//! Do not flatten steps/predicates into a linear list: predicate
-//! evaluation order and context position/size depend on the step tree.
+//! Do not merge a step whose predicate can depend on position() or last()
+//! into the one before it (`//a[1]` is not `/descendant::a[1]`): see
+//! lower.rs, which flattens the steps of a path into a list.
 //! Do not share subnodes (e.g. via Rc): expression ownership is exclusive
 //! and the compiled-expression registry frees whole trees.
 
@@ -105,7 +106,6 @@ pub enum Axis {
 }
 
 impl Axis {
-
     /// Return the axis name as written in an XPath expression
     /// (e.g. `"ancestor-or-self"`).
     pub const fn as_str(&self) -> &'static str {
@@ -262,9 +262,54 @@ pub enum BinaryOp {
 // Expressions
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/// Where a lowered location path starts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PathStart {
+    /// The context node
+    Context,
+    /// The document of the context node (`/`)
+    Root,
+    /// The nodes of a filter expression (`$x/a`, `key('k', 1)/b`)
+    Value(Box<Expr>),
+}
+
+/// What a depth-first walk of a path, one step inside the other, gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Walk {
+    /// The path has a predicate, a namespace step or starts from a value:
+    /// it is evaluated step by step.
+    No,
+    /// The right nodes, but in any order and perhaps more than once.
+    Exists,
+    /// Each node once, in reverse document order.
+    Reverse,
+    /// Each node once, in document order.
+    Document,
+}
+
+/// A location path as a list of steps, made by [`super::lower`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path {
+    /// Where the first step starts
+    pub start: PathStart,
+    /// The steps; none is `.`, or `/` after [`PathStart::Root`]
+    pub steps: Vec<Step>,
+    /// What walking the steps gives
+    pub walk: Walk,
+    /// The levels of recursion the path costs, one for each step written
+    pub depth: u32,
+}
+
 /// XPath expression AST node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
+    /// A location path, in the form the evaluator takes. The parser gives
+    /// `AbsolutePath`, `RelativePath` and `Step`, which [`super::lower`]
+    /// makes into this one.
+    Path(Path),
+    /// A call of a function of the XPath core library, with the arguments;
+    /// [`super::lower`] makes it from a `FunctionCall`.
+    CoreCall(super::functions::CoreFn, Vec<Expr>),
     /// Absolute location path: `/expr`
     AbsolutePath(Box<Expr>),
     /// Relative location path: `step1/step2`
@@ -301,10 +346,6 @@ pub enum Expr {
     UnaryMinus(Box<Expr>),
     /// Union expression: `left | right`
     Union(Box<Expr>, Box<Expr>),
-}
-
-impl Expr {
-
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

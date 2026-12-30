@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 use php_dom::dispatch::DomObject;
 use php_libxml::tree::SharedDocument;
-use php_runtime::{Obj, Value};
+use php_runtime::{Obj, Value, ZStr};
 use php_vm::ext::VmResult;
 use php_vm::Vm;
 
@@ -179,7 +179,7 @@ pub unsafe fn serialize_shared_node(
     vm: &mut Vm,
     shared: &SharedDocument,
     node: NonNull<c_void>,
-) -> VmResult<Option<Vec<u8>>> {
+) -> VmResult<Option<ZStr>> {
     if shared.family() != Some(true) {
         // Not imported as modern by this binding: modern only if DOM
         // already has a modern reference object for the document.
@@ -204,7 +204,7 @@ pub unsafe fn serialize_shared_node(
         php_dom::dispatch::call(&d, "saveXML", &args, &php_dom::NoHost)
     })?;
     Ok(match crate::errors::check(vm, r, None)? {
-        Some(php_dom::DomValue::Str(s)) => Some(s),
+        Some(php_dom::DomValue::Shared(s)) => Some(s),
         _ => None,
     })
 }

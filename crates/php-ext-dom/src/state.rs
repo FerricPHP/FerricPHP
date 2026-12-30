@@ -13,7 +13,6 @@
 
 use php_runtime::{KeyRef, Kind};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use php_dom::dispatch::{DomObject, IterHandle};
@@ -40,12 +39,23 @@ thread_local! {
     static WRAPPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Identity cache for collection objects PHP returns the same object
     /// for (`$el->children`, `$doc->implementation`).
-    static IDENTITY: RefCell<HashMap<usize, php_runtime::ObjWeak>> = RefCell::new(HashMap::new());
+    static IDENTITY: RefCell<rustc_hash::FxHashMap<usize, php_runtime::ObjWeak>> =
+        RefCell::new(rustc_hash::FxHashMap::default());
 }
 
 /// The php-dom object behind a PHP object, if any.
 pub(crate) fn dom_object(o: &Obj) -> Option<DomObject> {
     internal::<DomState, _>(o, |s| s.obj.clone()).flatten()
+}
+
+/// The node of the DOM object `o`, if it is a node object.
+#[inline]
+pub(crate) fn node_of(o: &Obj) -> Option<Node> {
+    internal::<DomState, _>(o, |s| match &s.obj {
+        Some(DomObject::Node(n)) => Some(n.clone()),
+        _ => None,
+    })
+    .flatten()
 }
 
 /// Replaces the php-dom object of `o`.
@@ -63,14 +73,12 @@ pub(crate) fn set_dom_object(o: &Obj, d: DomObject) {
 
 /// Records `o` as the PHP object of node `n`.
 pub(crate) fn bind_node_object(n: &Node, o: &Obj) {
-    *n.host_data() = Some(Box::new(o.downgrade()));
+    n.set_php_object(o);
 }
 
 /// The live PHP object of node `n`, if any.
 pub(crate) fn existing_node_object(n: &Node) -> Option<Obj> {
-    let slot = n.host_data();
-    let w = slot.as_ref()?.downcast_ref::<php_runtime::ObjWeak>()?;
-    w.upgrade()
+    n.php_object()
 }
 
 /// The class to instantiate for `name`, falling back to `fallback`.
@@ -88,7 +96,14 @@ fn new_dom_object(vm: &mut Vm, class: &str, fallback: &str, d: DomObject) -> VmR
     let o = vm.new_object(&cls);
     WRAPPING.with(|w| w.set(false));
     let o = o?;
-    set_dom_object(&o, d);
+    // (The `create` hook left the new object without a state.)
+    set_internal(
+        &o,
+        DomState {
+            obj: Some(d),
+            keep: Vec::new(),
+        },
+    );
     Ok(o)
 }
 
@@ -109,7 +124,7 @@ pub(crate) fn node_object(vm: &mut Vm, n: &Node) -> VmResult<Obj> {
         Some(p) => Some(node_object(vm, &p)?),
         None => None,
     };
-    let class = n.class_name();
+    let class = n.class_name_cow();
     let o = new_dom_object(vm, &class, n.builtin_class(), DomObject::Node(n.clone()))?;
     bind_node_object(n, &o);
     if let Some(p) = parent {

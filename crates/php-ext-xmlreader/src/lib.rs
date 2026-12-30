@@ -14,10 +14,11 @@
 //! * `open()`/`XML()` are static methods that PHP also lets you call on an
 //!   instance (`xmlreader_get_method`): they are registered with
 //!   `acc::STATIC_KEEPS_THIS`, so `$this` is set for instance calls.
-//! * Every libxml2-backed call runs inside [`php_ext_xml::libxml::run`],
-//!   which lends the VM to the stream layer and reports libxml2
-//!   diagnostics as `XMLReader::method(): ...` warnings (or records them
-//!   with `libxml_use_internal_errors(true)`).
+//! * Every call that may read input or report something runs inside
+//!   [`php_ext_xml::libxml::run`], which lends the VM to the stream layer
+//!   and reports libxml2 diagnostics as `XMLReader::method(): ...` warnings
+//!   (or records them with `libxml_use_internal_errors(true)`). What only
+//!   looks at the parsed document ([`now`]) needs none of it.
 
 use php_runtime::Owned;
 use std::cell::RefCell;
@@ -56,7 +57,7 @@ fn state_of(o: &Obj) -> Option<StateRef> {
 
 fn this_state(vm: &mut Vm, a: &Args) -> VmResult<StateRef> {
     let st = a.this.as_ref().and_then(state_of);
-    st.ok_or_else(|| vm.throw("Error", "XMLReader object is not initialized"))
+    st.ok_or_else(|| not_initialized(vm))
 }
 
 /// Throws a [`ReaderError`].
@@ -88,6 +89,30 @@ fn with_reader<R>(
     php_ext_xml::libxml::run(vm, a, || f(&mut st.borrow_mut().reader))
 }
 
+/// Runs `f`, which only looks at the parsed document or moves in it, on the
+/// reader state: it reads no input, calls no PHP code and reports nothing.
+#[inline]
+fn now<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&mut XmlReader) -> R) -> VmResult<R> {
+    let r = a.this.as_ref().and_then(|o| {
+        php_vm::object::internal::<StateRef, _>(o, |s| f(&mut s.borrow_mut().reader))
+    });
+    match r {
+        Some(r) => Ok(r),
+        None => Err(not_initialized(vm)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn not_initialized(vm: &mut Vm) -> Throw {
+    vm.throw("Error", "XMLReader object is not initialized")
+}
+
+/// The PHP string of bytes the reader has.
+fn made(bytes: &[u8]) -> ZStr {
+    ZStr::from(bytes)
+}
+
 fn opt_bytes(a: &Args, n: usize) -> Option<Vec<u8>> {
     a.opt(n).map(|v| match v.into_owned() {
         Owned::Str(s) => s.as_bytes().to_vec(),
@@ -95,19 +120,15 @@ fn opt_bytes(a: &Args, n: usize) -> Option<Vec<u8>> {
     })
 }
 
-fn str_value(bytes: Vec<u8>) -> Value {
-    Value::Str(ZStr::from(bytes))
+fn opt_str_value(s: Option<ZStr>) -> Value {
+    s.map_or(Value::Null, Value::Str)
 }
 
-fn opt_str_value(bytes: Option<Vec<u8>>) -> Value {
-    bytes.map_or(Value::Null, str_value)
-}
-
-fn prop_value(v: PropValue) -> Value {
+fn prop_value<S: Into<ZStr>>(v: PropValue<S>) -> Value {
     match v {
         PropValue::Int(i) => Value::Int(i),
         PropValue::Bool(b) => Value::Bool(b),
-        PropValue::Str(s) => str_value(s),
+        PropValue::Str(s) => Value::Str(s.into()),
     }
 }
 
@@ -122,18 +143,20 @@ fn create(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
 }
 
 fn virtual_prop(o: &Obj, name: &ZStr) -> Option<(StateRef, Property)> {
-    let p = Property::from_name(std::str::from_utf8(name.as_bytes()).ok()?)?;
+    let p = Property::from_bytes(name.as_bytes())?;
     Some((state_of(o)?, p))
 }
 
 fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
-    let Some((st, p)) = virtual_prop(o, name) else {
+    let Some(p) = Property::from_bytes(name.as_bytes()) else {
         return Ok(None);
     };
-    let r = st.borrow().reader.read_property(p);
-    match r {
-        Ok(v) => Ok(Some(prop_value(v))),
-        Err(e) => Err(throw(vm, &e)),
+    let read =
+        php_vm::object::internal::<StateRef, _>(o, |s| s.borrow().reader.read_property_as(p, made));
+    match read {
+        Some(Ok(v)) => Ok(Some(prop_value(v))),
+        Some(Err(e)) => Err(throw(vm, &e)),
+        None => Ok(None),
     }
 }
 
@@ -265,23 +288,20 @@ fn close(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn get_attribute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let name = a.str(0);
-    let r = with_reader(vm, a, &st, |r| r.get_attribute(name.as_bytes()))?;
+    let r = now(vm, a, |r| r.get_attribute_as(name.as_bytes(), made))?;
     r.map(opt_str_value).map_err(|e| throw(vm, &e))
 }
 
 fn get_attribute_no(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let index = a.int(0);
-    with_reader(vm, a, &st, |r| r.get_attribute_no(index)).map(opt_str_value)
+    now(vm, a, |r| r.get_attribute_no_as(index, made)).map(opt_str_value)
 }
 
 fn get_attribute_ns(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let (name, ns) = (a.str(0), a.str(1));
-    let r = with_reader(vm, a, &st, |r| {
-        r.get_attribute_ns(name.as_bytes(), ns.as_bytes())
+    let r = now(vm, a, |r| {
+        r.get_attribute_ns_as(name.as_bytes(), ns.as_bytes(), made)
     })?;
     r.map(opt_str_value).map_err(|e| throw(vm, &e))
 }
@@ -301,80 +321,82 @@ fn set_parser_property(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn is_valid(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    with_reader(vm, a, &st, XmlReader::is_valid).map(Value::Bool)
+    now(vm, a, XmlReader::is_valid).map(Value::Bool)
 }
 
 fn lookup_namespace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let prefix = a.str(0);
-    let r = with_reader(vm, a, &st, |r| r.lookup_namespace(prefix.as_bytes()))?;
+    let r = now(vm, a, |r| r.lookup_namespace_as(prefix.as_bytes(), made))?;
     r.map(opt_str_value).map_err(|e| throw(vm, &e))
 }
 
 fn move_to_attribute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let name = a.str(0);
-    let r = with_reader(vm, a, &st, |r| r.move_to_attribute(name.as_bytes()))?;
+    let r = now(vm, a, |r| r.move_to_attribute(name.as_bytes()))?;
     r.map(Value::Bool).map_err(|e| throw(vm, &e))
 }
 
 fn move_to_attribute_no(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let index = a.int(0);
-    with_reader(vm, a, &st, |r| r.move_to_attribute_no(index)).map(Value::Bool)
+    now(vm, a, |r| r.move_to_attribute_no(index)).map(Value::Bool)
 }
 
 fn move_to_attribute_ns(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let (name, ns) = (a.str(0), a.str(1));
-    let r = with_reader(vm, a, &st, |r| {
+    let r = now(vm, a, |r| {
         r.move_to_attribute_ns(name.as_bytes(), ns.as_bytes())
     })?;
     r.map(Value::Bool).map_err(|e| throw(vm, &e))
 }
 
 fn move_to_element(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    with_reader(vm, a, &st, XmlReader::move_to_element).map(Value::Bool)
+    now(vm, a, XmlReader::move_to_element).map(Value::Bool)
 }
 
 fn move_to_first_attribute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    with_reader(vm, a, &st, XmlReader::move_to_first_attribute).map(Value::Bool)
+    now(vm, a, XmlReader::move_to_first_attribute).map(Value::Bool)
 }
 
 fn move_to_next_attribute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    with_reader(vm, a, &st, XmlReader::move_to_next_attribute).map(Value::Bool)
+    now(vm, a, XmlReader::move_to_next_attribute).map(Value::Bool)
+}
+
+/// The shared body of `read()` and `next()`. In a document that is parsed
+/// (`XmlReader::only_moves`) the step is a move of the cursor.
+fn step(
+    vm: &mut Vm,
+    a: &Args,
+    f: impl Fn(&mut XmlReader) -> Result<bool, ReaderError>,
+) -> VmResult<Value> {
+    let r = match now(vm, a, |r| r.only_moves().then(|| f(r)))? {
+        Some(r) => r,
+        None => {
+            let st = this_state(vm, a)?;
+            with_reader(vm, a, &st, f)?
+        }
+    };
+    r.map(Value::Bool).map_err(|e| throw(vm, &e))
 }
 
 fn read(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    let r = with_reader(vm, a, &st, XmlReader::read)?;
-    r.map(Value::Bool).map_err(|e| throw(vm, &e))
+    step(vm, a, XmlReader::read)
 }
 
 fn next(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
     let name = opt_bytes(a, 0);
-    let r = with_reader(vm, a, &st, |r| r.next(name.as_deref()))?;
-    r.map(Value::Bool).map_err(|e| throw(vm, &e))
+    step(vm, a, |r| r.next(name.as_deref()))
 }
 
 fn read_inner_xml(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    with_reader(vm, a, &st, XmlReader::read_inner_xml).map(str_value)
+    now(vm, a, |r| r.read_inner_xml_as(made)).map(Value::Str)
 }
 
 fn read_outer_xml(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    with_reader(vm, a, &st, XmlReader::read_outer_xml).map(str_value)
+    now(vm, a, |r| r.read_outer_xml_as(made)).map(Value::Str)
 }
 
 fn read_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let st = this_state(vm, a)?;
-    with_reader(vm, a, &st, XmlReader::read_string).map(str_value)
+    now(vm, a, |r| r.read_string_as(made)).map(Value::Str)
 }
 
 type SchemaFn = fn(&mut XmlReader, Option<&[u8]>, &mut CollectingHost) -> Result<bool, ReaderError>;
@@ -689,16 +711,16 @@ mod tests {
     #[test]
     fn prop_values() {
         assert!(matches!(
-            prop_value(PropValue::Int(3)).into_owned(),
+            prop_value(PropValue::<ZStr>::Int(3)).into_owned(),
             Owned::Int(3)
         ));
         assert!(matches!(
-            prop_value(PropValue::Bool(true)).into_owned(),
+            prop_value(PropValue::<ZStr>::Bool(true)).into_owned(),
             Owned::Bool(true)
         ));
         assert!(opt_str_value(None).is_null());
         assert!(matches!(
-            opt_str_value(Some(b"x".to_vec())).into_owned(),
+            opt_str_value(Some(ZStr::from("x"))).into_owned(),
             Owned::Str(_)
         ));
     }

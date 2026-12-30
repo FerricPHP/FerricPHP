@@ -43,6 +43,7 @@ fn xml(src: &str) -> DomObject {
 fn string(v: DomValue) -> String {
     match v {
         DomValue::Str(b) => String::from_utf8(b).expect("utf-8"),
+        DomValue::Shared(b) => b.to_string_lossy(),
         other => panic!("expected a string, got {other:?}"),
     }
 }

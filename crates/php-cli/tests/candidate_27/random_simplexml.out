@@ -1,0 +1,720 @@
+19 ;17 {"a":["t",{"c":["u",{}]}],"b":{},"longer_than_seven":{"b":{"@attributes":{"k":"0"}}}};15 1001;11 ;3 -;0 =#0;14 [foreach() argument must be of type array|object, null given];13 a,b,a,longer_than_seven,longer_than_seven=#1;9 ;9 ;1 [Trying to access array offset on null];8 Error:SimpleXMLElement is not properly initialized;16 b=#0;16 ;10 longer_than_seven=v#0;8 ;11 ;6 ;1 [Trying to access array offset on null];1 ;7 ;15 0001;1 ;18 longer_than_seven=#1;3 0;7 ;8 ;10 a=v#0;16 ;23 1b;19 ;15 1011;18 r=#4;14 [foreach() argument must be of type array|object, null given];9 ;7 ;22 ;16 longer_than_seven=v#0;11 ;3 0;
+0 <?xml version="1.0"?>
+<r x3="text">1</r>
+
+r=1#0|=#0|longer_than_seven=#1|b=#3|longer_than_seven=v#0|longer_than_seven=#1|a=v#0|r=#4|longer_than_seven=v#0|=#0|longer_than_seven=#1|b=#3|longer_than_seven=v#0|longer_than_seven=#1|a=v#0|r=#4|longer_than_seven=v#0|
+21 ;8 ;7 ;7 ;4 ;12 c~0,n0~0,b~1,;0 c=#1;0 c=#1;7 ;2 ;4 ;12 c~0,;12 c~0,n0~0,b~1,;11 ;3 -;19 ;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];15 0001;21 ;22 ;19 Error:SimpleXMLElement is not properly initialized;2 ;2 ;21 ;9 ;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];7 ;14 [foreach() argument must be of type array|object, null given];7 ;2 ;4 ;21 ;11 ;21 ;16 ;4 ;22 ;23 Error:Call to a member function count() on null;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];19 Error:SimpleXMLElement is not properly initialized;
+1 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y1="a rather longer piece of text to store">a&lt;b&amp;c</r>
+
+r=a<b&c#0|=#0|=#0|=#0|=#0|
+20 ;13 a,b,n0,n0=a<b&c#0;8 ;5 ;21 ;4 ;16 ;10 c=v#0;22 ;0 =#0;3 -;21 ;10 a=v#0;3 -;21 ;19 Error:SimpleXMLElement is not properly initialized;17 {"a":"v"};22 ;14 ;9 ;4 ;7 ;7 ;5 ;13 [foreach() argument must be of type array|object, null given];20 ;5 Error:SimpleXMLElement is not properly initialized;8 ;9 ;13 [foreach() argument must be of type array|object, null given];17 {"0":"v"};3 -;4 ;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];21 ;1 ;20 ;5 ;6 ;
+2 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<!--c--><?p i?><a>1</a><c>0<a/></c><n0>0</n0><b/></r>
+
+r=xenty#4|n0=a<b&c#2|c=0#1|c=#1|a=v#1|n0=a<b&c#2|c=0#1|c=#1|a=v#1|
+14 ;15 0001;0 =#0;11 ;14 [foreach() argument must be of type array|object, null given];5 [main(): Cannot add element a number 3 when only 2 such elements exist];21 ;8 Error:SimpleXMLElement is not properly initialized;0 ;9 ;20 Error:SimpleXMLElement is not properly initialized;18 r=#3;4 [main(): Cannot assign to an array of nodes (duplicate subnodes or attr detected)];8 Error:SimpleXMLElement is not properly initialized;9 ;15 1000;18 r=#3;10 n0=v#0;16 a=#2;18 n0=v#0;1 ;9 ;10 a=v#0;1 ;19 ;5 ;6 ;8 ;18 r=#4;21 longer_than_seven=#0;21 c=#0;19 ;2 ;3 -;20 ;9 ;0 =#0;0 =#0;16 ;7 ;
+3 <?xml version="1.0"?>
+<r x0="text"><b><b k="&#xE9;&#x4E2D;"/></b><a><c>u</c><c/></a><a>a&lt;b&amp;c</a><c/></r>
+
+r=#4|=#0|longer_than_seven=#0|r=#4|n0=v#1|c=#0|=#0|a=v#1|r=#4|=#0|longer_than_seven=#0|r=#4|n0=v#1|c=#0|=#0|a=v#1|r=#4|
+1 ;20 ;20 ;6 ;6 ;9 ;2 ;16 c=#0;14 ;17 {};4 ;6 ;1 ;11 ;8 ;22 ;15 0001;17 {"@attributes":{"longer_attribute1":"\u00e9\u4e2d"},"a":"0"};16 ;1 ;0 =#0;2 ;2 ;0 =#0;4 ;6 ;8 Error:SimpleXMLElement is not properly initialized;9 ;11 ;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];0 =#0;13 ;6 ;19 ;1 [Trying to access array offset on null];11 ;11 ;5 Error:SimpleXMLElement is not properly initialized;17 {"@attributes":{"x":"text","y":"0"},"b":{"@attributes":{"x":"a rather longer piece of text to store","longer_attribute1":"","y":""},"n0":{"b":{"@attributes":{"k":"1"}}}}};12 b~0,;
+4 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x="text" y="0">&#xE9;&#x4E2D;<b x="a rather longer piece of text to store" longer_attribute1="" y=""><n0><b k="1"/></n0></b></r>
+
+r=é中#1|c=#2|=#0|b=#1|=#0|c=#2|=#0|b=#1|=#0|
+6 ;21 ;5 ;3 é中;7 ;18 r=xy#2;2 ;5 ;2 ;17 {"@attributes":{"x":"\u00e9\u4e2d"},"e":{"e":{}},"comment":{},"b":"1","p":{},"c":"\u00e9\u4e2d"};13 ;12 b~1,c~5,;7 ;9 ;4 ;14 x=é中,;3 -;1 ;18 r=xy#2;12 b~1,c~5,;3 é中;12 b~1,c~5,;3 -;5 [main(): Cannot add element a number 3 when only 0 such elements exist];13 ;18 r=xy#2;10 longer_than_seven=#0;6 ;13 ;20 ;13 ;1 ;2 ;22 ;0 =#0;23 0;14 x=é中,longer_attribute=text,;2 ;6 ;17 {"@attributes":{"x":"\u00e9\u4e2d","longer_attribute":""},"e":{"e":{}},"comment":{},"b":"1","p":{},"c":"\u00e9\u4e2d","a":"\u00e9\u4e2d"};
+5 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r x="&#xE9;&#x4E2D;" longer_attribute="text">x&e;y<!--c--><b><![CDATA[d]]></b><?p i?><c>&#xE9;&#x4E2D;</c><a/><longer_than_seven><c>0</c></longer_than_seven></r>
+
+r=xenty#4|r=xy#3|r=xy#2|r=1#0|longer_than_seven=#1|=#0|r=xy#3|r=xy#2|r=1#0|longer_than_seven=#1|=#0|
+5 ;16 ;6 ;5 ;7 ;10 c=v#0;4 ;16 ;10 c=v#0;14 longer_attribute=a rather longer piece of text to store,;6 ;11 ;19 ;7 ;7 ;22 ;1 ;3 -;11 ;19 ;10 n0=v#0;23 0;13 ;7 ;21 ;16 c=#1;5 [main(): Cannot add element c number 1 when only 0 such elements exist];10 b=v#0;20 ;5 [main(): Cannot add element a number 1 when only 0 such elements exist];17 {"c":{"b":{"@attributes":{"k":"a rather longer piece of text to store"}},"a":{}},"n0":"v"};13 ;19 ;22 ;3 a rather longer piece of text to store;11 ;12 n0~5,;10 a=v#0;9 ;1 ;
+6 <?xml version="1.0"?>
+<r longer_attribute="a rather longer piece of text to store" x="a rather longer piece of text to store" y0="a&lt;b&amp;c" y2="0">&#xE9;&#x4E2D;<n0>&#xE9;&#x4E2D;</n0></r>
+
+r=é中#1|c=v#2|c=v#2|n0=v#3|c=#2|b=#0|a=v#0|c=v#2|c=v#2|n0=v#3|c=#2|b=#0|a=v#0|
+19 ;15 0001;2 r=#2;20 ;3 -;6 ;9 ;15 1000;2 ;19 ;0 c=#1;8 ;8 ;16 ;22 ;16 ;5 [main(): Cannot add element b number 1 when only 0 such elements exist];20 ;18 r=a<b&c#2;16 b=#0;1 [Trying to access array offset on null];15 0001;6 ;22 ;12 ;1 ;1 [Trying to access array offset on null];4 ;15 0001;2 ;18 b=#0;8 ;16 ;10 b=v#0;12 a~38,b~0,b~1,;7 ;16 b=v#0;4 [main(): Cannot assign to an array of nodes (duplicate subnodes or attr detected)];22 ;5 ;
+7 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute="text">1</r>
+
+r=1#0|r=1#0|=#0|r=a<b&c#2|b=#1|b=#0|b=v#0|b=v#0|r=1#0|=#0|r=a<b&c#2|b=#1|b=#0|b=v#0|b=v#0|
+4 ;16 a=ent#0;12 ;23 0;3 -;14 ;20 ;19 ;13 a,b,longer_than_seven,n0,n0=a<b&c#0;2 ;18 a=ent#1;22 ;0 =#0;3 -;1 [Trying to access array offset on null];7 ;19 ;19 ;8 ;14 [foreach() argument must be of type array|object, null given];13 [foreach() argument must be of type array|object, null given];1 ;9 ;17 {};16 b=d#0;8 ;16 ;10 a=v#0;0 =#0;19 ;22 ;17 {"longer_than_seven":{},"b":{"b":{"@attributes":{"k":"a<b&c"}}}};9 ;23 Error:Call to a member function count() on null;15 0001;1 ;10 n0=#0;18 r=xy#4;7 ;16 b=d#0;
+8 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a>&e;<b k="a&lt;b&amp;c"><b k="text"/></b><a xmlns="urn:q">text<n0/></a></a><!--c--><b><![CDATA[d]]></b><?p i?><longer_than_seven>text</longer_than_seven><n0>a&lt;b&amp;c<a><b k="text"/></a></n0></r>
+
+r=xenty#4|a=ent#2|n0=a<b&c#1|a=#2|=#0|b=d#0|r=xy#4|b=d#0|n0=#0|a=ent#2|n0=a<b&c#1|a=#2|=#0|b=d#0|r=xy#4|b=d#0|n0=#0|
+2 ;16 b=#0;16 ;14 ;7 ;23 0;11 ;22 ;7 ;16 ;0 =#0;9 ;18 =#0;13 ;14 [foreach() argument must be of type array|object, null given];22 ;6 ;22 ;4 ;22 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];18 =#0;16 ;22 ;23 0;5 Error:SimpleXMLElement is not properly initialized;4 ;20 ;2 ;15 0001;15 0001;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];6 ;11 ;2 ;18 =#0;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];9 ;18 r=é中#2;5 ;
+9 <?xml version="1.0"?>
+<r>&#xE9;&#x4E2D;<b>a&lt;b&amp;c<n0>0</n0></b><longer_than_seven/></r>
+
+r=é中#2|b=a<b&c#1|b=a<b&c#1|=#0|b=#1|=#0|r=é中#2|b=a<b&c#1|b=a<b&c#1|=#0|b=#1|=#0|r=é中#2|
+6 ;2 r=#2;12 a~0,c~0,;19 ;2 r=#3;14 longer_attribute=a rather longer piece of text to store,;2 ;21 a=#0;12 ;2 ;4 ;11 ;15 0001;0 b=#1;16 a=#0;6 ;20 ;17 {};15 0001;13 a,b,b=#0;10 c=v#0;14 longer_attribute=a rather longer piece of text to store,x2=é中,;8 ;11 ;5 [main(): Cannot add element c number 3 when only 1 such elements exist];2 ;16 ;1 ;3 2;10 c=v#0;16 ;13 a,b,c,c=v#1;17 {"@attributes":{"longer_attribute":"a rather longer piece of text to store","x2":"\u00e9\u4e2d"},"a":{"@attributes":{"x":"2","longer_attribute":"0"},"c":["text","text"]},"b":{"@attributes":{"longer_attribute1":"\u00e9\u4e2d"}},"c":"v"};20 ;15 1011;15 0001;21 a=#2;2 ;4 ;5 ;
+10 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute="a rather longer piece of text to store" x2="&#xE9;&#x4E2D;"><a p:x="1" x="2" longer_attribute="0"><c>text</c><c>text</c></a><p:a><b>1</b></p:a><p:b><p:c/></p:b><c>v<c>v<b>1</b></c></c><n0>text</n0><n0>text</n0></r>
+
+r=#4|r=#4|r=#4|a=#2|=#0|c=v#1|b=#1|c=v#1|c=v#1|r=#4|r=#4|a=#2|=#0|c=v#1|b=#1|c=v#1|c=v#1|
+20 ;19 ;9 ;8 ;23 1b;0 b=d#1;17 {"e":{"e":"ent"},"a":{"e":{"e":"ent"}},"comment":{},"b":{"b":{"@attributes":{"k":"a<b&c"}}},"p":{},"n0":{}};6 ;13 ;1 ;4 ;13 ;14 ;17 {"@attributes":{"x":"text"},"e":{"e":"ent"},"a":{"e":{"e":"ent"}},"comment":{},"b":{"b":{"@attributes":{"k":"a<b&c"}},"c":"\u00e9\u4e2d"},"p":{},"n0":{}};9 ;3 -;11 ;22 ;7 ;21 b=#0;0 =#0;9 ;20 Error:SimpleXMLElement is not properly initialized;18 r=xy#3;12 b~0,;16 ;9 ;7 ;2 r=xy#3;2 ;1 [Trying to access array offset on null];6 ;20 ;15 0001;4 ;1 ;0 =#0;8 ;3 -;7 ;
+11 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r x="text" longer_attribute="a rather longer piece of text to store">x&e;y<a>&e;</a><!--c--><b longer_attribute3="text"/><?p i?><n0/><b>a&lt;b&amp;c</b><c/></r>
+
+r=xenty#5|b=#2|b=#0|=#0|r=xy#2|r=xy#2|=#0|b=#2|b=#0|=#0|r=xy#2|r=xy#2|=#0|
+8 ;19 ;20 ;16 a=#2;2 ;9 ;16 a=#2;12 c~1,c~0,;16 c=u#0;11 ;15 0001;18 a=#2;0 =#0;7 ;9 ;4 ;12 c~1,c~0,;6 ;14 ;1 ;2 ;8 Error:SimpleXMLElement is not properly initialized;14 ;9 ;20 ;22 ;1 ;11 ;8 ;22 ;7 ;17 {};16 ;17 {"@attributes":{"y1":""},"0":"a<b&c"};0 a=t#2;10 n0=v#0;3 -;19 ;19 ;22 ;
+12 <?xml version="1.0"?>
+<r>1</r>
+
+r=1#0|a=a<b&c#1|a=a<b&c#1|c=u#2|a=#2|=#0|=#0|n0=v#0|a=a<b&c#1|a=a<b&c#1|c=u#2|a=#2|=#0|=#0|n0=v#0|
+14 ;7 ;9 ;9 ;0 =#0;1 ;22 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];9 ;3 -;11 ;21 ;1 ;12 ;6 ;13 ;20 ;16 ;17 {"@attributes":{"y":"text"},"c":"0"};17 {"@attributes":{"y":"text"},"c":"0"};7 ;5 [main(): Cannot add element a number 3 when only 0 such elements exist];10 b=v#0;17 {"0":"v"};13 ;4 ;15 1000;1 ;20 ;6 ;11 ;17 {"@attributes":{"longer_attribute3":"a<b&c"},"b":{"@attributes":{"y":"text","longer_attribute2":"a<b&c"},"c":"0","b":"v"},"a":{},"longer_than_seven":"a rather longer piece of text to store"};2 ;12 b~0,;19 ;20 ;19 ;13 ;18 r=#3;10 longer_than_seven=v#0;
+13 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute3="a&lt;b&amp;c"><p:a><b>1</b></p:a><p:b/><b y="text" longer_attribute2="a&lt;b&amp;c"><c>0</c><b longer_attribute="1">v<c>&#xE9;&#x4E2D;</c><b><b k="&#xE9;&#x4E2D;"/></b></b><c>0</c><n0><b k="a&lt;b&amp;c"/></n0><longer_than_seven xmlns="urn:q">v</longer_than_seven></b><a/><longer_than_seven>a rather longer piece of text to store</longer_than_seven></r>
+
+r=#3|b=#1|b=v#2|r=#3|longer_than_seven=v#0|b=#1|b=v#2|r=#3|longer_than_seven=v#0|
+11 ;14 longer_attribute3=,;21 ;13 ;18 r=xy#1;3 -;18 r=xy#1;3 -;14 longer_attribute3=,;0 =#0;9 ;23 Error:Call to a member function count() on null;1 ;4 ;16 ;2 r=xy#2;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];22 ;13 b,c,c=#0;8 ;17 {"@attributes":{"longer_attribute3":""},"e":{"e":{}},"comment":{},"b":{},"p":{},"c":{}};12 b~1,;15 0001;6 ;14 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];3 -;7 ;15 0001;6 ;1 ;19 Error:SimpleXMLElement is not properly initialized;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];3 -;10 c=v#0;7 ;5 [main(): Cannot add element n0 number 2 when only 0 such elements exist];10 longer_than_seven=v#0;5 [main(): Cannot add element c number 1 when only 0 such elements exist];16 n0=#0;
+14 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute3="">&#xE9;&#x4E2D;<c/><longer_than_seven>v<c/></longer_than_seven></r>
+
+r=é中#2|r=xy#1|r=xy#3|=#0|r=xy#3|c=#0|c=v#1|longer_than_seven=v#1|n0=#0|r=xy#1|r=xy#3|=#0|r=xy#3|c=#0|c=v#1|longer_than_seven=v#1|n0=#0|
+21 ;10 n0=v#0;4 ;4 ;21 b=#0;1 n0=a<b&c#1;18 n0=a<b&c#1;9 ;2 ;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];15 0001;8 ;6 ;8 ;3 -;15 1001;9 ;10 a=v#0;18 a=v#0;10 longer_than_seven=#0;15 0001;10 a=#0;5 [main(): Cannot add element c number 3 when only 0 such elements exist];3 -;0 =#0;15 0001;3 -;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];3 -;4 ;21 ;22 ;13 c,c=#0;6 ;0 ;10 a=v#0;4 ;1 ;17 {};12 ;
+15 <?xml version="1.0"?>
+<r y="text"><b><c>0</c></b><n0>a&lt;b&amp;c<n0>&#xE9;&#x4E2D;</n0><longer_than_seven/><a xmlns="urn:q">v</a></n0><c/><longer_than_seven><a xmlns="urn:q"/><a xmlns="urn:q">v</a></longer_than_seven></r>
+
+r=#4|c=#1|b=#1|=#0|n0=0#0|a=v#0|a=v#1|a=v#0|a=#0|c=#1|b=#1|=#0|n0=0#0|a=v#0|a=v#1|a=v#0|a=#0|
+7 ;18 r=#2;2 ;8 ;0 a=#1;2 ;3 -;12 a~0,c~0,;16 a=#1;9 ;19 ;6 ;23 1c;15 1000;17 {"a":{"@attributes":{"x":"2","longer_attribute":"text"}},"c":{},"n0":{"b":{"@attributes":{"k":"\u00e9\u4e2d"}}}};15 1101;13 b,b=1#0;22 ;20 ;11 ;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];0 =#0;8 ;2 ;2 ;13 a,c,n0,longer_than_seven,longer_than_seven=#0;9 ;7 ;19 ;3 -;16 n0=#1;22 ;13 c,c=#0;9 ;9 ;1 ;16 ;8 ;0 =#0;0 =#0;
+16 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"><a p:x="1" x="2" longer_attribute="text"><n0>a&lt;b&amp;c</n0><longer_than_seven/></a><p:a y2="a&lt;b&amp;c"><b>1<c/></b></p:a><p:b/><c/><n0><b k="&#xE9;&#x4E2D;"/></n0><longer_than_seven/></r>
+
+r=#4|r=a rather lon#1|a=#1|a=#1|b=1#1|=#0|longer_than_seven=#0|=#0|c=#0|r=a rather lon#1|a=#1|a=#1|b=1#1|=#0|longer_than_seven=#0|=#0|c=#0|
+19 ;6 ;3 -;0 a=ent#1;23 0;23 1c;18 a=#1;22 ;15 0001;18 a=#1;3 a<b&c;7 ;1 ;8 ;7 ;3 -;15 0001;2 ;22 ;1 [Trying to access array offset on null];15 0001;22 ;16 a=#0;11 ;19 ;13 [foreach() argument must be of type array|object, null given];15 0001;18 a=#1;16 ;22 ;2 ;18 a=#1;23 Error:Call to a member function count() on null;5 [main(): Cannot add element c number 2 when only 0 such elements exist];20 ;10 n0=v#0;20 ;12 ;11 ;19 ;
+17 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute="a&lt;b&amp;c" y3="&#xE9;&#x4E2D;"><b><b k="1"/></b></r>
+
+r=#1|=#0|a=#1|a=#1|a=#1|a=#1|a=#1|n0=v#0|=#0|a=#1|a=#1|a=#1|a=#1|a=#1|n0=v#0|
+19 ;13 a,b,a,a=#2;23 0;18 r=#3;5 ;0 =#0;16 ;22 ;22 ;16 ;1 ;2 r=1#0;6 ;23 0;17 {"a":["t",{"c":{"@attributes":{"x":"1"}}}],"b":{}};12 c~0,;21 ;21 ;23 0;21 a=t#1;4 ;6 ;23 0;18 r=1#1;9 ;16 ;0 c=#1;4 ;22 ;17 {"@attributes":{"x":"1"}};15 0001;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];1 ;9 ;22 ;12 c~38,;3 -;9 ;20 ;11 ;
+18 <?xml version="1.0"?>
+<r y="text">a&lt;b&amp;c</r>
+
+r=a<b&c#0|a=#1|r=1#2|c=a rather lon#1|r=1#2|a=t#2|r=1#1|c=a rather lon#1|a=#1|r=1#2|c=a rather lon#1|r=1#2|a=t#2|r=1#1|c=a rather lon#1|
+21 ;11 ;9 ;6 ;6 ;9 ;12 c~0,;23 1c;23 1c;21 c=#0;13 c,c=#0;21 ;7 ;2 ;23 0;7 ;0 =#0;6 ;14 [foreach() argument must be of type array|object, null given];12 ;5 [main(): Cannot add element n0 number 2 when only 0 such elements exist];21 ;17 {};12 n0~0,;21 ;14 [foreach() argument must be of type array|object, null given];6 ;23 0;0 ;3 -;6 ;21 ;21 ;18 r=#0;2 ;6 ;6 ;5 ;16 ;2 ;
+19 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y3="0"><p:a><b>1</b></p:a><p:b/></r>
+
+r=#0|c=#2|c=#2|longer_than_seven=#1|r=#0|c=#2|c=#2|longer_than_seven=#1|r=#0|
+2 ;2 r=xenty#2;9 ;9 ;9 ;11 ;13 ;8 ;3 -;14 longer_attribute0=,;22 ;4 ;12 c~1,;22 ;7 ;8 ;12 c~0,;13 ;18 r=0#1;17 {"@attributes":{"longer_attribute0":""},"c":{}};16 ;4 ;16 c=#0;19 ;15 1000;2 ;8 ;23 0;1 ;20 ;4 ;14 longer_attribute0=,;6 ;9 ;10 n0=v#0;3 -;15 1000;23 0;12 c~0,a~1,longer_than_seven~0,;10 n0=v#0;
+20 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute0="">0<c/><a>1</a><longer_than_seven/><n0 xmlns="urn:q">v</n0></r>
+
+r=0#4|r=0#4|r=0#2|c=#3|n0=v#0|n0=v#0|r=0#4|r=0#2|c=#3|n0=v#0|n0=v#0|
+11 ;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];5 ;21 ;13 ;0 b=#1;23 1n0;1 ;0 n0=text#1;0 =#0;9 ;8 ;6 ;23 0;19 ;23 0;3 -;20 ;3 1;4 ;23 1a;17 {"0":"text"};10 b=v#0;2 ;19 ;11 ;23 Error:Call to a member function count() on null;18 n0=text#1;11 ;4 ;4 ;21 n0=text#0;9 ;15 0001;21 ;18 b=#2;8 ;14 longer_attribute2=a<b&c,;22 ;7 ;
+21 <?xml version="1.0"?>
+<r x0="1" y="1"><b longer_attribute2="a&lt;b&amp;c"><c/><a>0</a></b><a><c>u</c><c/><b k="1"/></a><longer_than_seven/><n0>text</n0><b xmlns="urn:q" x2="a rather longer piece of text to store">v<b>&#xE9;&#x4E2D;</b></b></r>
+
+r=#5|b=#2|n0=text#1|=#0|b=v#1|n0=1#1|n0=1#0|b=#2|b=#2|n0=text#1|=#0|b=v#1|n0=1#1|n0=1#0|b=#2|
+18 r=#2;0 c=#1;2 r=#2;6 ;7 ;21 ;0 =#0;16 ;23 1a;20 ;2 ;5 Error:SimpleXMLElement is not properly initialized;18 =#0;7 ;6 ;22 ;9 ;21 ;22 ;17 {"@attributes":{"longer_attribute":"text"},"n0":"a<b&c"};2 ;14 [foreach() argument must be of type array|object, null given];16 ;7 ;6 ;10 n0=v#0;1 ;20 ;8 ;18 c=#1;11 ;6 ;21 c=#1;16 ;11 ;4 ;1 ;1 ;1 ;17 {"@attributes":{"longer_attribute":"a rather longer piece of text to store","y2":"text"},"b":"text"};
+22 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute="text" longer_attribute2="&#xE9;&#x4E2D;"><p:a><b>1</b></p:a><p:b/><n0>a&lt;b&amp;c</n0><c x="1"/></r>
+
+r=#2|r=a<b&c#2|c=#1|r=#2|c=#1|c=#1|n0=v#1|c=#1|c=#1|r=a<b&c#2|c=#1|r=#2|c=#1|c=#1|n0=v#1|c=#1|c=#1|
+7 ;9 ;14 ;21 b=d#0;23 0;14 ;17 {"e":{"e":"ent"},"comment":{},"b":{},"p":{}};23 0;7 ;14 ;21 b=d#0;9 ;8 ;17 {"longer_than_seven":{}};9 ;9 ;12 b~1,;12 b~1,;21 ;4 ;13 ;21 ;11 ;4 ;18 r=xy#0;10 b=v#0;1 ;3 -;15 1100;18 b=d#2;20 ;3 -;14 x2=é中,;1 ;23 0;10 n0=v#0;13 ;3 -;0 =#0;23 1b;
+23 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<!--c--><?p i?></r>
+
+r=xenty#0|b=d#2|b=d#2|r=xy#1|b=v#0|b=d#4|n0=v#0|=#0|b=d#2|b=d#2|r=xy#1|b=v#0|b=d#4|n0=v#0|=#0|
+19 ;5 [main(): Cannot add element c number 2 when only 0 such elements exist];11 ;20 ;5 ;14 longer_attribute2=0,;13 ;7 ;0 b=#2;10 b=v#0;20 ;19 ;0 =#0;7 ;16 ;0 ;0 =#0;19 Error:SimpleXMLElement is not properly initialized;19 Error:SimpleXMLElement is not properly initialized;12 ;6 ;14 ;5 [main(): Cannot add element c number 3 when only 0 such elements exist];6 ;3 -;0 =#0;14 ;16 ;16 b=text#1;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];4 ;22 ;12 ;22 ;13 [foreach() argument must be of type array|object, null given];8 ;20 ;7 ;7 ;18 c=#1;
+24 <?xml version="1.0"?>
+<r longer_attribute2="0" longer_attribute="1">a&lt;b&amp;c</r>
+
+r=a<b&c#0|=#0|b=v#0|c=#1|=#0|=#0|b=text#4|c=#1|=#0|b=v#0|c=#1|=#0|=#0|b=text#4|c=#1|
+23 1c;6 ;10 longer_than_seven=#0;5 [main(): Cannot add element a number 1 when only 0 such elements exist];8 ;2 r=#3;21 ;9 ;1 a=#0;17 {"@attributes":{"y":"a<b&c"},"a":{"@attributes":{"x":"2"}},"c":{},"longer_than_seven":{}};0 c=#1;16 ;16 ;2 ;20 ;2 c=#0;2 longer_than_seven=#0;13 ;17 {"@attributes":{"y":"a<b&c"},"a":{"@attributes":{"x":"2"},"n0":"text"},"c":{},"longer_than_seven":{}};23 0;23 1a;17 {"@attributes":{"x":"2"},"n0":"text"};10 c=v#0;10 a=v#0;23 0;16 ;11 ;21 ;14 x3=a<b&c,;12 ;22 ;9 ;13 ;22 ;23 0;16 ;16 ;17 {};10 longer_than_seven=v#0;11 ;
+25 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y="a&lt;b&amp;c"><a p:x="1" x="2">1<longer_than_seven>v</longer_than_seven></a><p:a><b>1</b></p:a><p:b/><c/><longer_than_seven x3="a&lt;b&amp;c">1</longer_than_seven><c xmlns="urn:q" x1="&#xE9;&#x4E2D;">v<a>v</a></c></r>
+
+r=#4|longer_than_seven=1#0|r=#4|a=1#1|c=#2|longer_than_seven=v#0|longer_than_seven=1#0|c=v#1|a=v#0|longer_than_seven=1#0|r=#4|a=1#1|c=#2|longer_than_seven=v#0|longer_than_seven=1#0|c=v#1|a=v#0|
+1 ;14 ;4 ;10 n0=#0;3 -;1 ;10 c=v#0;0 =#0;10 longer_than_seven=v#0;13 ;12 ;19 ;3 -;11 ;5 [main(): Cannot add element n0 number 2 when only 0 such elements exist];15 1100;13 ;13 ;3 -;2 ;2 ;21 ;10 b=v#0;20 ;11 ;4 ;1 ;6 ;20 ;14 x=a rather longer piece of text to store,;6 ;0 b=d#2;20 ;23 0;1 ;8 ;3 -;6 ;12 longer_than_seven~0,;7 ;
+26 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute3="text">x&e;y<a>a rather longer piece of text to store</a><!--c--><b><![CDATA[d]]></b><?p i?><n0><c x1="text">v<longer_than_seven y=""/></c><a>1</a><c></c><n0>text</n0></n0><longer_than_seven x="a rather longer piece of text to store">v<n0/></longer_than_seven><b x="a rather longer piece of text to store">v<c/></b></r>
+
+r=xenty#5|n0=#4|c=v#1|longer_than_seven=#1|longer_than_seven=v#1|b=v#1|b=d#2|n0=#4|c=v#1|longer_than_seven=#1|longer_than_seven=v#1|b=v#1|b=d#2|
+16 a=t#0;5 ;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];13 ;13 ;2 ;8 ;1 ;10 longer_than_seven=v#0;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];2 ;8 ;17 {"0":"v"};11 ;10 longer_than_seven=v#0;16 ;13 ;8 ;16 ;3 -;10 n0=v#0;5 ;5 [main(): Cannot add element a number 2 when only 0 such elements exist];15 1000;8 ;9 ;21 longer_than_seven=#0;22 ;9 ;19 ;4 ;10 b=v#0;5 [main(): Cannot add element n0 number 2 when only 0 such elements exist];21 ;7 ;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];7 ;6 ;18 b=v#1;19 ;
+27 <?xml version="1.0"?>
+<r x3="0"><a x="1">a rather longer piece of text to store<longer_than_seven/></a><a><c>u</c><c/></a><longer_than_seven/><longer_than_seven>v<longer_than_seven>&#xE9;&#x4E2D;</longer_than_seven><c/><a><b k=""/></a><b>v<n0/></b></longer_than_seven><c/></r>
+
+r=#5|a=a rather lon#1|longer_than_seven=v#4|longer_than_seven=é中#0|n0=v#0|longer_than_seven=#1|b=v#1|b=v#1|a=a rather lon#1|longer_than_seven=v#4|longer_than_seven=é中#0|n0=v#0|longer_than_seven=#1|b=v#1|b=v#1|
+3 -;17 {"a":{"@attributes":{"x":"2"}},"c":{}};15 1001;4 ;10 b=v#0;15 0001;1 ;7 ;16 ;17 {"0":"v"};18 r=#3;17 {"a":{"@attributes":{"x":"2"}},"c":{},"n0":"text"};4 ;2 ;2 ;9 ;16 ;10 c=#0;7 ;7 ;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];9 ;11 ;21 ;22 ;16 b=#0;18 c=a rather lon#0;21 c=#0;8 ;10 longer_than_seven=v#0;2 ;3 -;17 {"0":"v"};11 ;22 ;18 r=a rather lon#0;12 a~0,c~0,n0~4,longer_than_seven~5,c~38,;13 ;1 ;17 {"0":"a rather longer piece of text to store"};
+28 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x2="1">a rather longer piece of text to store</r>
+
+r=a rather lon#0|b=v#0|r=#5|c=a rather lon#0|b=#0|c=a rather lon#0|c=#2|longer_than_seven=v#0|r=a rather lon#0|b=v#0|r=#5|c=a rather lon#0|b=#0|c=a rather lon#0|c=#2|longer_than_seven=v#0|r=a rather lon#0|
+10 longer_than_seven=#0;21 ;19 ;6 ;3 -;2 r=xenty#3;6 ;8 ;6 ;23 1c;16 b=d#0;9 ;16 ;11 ;1 ;1 ;8 ;15 1100;9 ;0 b=d#1;16 ;17 {};0 =#0;6 ;23 0;11 ;15 0001;19 ;20 ;11 ;12 ;7 ;9 ;18 r=xy#3;8 ;18 r=xy#3;13 longer_than_seven,longer_than_seven=#1;7 ;10 a=v#0;21 ;
+29 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r x="a rather longer piece of text to store" y="a&lt;b&amp;c" y1="a rather longer piece of text to store" y2="&#xE9;&#x4E2D;" x2="0">x&e;y<!--c--><b x="a&lt;b&amp;c"><![CDATA[d]]><longer_than_seven><b k="a rather longer piece of text to store"/></longer_than_seven></b><?p i?><longer_than_seven><a/><n0>text</n0></longer_than_seven><c><b k="a&lt;b&amp;c"/></c><a xmlns="urn:q">v</a></r>
+
+r=xenty#4|longer_than_seven=#2|a=v#0|b=d#1|b=d#1|=#0|r=xy#3|r=xy#2|longer_than_seven=#1|longer_than_seven=#2|a=v#0|b=d#1|b=d#1|=#0|r=xy#3|r=xy#2|longer_than_seven=#1|
+20 ;8 ;9 ;1 ;15 1001;21 ;21 a=#2;6 ;6 ;23 2c;2 ;16 a=#2;2 a=#2;6 ;7 ;13 ;8 ;7 ;6 ;0 =#0;7 ;15 1110;16 c=#0;15 0011;13 ;19 ;20 ;22 ;0 =#0;19 ;16 ;8 ;17 {};7 ;15 0001;21 longer_than_seven=#1;23 0;14 x=1,longer_attribute=,;16 b=#0;6 ;
+30 <?xml version="1.0"?>
+<r y="1" longer_attribute="1"><b/><a x="1" longer_attribute="">a&lt;b&amp;c<b><b k="&#xE9;&#x4E2D;"/></b><longer_than_seven/></a><a>0</a></r>
+
+r=#3|a=a<b&c#2|a=a<b&c#2|a=a<b&c#2|=#0|c=#1|=#0|longer_than_seven=#1|b=#0|a=a<b&c#2|a=a<b&c#2|a=a<b&c#2|=#0|c=#1|=#0|longer_than_seven=#1|b=#0|
+16 c=#0;7 ;19 ;20 ;20 ;18 c=#0;0 =#0;5 ;11 ;9 ;9 ;18 c=#0;5 [main(): Cannot add element a number 2 when only 0 such elements exist];19 ;21 ;6 ;20 ;21 ;18 c=#2;2 ;4 ;14 longer_attribute=a<b&c,;12 ;4 ;15 1000;22 ;17 {"@attributes":{"longer_attribute3":"0"},"a":{},"n0":{}};16 ;14 ;0 =#0;17 {"@attributes":{"longer_attribute3":"0"},"a":{},"n0":{}};16 n0=é中#0;7 ;21 ;20 ;19 ;12 n0~5,a~38,n0~1,c~0,;21 a=a rather lon#0;1 ;19 ;
+31 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"><p:a><b>1</b></p:a><p:b/><n0>&#xE9;&#x4E2D;<a><b k=""/></a></n0><a>a rather longer piece of text to store</a><c/></r>
+
+r=#3|c=#2|c=#0|n0=#1|c=#1|c=text#0|=#0|n0=é中#1|a=a rather lon#0|c=#2|c=#0|n0=#1|c=#1|c=text#0|=#0|n0=é中#1|a=a rather lon#0|
+17 {"e":{"e":"ent"},"a":{"e":{"e":"ent"}},"comment":{},"b":{},"p":{}};3 -;10 b=v#0;9 ;13 ;23 0;23 0;18 b=v#0;19 ;17 {"e":{"e":"ent"},"a":{"e":{"e":"ent"}},"comment":{},"b":[{},"v"],"p":{},"c":{"b":{"@attributes":{"k":"1"}}}};15 0001;2 ;13 ;7 ;14 ;4 ;23 0;14 ;8 ;18 r=xy#5;4 ;19 ;16 b=v#0;7 ;8 ;16 a=#0;0 longer_than_seven=1#1;11 ;19 ;4 ;14 x0=1,;22 ;21 ;14 ;3 -;8 ;14 [foreach() argument must be of type array|object, null given];8 ;0 =#0;18 r=text#0;
+32 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>text</r>
+
+r=text#0|b=v#2|b=v#1|r=xy#5|b=v#2|a=#2|=#0|=#0|r=text#0|b=v#2|b=v#1|r=xy#5|b=v#2|a=#2|=#0|=#0|r=text#0|
+14 ;17 {"a":["t",{"c":["u",{}]}],"b":{}};3 -;2 r=#3;21 a=#2;22 ;9 ;2 ;7 ;23 0;15 0001;7 ;21 ;15 0001;20 ;3 -;17 {};7 ;8 ;22 ;13 ;17 {};8 ;5 [main(): Cannot add element c number 2 when only 1 such elements exist];3 -;22 ;3 -;16 ;15 0001;15 0001;10 c=v#0;11 ;23 0;8 ;23 0;16 c=#0;3 -;5 [main(): Cannot add element b number 2 when only 0 such elements exist];22 ;4 ;
+33 <?xml version="1.0"?>
+<r longer_attribute0="0">text<b>a&lt;b&amp;c</b><c>a&lt;b&amp;c<longer_than_seven>0</longer_than_seven></c><c>text</c><n0/></r>
+
+r=text#4|r=text#4|a=a rather lon#1|c=v#0|c=a<b&c#1|r=text#4|a=a rather lon#1|c=v#0|c=a<b&c#1|
+22 ;9 ;13 ;22 ;23 0;0 =#0;0 =#0;1 [Trying to access array offset on null];2 ;5 Error:SimpleXMLElement is not properly initialized;8 Error:SimpleXMLElement is not properly initialized;15 0001;7 ;12 ;12 ;0 ;16 ;15 0001;2 ;4 ;4 ;12 ;19 ;19 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];13 b,b=text#2;23 0;18 =#0;21 c=#1;3 -;17 {"b":{"@attributes":{"k":"text"}}};18 c=#1;14 ;10 c=v#0;4 ;23 Error:Call to a member function count() on null;20 ;4 ;13 c,b,c,n0,n0=0#0;20 ;
+34 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d">text<b>text<c><b k="text"/></c><b><b k="&#xE9;&#x4E2D;"/></b><c>v</c><n0>0</n0><b></b></b></r>
+
+r=text#1|b=text#1|=#0|b=text#5|=#0|c=#1|c=#1|c=v#0|n0=0#0|b=text#1|=#0|b=text#5|=#0|c=#1|c=#1|c=v#0|n0=0#0|
+14 ;6 ;8 ;4 ;15 1000;1 ;8 ;11 ;22 ;20 ;23 0;0 =#0;13 ;9 ;15 0001;13 ;18 r=0#1;8 ;17 {"@attributes":{"longer_attribute1":"\u00e9\u4e2d"},"c":"\u00e9\u4e2d"};10 longer_than_seven=#0;5 [main(): Cannot add element b number 3 when only 0 such elements exist];2 ;16 longer_than_seven=#1;1 a=#0;3 -;18 =#0;11 ;18 =#0;20 ;20 ;10 n0=#0;21 ;16 ;8 Error:SimpleXMLElement is not properly initialized;9 ;11 ;19 ;2 ;19 ;0 ;
+35 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute1="&#xE9;&#x4E2D;">0<c>&#xE9;&#x4E2D;</c><a longer_attribute1="1"><n0>a&lt;b&amp;c</n0><n0 xmlns="urn:q"/><b k=""/></a><longer_than_seven longer_attribute0="a&lt;b&amp;c"><b/><c/></longer_than_seven></r>
+
+r=0#3|=#0|r=0#1|longer_than_seven=#2|longer_than_seven=#2|a=#3|=#0|=#0|n0=#0|=#0|r=0#1|longer_than_seven=#2|longer_than_seven=#2|a=#3|=#0|=#0|n0=#0|
+5 [main(): Cannot add element a number 3 when only 2 such elements exist];3 -;5 [main(): Cannot add element n0 number 1 when only 0 such elements exist];21 b=#0;15 0001;19 ;13 ;13 a,b,a,a,n0,n0=#0;10 c=v#0;10 a=v#0;9 ;12 a~1,b~0,a~0,a~1,n0~0,;20 ;23 1n0;20 ;3 -;7 ;9 ;7 ;8 ;1 ;2 b=#1;9 ;4 ;18 b=#2;18 a=v#0;9 ;0 c=0#1;10 c=v#0;11 ;20 ;12 a~1,n0~5,;12 c~1,;23 0;23 1a;0 a=v#1;15 0001;16 ;23 1b;14 x0=é中,;
+36 <?xml version="1.0"?>
+<r><a x="1">t</a><b><a/><c>0<c>v</c><n0>1</n0></c></b><a><c>u</c><c/></a><a>1</a><n0><c xmlns="urn:q" x0="&#xE9;&#x4E2D;">v<a>v</a><n0>&#xE9;&#x4E2D;</n0></c><c>1</c></n0></r>
+
+r=#5|b=#2|c=v#0|c=v#2|a=v#0|a=v#1|b=#2|a=v#0|c=0#1|b=#2|c=v#0|c=v#2|a=v#0|a=v#1|b=#2|a=v#0|c=0#1|
+12 a~0,c~0,;11 ;2 ;11 ;4 ;1 ;8 ;18 r=#3;16 a=0#0;18 a=0#0;1 b=#0;13 ;8 ;11 [SimpleXMLElement::addAttribute(): Attribute already exists];19 ;14 x=2,;3 2;10 longer_than_seven=v#0;14 x0=a rather longer piece of text to store,x3=text,;17 {"@attributes":{"x":"2"},"0":"0"};4 ;22 ;1 ;19 ;16 ;14 x=2,;7 ;9 ;0 =#0;1 ;16 n0=#1;2 a=0#1;18 r=#4;3 -;3 -;6 ;14 ;23 0;17 {"@attributes":{"x":"2"},"longer_than_seven":"1"};1 ;
+37 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x0="a rather longer piece of text to store" x3="text"><a p:x="1" x="2">0<c/><longer_than_seven>v<n0><b k="text"/></n0></longer_than_seven></a><p:a><b>1</b></p:a><p:b/><c/><b x="text">0</b><longer_than_seven><b k="a&lt;b&amp;c"/></longer_than_seven></r>
+
+r=#4|r=#3|a=0#2|a=0#1|b=0#0|longer_than_seven=v#1|=#0|r=#4|a=0#1|r=#3|a=0#2|a=0#1|b=0#0|longer_than_seven=v#1|=#0|r=#4|a=0#1|
+16 ;9 ;6 ;3 a rather longer piece of text to store;17 {"@attributes":{"y":"a rather longer piece of text to store"},"e":{"e":"ent"},"a":{"e":{"e":"ent"}},"comment":{},"b":{},"p":{}};11 ;3 -;13 ;19 ;13 a,b,c,c=#1;18 c=#1;11 [SimpleXMLElement::addAttribute(): Attribute already exists];5 ;3 a rather longer piece of text to store;7 ;2 ;18 c=#1;13 ;13 ;10 longer_than_seven=v#0;16 c=#1;12 b~1,c~0,;20 ;11 ;14 ;0 a=#1;8 ;16 ;15 0001;7 ;23 0;17 {"0":"v"};3 -;17 {"b":{"@attributes":{"k":"0"}},"a":{}};9 ;12 b~0,a~0,;19 ;14 ;21 ;13 ;
+38 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r y="a rather longer piece of text to store" x3="&#xE9;&#x4E2D;">x&e;y<!--c--><b>0</b><?p i?><c y2="0"><b k="0"/><n0/><longer_than_seven><b k="&#xE9;&#x4E2D;"/></longer_than_seven></c></r>
+
+r=xenty#2|c=#3|c=#2|c=#0|longer_than_seven=v#0|c=#3|a=#1|c=#3|c=#2|c=#0|longer_than_seven=v#0|c=#3|a=#1|
+2 ;19 ;10 b=v#0;8 ;1 ;23 0;23 0;5 ;22 ;6 ;2 ;21 ;22 ;7 ;23 0;16 ;17 {"@attributes":{"x":"a rather longer piece of text to store"}};4 ;23 0;6 ;6 ;11 ;11 ;15 0011;23 0;14 x=a rather longer piece of text to store,;1 ;19 ;11 ;3 -;18 r=#0;10 longer_than_seven=v#0;21 ;18 r=#0;2 ;13 ;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];18 r=#1;1 ;1 ;
+39 <?xml version="1.0"?>
+<r x="a rather longer piece of text to store"/>
+
+r=#0|b=#3|r=#1|longer_than_seven=v#0|r=#0|r=#1|b=#3|r=#1|longer_than_seven=v#0|r=#0|r=#1|
+20 ;8 ;9 ;4 ;5 [main(): Cannot add element c number 2 when only 1 such elements exist];9 ;3 -;2 ;9 ;13 a,c,b,n0,c,c=a rather lon#0;0 n0=a rather lon#1;3 -;15 1000;17 {"a":{"@attributes":{"x":"2"}},"c":[{},"a rather longer piece of text to store"],"b":"\u00e9\u4e2d","n0":"a rather longer piece of text to store"};2 ;21 ;17 {"0":"a rather longer piece of text to store"};7 ;2 ;11 ;16 ;8 ;0 =#0;8 ;22 ;0 =#0;21 ;20 Error:SimpleXMLElement is not properly initialized;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];12 ;21 ;19 Error:SimpleXMLElement is not properly initialized;22 ;6 ;13 ;22 ;5 Error:SimpleXMLElement is not properly initialized;21 ;6 ;21 ;
+40 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"><n0 y="1">0</n0></r>
+
+r=#1|c=a rather lon#0|n0=0#1|=#0|n0=0#1|c=a rather lon#0|n0=0#1|=#0|n0=0#1|
+19 ;4 ;16 ;20 ;8 ;1 b=d#1;16 ;1 ;20 ;6 ;7 ;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];7 ;10 a=v#0;8 ;3 -;12 ;13 ;0 =#0;6 ;9 ;10 c=v#0;6 ;11 ;1 ;7 ;7 ;8 ;3 -;9 ;19 Error:SimpleXMLElement is not properly initialized;23 0;0 =#0;14 y=é中,longer_attribute=text,;17 {};9 ;8 ;21 n0=#0;22 ;14 ;
+41 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a>&e;</a><!--c--><b y="&#xE9;&#x4E2D;" longer_attribute="text"><![CDATA[d]]><n0/></b><?p i?><c/><a x3="text">0</a><longer_than_seven/></r>
+
+r=xenty#5|b=d#1|a=0#0|=#0|c=v#0|=#0|n0=#0|b=d#1|a=0#0|=#0|c=v#0|=#0|n0=#0|
+4 ;16 b=#0;10 b=#0;2 ;11 ;21 ;21 b=#0;7 ;0 =#0;10 c=v#0;8 ;23 0;11 ;23 0;10 longer_than_seven=v#0;5 [main(): Cannot add element c number 3 when only 1 such elements exist];23 0;16 c=#0;11 ;2 r=#5;9 ;9 ;5 ;23 0;2 ;0 =#0;20 ;12 c~1,b~0,longer_than_seven~1,c~1,;0 =#0;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];2 ;8 ;6 ;15 0011;5 [main(): Cannot add element a number 1 when only 0 such elements exist];12 ;12 ;18 b=#1;8 ;6 ;
+42 <?xml version="1.0"?>
+<r y2="a&lt;b&amp;c"><a x="1">t</a><b><b xmlns="urn:q" y3="a&lt;b&amp;c"><c>v<n0>&#xE9;&#x4E2D;</n0></c><b/><longer_than_seven x="a&lt;b&amp;c">v<a/><n0/></longer_than_seven><c>0</c></b></b><a><c>u</c><c/></a><c y1="a&lt;b&amp;c" x="a rather longer piece of text to store"></c><c>a&lt;b&amp;c</c></r>
+
+=#0|b=#1|b=#4|=#0|longer_than_seven=v#1|c=v#1|longer_than_seven=v#2|c=#0|r=#5|b=#1|b=#4|=#0|longer_than_seven=v#1|c=v#1|longer_than_seven=v#2|c=#0|r=#5|
+17 {"a":{"@attributes":{"x":"2"}},"c":{}};22 ;11 ;2 ;18 r=1#0;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];9 ;18 r=1#1;5 ;6 ;18 r=1#1;20 ;11 ;10 b=v#0;11 ;21 longer_than_seven=#0;4 ;15 0001;1 longer_than_seven=#0;16 ;19 ;14 ;20 ;7 ;16 b=#0;13 ;9 ;7 ;21 ;5 [main(): Cannot add element n0 number 1 when only 0 such elements exist];6 ;17 {"@attributes":{"x2":"a<b&c"},"longer_than_seven":{},"b":"v","n0":{}};7 ;1 ;21 b=1#0;15 0001;22 ;6 ;14 y=é中,;8 ;
+43 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x2="a&lt;b&amp;c">1</r>
+
+r=1#0|r=1#3|r=1#2|r=1#2|b=v#0|longer_than_seven=#0|longer_than_seven=#0|b=#0|b=1#0|r=1#3|r=1#2|r=1#2|b=v#0|longer_than_seven=#0|longer_than_seven=#0|b=#0|b=1#0|
+2 ;16 ;16 ;19 ;2 ;5 ;12 a~3,b~1,n0~0,longer_than_seven~5,;18 r=xy#4;20 ;21 a=ent#0;1 ;5 [main(): Cannot add element longer_than_seven number 3 when only 1 such elements exist];23 0;22 ;21 ;9 ;13 ;7 ;11 ;5 [main(): Cannot add element longer_than_seven number 3 when only 2 such elements exist];22 ;1 ;0 =#0;23 0;23 Error:Call to a member function count() on null;11 ;5 Error:SimpleXMLElement is not properly initialized;8 ;14 x1=a<b&c,;12 a~0,b~1,n0~0,longer_than_seven~5,n0~1,longer_than_seven~0,longer_than_seven~5,;0 =#0;0 ;5 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];10 c=v#0;10 b=#0;21 ;19 ;18 a=a rather lon#3;18 a=a rather lon#3;
+44 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r y3="&#xE9;&#x4E2D;">text</r>
+
+r=text#0|r=xy#8|a=a rather lon#3|=#0|b=#1|c=v#0|b=#1|a=a rather lon#3|a=a rather lon#3|r=xy#8|a=a rather lon#3|=#0|b=#1|c=v#0|b=#1|a=a rather lon#3|a=a rather lon#3|
+8 ;21 b=#0;11 ;4 ;20 ;20 ;15 0001;23 0;16 ;18 b=#2;2 r=#5;17 {"a":["t",{"c":["u",{}]}],"b":{"@attributes":{"y0":"a<b&c"},"b":"text","c":{}},"longer_than_seven":[{},"1"]};18 r=#5;23 0;12 b~4,c~0,;10 a=v#0;19 ;20 ;9 ;16 ;18 b=#2;8 ;10 c=#0;14 ;4 ;0 =#0;3 -;3 -;14 y0=a<b&c,;11 ;10 a=v#0;15 1000;23 1b;4 ;10 c=v#0;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];19 ;12 a~1,b~0,a~0,longer_than_seven~0,longer_than_seven~1,longer_than_seven~38,c~0,a~1,;10 longer_than_seven=v#0;9 ;
+45 <?xml version="1.0"?>
+<r><a x="1">t</a><b y0="a&lt;b&amp;c"><b>text</b><c/><longer_than_seven>&#xE9;&#x4E2D;</longer_than_seven></b><a><c>u</c><c/></a><longer_than_seven/><longer_than_seven>1</longer_than_seven><longer_than_seven>a rather longer piece of text to store</longer_than_seven><c xmlns="urn:q"><b k="&#xE9;&#x4E2D;"/></c><a>v<n0>&#xE9;&#x4E2D;</n0><c>v</c><longer_than_seven>v</longer_than_seven></a></r>
+
+r=#8|b=#3|b=#2|a=v#3|r=#6|a=v#2|b=#2|c=v#0|longer_than_seven=v#0|b=#3|b=#2|a=v#3|r=#6|a=v#2|b=#2|c=v#0|longer_than_seven=v#0|
+0 a=#1;7 ;9 ;16 a=#0;0 =#0;17 {"@attributes":{"x":"2"}};16 a=#1;22 ;15 0001;3 -;23 0;3 -;12 ;11 ;20 ;7 ;9 ;10 n0=v#0;2 ;19 ;3 -;15 0001;18 a=#2;3 -;12 ;20 Error:SimpleXMLElement is not properly initialized;5 [main(): Cannot add element a number 3 when only 0 such elements exist];6 ;9 ;4 ;19 Error:SimpleXMLElement is not properly initialized;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];16 n0=v#0;8 ;20 ;12 c~0,;11 ;6 ;8 ;16 ;
+46 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y2="a rather longer piece of text to store"><a p:x="1" x="2">a rather longer piece of text to store<c/></a><p:a y="text"><n0 xmlns="urn:q" y2="a&lt;b&amp;c">v</n0><p:a/></p:a><p:b/><c/><n0>&#xE9;&#x4E2D;</n0></r>
+
+r=#3|a=a rather lon#1|a=a rather lon#1|c=#1|a=#1|n0=v#0|a=#2|n0=v#0|a=a rather lon#1|a=a rather lon#1|c=#1|a=#1|n0=v#0|a=#2|n0=v#0|
+8 ;23 0;15 0001;7 ;1 ;11 ;9 ;9 ;4 ;3 -;22 ;21 ;11 ;13 ;6 ;18 r=a rather lon#0;11 ;5 ;8 ;1 ;1 ;11 ;17 {"@attributes":{"x0":"0","x2":"0","y":"a<b&c","y0":"a rather longer piece of text to store","x1":""},"n0":{},"a":{}};23 0;14 x0=0,x2=0,y=a<b&c,;9 ;18 r=a rather lon#2;12 n0~0,a~0,;18 r=a rather lon#0;14 x0=0,x2=0,y=a<b&c,y0=a rather longer piece of text to store,x1=,;17 {"@attributes":{"x0":"0","x2":"0","y":"a<b&c","y0":"a rather longer piece of text to store","x1":""},"n0":{},"a":{}};1 ;20 ;17 {"@attributes":{"x0":"0","x2":"0","y":"a<b&c"},"0":"a rather longer piece of text to store"};0 =#0;12 ;6 ;4 ;5 Error:SimpleXMLElement is not properly initialized;14 x0=0,x2=0,y=a<b&c,y0=a rather longer piece of text to store,x1=,;
+47 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r x0="0" x2="0" y="a&lt;b&amp;c" y0="a rather longer piece of text to store" x1="">a rather longer piece of text to store<n0/><a/><n0>1</n0></r>
+
+r=a rather lon#3|r=a rather lon#0|r=a rather lon#2|r=a rather lon#0|=#0|r=a rather lon#0|r=a rather lon#2|r=a rather lon#0|=#0|
+23 0;6 ;9 ;7 ;7 ;22 ;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];7 ;14 ;6 ;7 ;22 ;20 ;5 ;1 b=text#0;21 ;17 {"0":"text"};2 ;9 ;10 c=v#0;4 ;10 c=#0;17 {};1 ;3 -;23 0;2 b=text#2;20 ;11 ;14 ;1 ;15 0001;18 b=text#2;3 -;16 ;8 ;8 ;0 n0=#1;6 ;0 c=v#2;
+48 <?xml version="1.0"?>
+<r longer_attribute="0" x1="a&lt;b&amp;c">a rather longer piece of text to store<b>text<c>v<c>text</c><a/></c><c/></b><b>&#xE9;&#x4E2D;</b><n0 longer_attribute="text"/></r>
+
+r=a rather lon#3|b=text#2|c=v#2|c=#0|b=text#2|b=text#3|n0=#1|c=v#2|b=text#2|c=v#2|c=#0|b=text#2|b=text#3|n0=#1|c=v#2|
+13 a,b,b=#0;6 ;16 ;12 a~0,c~0,;5 [main(): Cannot add element c number 3 when only 0 such elements exist];11 ;22 ;22 ;13 c,c=#0;6 ;21 ;8 ;0 longer_than_seven=#1;8 ;19 ;11 ;12 longer_than_seven~0,;14 ;6 ;21 ;22 ;3 -;0 =#0;14 [foreach() argument must be of type array|object, null given];16 ;0 =#0;18 =#0;14 [foreach() argument must be of type array|object, null given];9 ;3 -;18 r=text#0;5 Error:SimpleXMLElement is not properly initialized;0 ;14 ;1 ;18 c=#1;15 0001;7 ;23 0;15 0001;
+49 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute="text" longer_attribute2="1" y="" y0="1">text</r>
+
+r=text#0|b=#2|c=#1|longer_than_seven=0#1|=#0|=#0|=#0|r=text#0|c=#1|b=#2|c=#1|longer_than_seven=0#1|=#0|=#0|=#0|r=text#0|c=#1|
+13 a,b,b=d#0;0 =#0;19 ;1 ;3 -;23 1a;8 ;14 [foreach() argument must be of type array|object, null given];1 ;17 {};8 ;21 a=ent#0;22 ;6 ;4 ;0 =#0;18 a=1#1;12 ;13 ;5 [main(): Cannot add element longer_than_seven number 2 when only 1 such elements exist];5 Error:SimpleXMLElement is not properly initialized;20 ;5 Error:SimpleXMLElement is not properly initialized;18 a=1#1;23 0;21 ;14 longer_attribute=1,;16 c=#1;14 ;12 n0~0,;19 ;14 ;23 0;9 ;15 1101;11 ;6 ;22 ;17 {};14 ;
+50 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a y1="1" y="">1<n0>1</n0><n0>1</n0></a><!--c--><b><![CDATA[d]]></b><?p i?><c><b k="1"/></c><longer_than_seven/><n0 longer_attribute="1"/><longer_than_seven>a rather longer piece of text to store</longer_than_seven></r>
+
+r=xenty#6|b=d#0|n0=#1|a=1#2|=#0|a=#0|a=1#2|c=#1|b=d#0|n0=#1|a=1#2|=#0|a=#0|a=1#2|c=#1|
+21 a=#2;3 -;9 ;2 a=#2;19 ;4 ;11 ;22 ;4 ;20 ;3 -;18 r=#4;12 a~1,b~0,a~0,longer_than_seven~5,;19 ;3 -;20 ;11 ;9 ;2 ;22 ;10 longer_than_seven=v#0;20 ;15 1001;20 ;4 ;5 ;19 ;11 ;17 {"@attributes":{"y0":"\u00e9\u4e2d"},"0":"0"};2 ;2 ;22 ;17 {"@attributes":{"y0":"\u00e9\u4e2d"},"0":"0"};18 r=a<b&c#1;11 ;11 [SimpleXMLElement::addAttribute(): Attribute already exists];4 ;21 ;0 =#0;11 ;
+51 <?xml version="1.0"?>
+<r y1="text" y2="a&lt;b&amp;c"><a x="1">t</a><b/><a y0="&#xE9;&#x4E2D;">0</a><longer_than_seven>&#xE9;&#x4E2D;</longer_than_seven><longer_than_seven y1="a&lt;b&amp;c">v<n0>&#xE9;&#x4E2D;</n0></longer_than_seven><c>&#xE9;&#x4E2D;</c></r>
+
+r=#6|a=0#0|a=0#0|r=a<b&c#1|longer_than_seven=v#1|r=a<b&c#1|=#0|a=0#0|a=0#0|r=a<b&c#1|longer_than_seven=v#1|r=a<b&c#1|=#0|
+18 r=#2;10 c=v#0;21 ;11 ;21 a=#0;17 {"0":"v"};18 r=#2;11 ;18 c=v#0;13 a,b,b=#0;1 ;3 -;18 c=v#0;19 ;2 ;12 ;20 ;2 c=v#0;22 ;16 ;10 n0=v#0;2 ;4 ;5 ;4 ;3 2;17 {"@attributes":{"x":"2"}};0 =#0;12 ;20 ;6 ;12 a~0,c~0,c~1,b~0,n0~1,a~4,;18 c=v#1;15 0001;13 n0,n0=#0;22 ;6 ;23 0;8 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];
+52 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"><a p:x="1" x="2"/><p:a><b>1</b></p:a><p:b><p:a>a&lt;b&amp;c</p:a></p:b><c/></r>
+
+r=#2|c=v#1|c=v#0|a=#0|n0=#0|c=v#1|=#0|c=0#1|n0=v#0|c=v#1|c=v#0|a=#0|n0=#0|c=v#1|=#0|c=0#1|n0=v#0|
+14 ;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];13 ;20 ;2 ;12 a~3,b~1,longer_than_seven~0,c~1,;9 ;16 c=0#0;14 ;4 ;13 ;23 1c;18 r=xy#5;2 ;17 {"e":{"e":{}},"a":{"e":{"e":{}}},"comment":{},"b":{},"p":{},"longer_than_seven":{},"c":"0","n0":"a rather longer piece of text to store"};14 ;4 ;15 1000;4 ;1 longer_than_seven=a<b&c#0;16 longer_than_seven=a<b&c#0;8 ;11 ;23 0;8 ;19 ;12 a~0,b~0,;8 ;2 ;1 n0=a rather lon#0;8 ;12 ;8 ;11 ;15 1000;10 longer_than_seven=v#0;5 ;0 b=d#1;15 0001;22 ;
+53 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a>&e;</a><!--c--><b><![CDATA[d]]></b><?p i?><longer_than_seven/><c longer_attribute3="0">a&lt;b&amp;c</c><n0>a rather longer piece of text to store</n0></r>
+
+r=xenty#5|c=a<b&c#0|r=xy#6|longer_than_seven=a<b&c#3|longer_than_seven=a<b&c#3|n0=a rather lon#0|longer_than_seven=v#0|b=d#1|c=a<b&c#0|r=xy#6|longer_than_seven=a<b&c#3|longer_than_seven=a<b&c#3|n0=a rather lon#0|longer_than_seven=v#0|b=d#1|
+22 ;10 b=#0;9 ;16 ;8 ;13 b,b=#0;1 ;11 ;0 =#0;15 0001;13 b,b=#0;19 Error:SimpleXMLElement is not properly initialized;20 ;18 r=text#1;5 [main(): Cannot add element c number 3 when only 0 such elements exist];13 ;15 0001;17 {"@attributes":{"x1":"0"},"b":{"longer_than_seven":"\u00e9\u4e2d"}};8 ;8 ;9 ;16 ;22 ;23 0;19 ;7 ;3 -;12 ;19 ;12 b~0,c~0,;23 0;17 {"n0":{"b":{"@attributes":{"k":"text"}}}};10 a=v#0;10 c=v#0;13 ;19 ;13 b,c,n0,n0=#1;2 ;19 ;5 ;
+54 <?xml version="1.0"?>
+<r>text<b x1="0"/><c/><n0><b k="&#xE9;&#x4E2D;"/></n0><longer_than_seven><b k="1"/><a/></longer_than_seven></r>
+
+r=text#4|b=#0|b=1#3|longer_than_seven=#1|b=1#3|r=text#2|a=v#1|c=v#0|n0=#1|b=#0|b=1#3|longer_than_seven=#1|b=1#3|r=text#2|a=v#1|c=v#0|n0=#1|
+11 ;15 1001;2 ;2 ;13 a,b,b=#0;13 a,b,b=#0;10 c=v#0;16 ;20 ;20 ;11 ;6 ;0 a=#1;8 ;0 =#0;15 0001;23 0;15 1000;9 ;11 ;9 ;1 ;20 Error:SimpleXMLElement is not properly initialized;11 ;6 ;13 ;20 Error:SimpleXMLElement is not properly initialized;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];14 x=2,y=0,;18 b=#2;11 ;21 n0=é中#0;1 ;1 ;11 ;17 {"c":"v","b":"1"};7 ;22 ;9 ;10 c=v#0;
+55 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x0="a rather longer piece of text to store"><a p:x="1" x="2" y="0" x0="0"/><p:a><b>1</b></p:a><p:b longer_attribute="&#xE9;&#x4E2D;" longer_attribute3="0" x1="0"><p:c x2="a&lt;b&amp;c" y0="&#xE9;&#x4E2D;">v<p:longer_than_seven/></p:c></p:b><c/><n0>&#xE9;&#x4E2D;</n0></r>
+
+r=#3|b=#1|b=#1|c=v#0|a=#1|=#0|b=#2|n0=é中#0|c=v#0|b=#1|b=#1|c=v#0|a=#1|=#0|b=#2|n0=é中#0|c=v#0|
+15 0001;2 ;2 r=xenty#2;20 ;20 ;23 1b;0 longer_than_seven=a rather lon#1;14 ;20 ;23 1n0;10 n0=v#0;8 ;7 ;13 a,b,n0,longer_than_seven,n0,n0=v#1;3 -;11 ;18 r=xy#5;18 n0=v#1;10 longer_than_seven=v#0;2 ;10 a=v#0;0 =#0;15 0001;22 ;12 a~1,;21 n0=#0;6 ;16 ;9 ;16 ;23 0;5 [main(): Cannot add element a number 2 when only 1 such elements exist];4 ;3 -;4 ;13 ;16 ;22 ;21 ;8 ;
+56 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r y="a rather longer piece of text to store">x&e;y<a>&e;</a><!--c--><b><![CDATA[d]]></b><?p i?><n0>1</n0><longer_than_seven>a rather longer piece of text to store<a>&#xE9;&#x4E2D;</a></longer_than_seven><n0 x1="">v<n0/><longer_than_seven>v<a>v</a><a>&#xE9;&#x4E2D;</a></longer_than_seven></n0></r>
+
+=#0|r=xenty#5|longer_than_seven=a rather lon#1|n0=#0|n0=v#2|r=#0|n0=v#1|longer_than_seven=v#2|a=v#0|r=xenty#5|longer_than_seven=a rather lon#1|n0=#0|n0=v#2|r=#0|n0=v#1|longer_than_seven=v#2|a=v#0|
+17 {"a":["t",{"c":["u",{}]}],"b":{}};19 ;9 ;5 [main(): Cannot add element b number 3 when only 1 such elements exist];16 a=t#0;0 =#0;3 -;0 =#0;15 0001;3 1;21 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];4 ;13 [foreach() argument must be of type array|object, null given];12 ;9 ;7 ;16 ;2 ;9 ;10 n0=v#0;8 ;7 ;8 Error:SimpleXMLElement is not properly initialized;8 ;0 ;11 ;3 -;12 ;6 ;6 ;5 Error:SimpleXMLElement is not properly initialized;6 ;3 -;0 longer_than_seven=#1;6 ;8 ;16 n0=1#0;10 c=v#0;20 ;
+57 <?xml version="1.0"?>
+<r><a x="1" longer_attribute0="a rather longer piece of text to store" y="" longer_attribute="1">t<n0>1</n0></a><a><c>u</c><c/></a><n0 xmlns="urn:q">v</n0><longer_than_seven y="" x=""><c>v<c>0</c></c></longer_than_seven></r>
+
+r=#4|a=t#1|=#0|longer_than_seven=#1|n0=v#0|longer_than_seven=#1|n0=1#0|c=v#1|a=t#1|=#0|longer_than_seven=#1|n0=v#0|longer_than_seven=#1|n0=1#0|c=v#1|
+22 ;20 ;6 ;13 b,b=0#0;0 =#0;4 ;23 0;15 0001;2 ;15 0001;22 ;18 r=a rather lon#1;20 Error:SimpleXMLElement is not properly initialized;18 b=a<b&c#0;19 ;12 b~5,;13 b,b=a<b&c#0;20 ;10 c=v#0;7 ;1 ;19 ;10 c=v#0;4 ;10 b=v#0;22 ;1 ;1 a=a rather lon#0;15 0001;18 a=a rather lon#1;3 -;15 0001;8 ;7 ;8 ;11 ;13 ;8 ;22 ;15 0001;
+58 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y="">a rather longer piece of text to store<b>a&lt;b&amp;c<a>a rather longer piece of text to store</a><c xmlns="urn:q">v</c></b><c xmlns="urn:q">v</c><longer_than_seven>&#xE9;&#x4E2D;</longer_than_seven><b xmlns="urn:q">v</b></r>
+
+a=a rather lon#0|b=a<b&c#1|a=a rather lon#1|r=a rather lon#3|b=a<b&c#1|b=0#0|a=a rather lon#1|c=v#0|b=v#0|b=a<b&c#1|a=a rather lon#1|r=a rather lon#3|b=a<b&c#1|b=0#0|a=a rather lon#1|c=v#0|b=v#0|
+23 0;19 ;22 ;7 ;16 ;8 ;1 ;2 ;21 longer_than_seven=#0;17 {"longer_than_seven":{}};22 ;12 longer_than_seven~5,;2 ;2 ;3 -;6 ;12 longer_than_seven~5,;22 ;18 r=0#1;11 ;17 {"@attributes":{"y":"","y1":""},"0":"0"};20 ;12 longer_than_seven~1,;19 ;8 ;6 ;1 ;6 ;11 ;2 ;18 longer_than_seven=0#2;21 longer_than_seven=0#0;2 longer_than_seven=0#2;12 ;15 0001;4 ;4 ;5 [main(): Cannot add element a number 1 when only 0 such elements exist];11 ;19 ;
+59 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>0<longer_than_seven y="" y1="" longer_attribute2="">0<longer_than_seven>a&lt;b&amp;c</longer_than_seven><b k="a rather longer piece of text to store"><b k="1"/></b><n0>1</n0></longer_than_seven><n0/></r>
+
+r=0#2|longer_than_seven=0#3|r=0#1|longer_than_seven=0#3|longer_than_seven=0#1|longer_than_seven=0#3|longer_than_seven=0#3|r=0#1|longer_than_seven=0#3|longer_than_seven=0#1|longer_than_seven=0#3|
+9 ;2 ;2 ;14 ;17 {"a":["t",{"c":["u",{}]}],"b":{}};10 b=v#0;3 -;22 ;12 ;15 0001;8 ;13 ;17 {"b":[{},"text"],"a":{"c":["u",{}]}};23 0;5 ;13 ;8 ;9 ;2 ;19 ;10 a=v#0;16 b=text#2;9 ;19 ;18 b=text#3;3 -;2 ;12 a~0,a~1,c~0,;20 ;2 b=text#4;22 ;0 =#0;2 ;11 ;5 [main(): Cannot add element c number 3 when only 0 such elements exist];15 0001;2 ;23 0;15 0001;8 ;
+60 <?xml version="1.0"?>
+<r><b/><a><c>u</c><c/></a><b xmlns="urn:q" y1="1">a rather longer piece of text to store</b><a>1</a></r>
+
+r=#4|b=a rather lon#0|a=v#1|b=a rather lon#0|b=text#3|b=a rather lon#0|=#0|b=a rather lon#0|a=v#1|b=a rather lon#0|b=text#3|b=a rather lon#0|=#0|
+6 ;14 y=é中,;4 ;5 [main(): Cannot add element b number 2 when only 0 such elements exist];5 ;1 ;12 a~0,c~4,n0~5,b~0,;21 c=text#0;6 ;17 {"@attributes":{"y":"\u00e9\u4e2d"},"a":{"@attributes":{"x":"2"}},"c":"text","n0":"a<b&c","b":{}};1 ;11 ;3 -;6 ;7 ;13 a,b,b=#0;0 c=text#1;16 ;5 [main(): Cannot add element a number 1 when only 0 such elements exist];3 -;18 c=text#0;0 b=#1;19 ;2 ;20 ;22 ;16 ;23 0;12 c~5,;3 ;4 ;20 ;20 ;15 0001;15 0001;8 ;2 ;2 c=é中#2;9 ;10 b=v#0;
+61 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y="&#xE9;&#x4E2D;"><a p:x="1" x="2"/><p:a><b>1</b></p:a><p:b><p:a><p:b k="&#xE9;&#x4E2D;"/></p:a></p:b><c longer_attribute="" longer_attribute2="1">&#xE9;&#x4E2D;<a></a><c>0</c></c><b><a/></b></r>
+
+r=#3|c=é中#2|b=#1|c=é中#1|c=text#3|b=#1|c=é中#2|b=v#0|c=é中#2|b=#1|c=é中#1|c=text#3|b=#1|c=é中#2|b=v#0|
+12 a~3,b~1,;3 -;18 r=xy#2;19 ;12 a~0,b~1,longer_than_seven~0,;9 ;0 a=#1;18 a=#1;16 a=ent#0;10 n0=v#0;22 ;12 a~0,;16 ;3 -;19 Error:SimpleXMLElement is not properly initialized;6 ;11 ;10 c=v#0;22 ;9 ;12 ;22 ;9 ;11 ;16 ;14 x1=text,;7 ;1 ;16 ;1 ;16 ;2 n0=v#0;2 ;0 =#0;20 ;6 ;8 Error:SimpleXMLElement is not properly initialized;1 ;19 ;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];
+62 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a>&e;<c xmlns="urn:q">v</c></a><!--c--><b><![CDATA[d]]></b><?p i?></r>
+
+r=xenty#2|r=a rather lon#1|a=é中#1|a=0#1|a=ent#1|n0=v#2|c=v#0|n0=v#2|=#0|r=a rather lon#1|a=é中#1|a=0#1|a=ent#1|n0=v#2|c=v#0|n0=v#2|=#0|
+8 ;21 ;23 0;14 ;21 a=#2;10 n0=v#0;21 longer_than_seven=#0;12 ;6 ;13 ;20 ;8 ;9 ;9 ;15 0001;13 ;10 a=v#0;3 -;1 ;20 ;15 1000;9 ;4 ;22 ;3 -;1 ;10 n0=v#0;20 ;14 x=é中,;21 ;19 ;22 ;9 ;12 ;4 ;18 r=#4;10 longer_than_seven=v#0;13 ;10 longer_than_seven=v#0;19 ;
+63 <?xml version="1.0"?>
+<r><b/><a x="&#xE9;&#x4E2D;"><c/><n0>a rather longer piece of text to store</n0><b/><a>a&lt;b&amp;c</a><longer_than_seven>text</longer_than_seven></a><longer_than_seven>0</longer_than_seven><a xmlns="urn:q">v<c><b k=""/></c><longer_than_seven>v</longer_than_seven></a></r>
+
+r=#4|a=#5|n0=a rather lon#0|longer_than_seven=0#0|a=v#2|n0=v#1|r=#5|longer_than_seven=v#0|longer_than_seven=v#0|a=#5|n0=a rather lon#0|longer_than_seven=0#0|a=v#2|n0=v#1|r=#5|longer_than_seven=v#0|longer_than_seven=v#0|
+16 b=#0;0 a=#1;1 ;23 0;15 0001;13 a,c,c=#0;12 a~0,;8 ;3 -;13 a,c,c=#1;0 =#0;7 ;19 ;4 ;20 ;2 c=#2;16 ;13 ;8 ;20 ;22 ;12 ;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];14 ;15 0001;6 ;9 ;15 0001;7 ;14 ;21 longer_than_seven=#0;17 {"longer_than_seven":{}};0 =#0;1 ;17 {"longer_than_seven":{}};17 {"@attributes":{"x":"2"},"0":{"@attributes":{"x":"2"},"n0":{"@attributes":{"longer_attribute":"a<b&c"}}}};4 ;4 ;21 a=#1;1 ;
+64 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"><a p:x="1" x="2"><n0 longer_attribute="a&lt;b&amp;c"/></a><p:a><b>1</b></p:a><p:b/><c>&#xE9;&#x4E2D;<longer_than_seven/><b>text</b></c><n0><b k=""/></n0><c>&#xE9;&#x4E2D;</c></r>
+
+r=#4|b=#0|a=#1|c=é中#2|c=é中#2|n0=#1|c=é中#2|a=#1|=#0|b=#0|a=#1|c=é中#2|c=é中#2|n0=#1|c=é中#2|a=#1|=#0|
+12 a~3,b~1,;5 [main(): Cannot add element a number 2 when only 1 such elements exist];1 ;3 -;18 r=xy#3;17 {"e":{"e":{}},"a":[{"e":{"e":{}}},"1"],"comment":{},"b":{},"p":{}};21 a=ent#0;1 ;9 ;21 ;16 b=d#0;1 b=d#0;18 b=d#0;2 ;3 -;12 ;15 0001;10 longer_than_seven=v#0;0 =#0;0 a=ent#2;0 =#0;4 ;21 ;8 ;14 ;16 a=1#0;13 ;15 0001;8 ;2 ;1 ;2 a=1#0;0 =#0;15 0001;23 0;10 b=v#0;12 a~3,a~1,;4 ;23 0;19 ;
+65 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a>&e;</a><!--c--><b><![CDATA[d]]><b/></b><?p i?><a>1</a></r>
+
+=#0|r=xy#4|c=#1|b=v#1|b=d#1|b=d#2|longer_than_seven=v#2|b=#1|a=ent#2|r=xy#4|c=#1|b=v#1|b=d#1|b=d#2|longer_than_seven=v#2|b=#1|a=ent#2|
+4 ;15 1000;0 =#0;20 ;14 ;13 ;15 0001;21 ;2 r=#4;14 ;1 ;19 ;18 =#0;21 b=#0;6 ;9 ;10 longer_than_seven=v#0;14 ;11 ;17 {"0":"v"};7 ;15 0001;16 ;11 ;1 ;3 -;23 0;0 longer_than_seven=v#1;22 ;17 {};1 [Trying to access array offset on null];0 ;5 [main(): Cannot add element n0 number 2 when only 0 such elements exist];19 ;14 ;3 -;8 ;23 1c;7 ;2 ;
+66 <?xml version="1.0"?>
+<r y="1" y3="a rather longer piece of text to store" x0="&#xE9;&#x4E2D;">0<longer_than_seven><b k="text"/></longer_than_seven><c/></r>
+
+r=0#2|longer_than_seven=#1|r=0#2|=#0|b=#1|longer_than_seven=v#0|longer_than_seven=#1|longer_than_seven=#1|r=0#2|=#0|b=#1|longer_than_seven=v#0|longer_than_seven=#1|
+22 ;23 0;18 r=text#0;3 -;23 0;1 ;8 ;23 0;19 ;15 0001;18 r=text#1;6 ;1 longer_than_seven=#1;7 ;14 ;0 =#0;3 -;11 ;5 ;21 ;15 0001;23 0;12 ;12 ;0 =#0;8 ;15 0001;2 ;4 ;20 Error:SimpleXMLElement is not properly initialized;4 ;3 -;11 ;19 ;13 [foreach() argument must be of type array|object, null given];7 ;10 n0=v#0;14 x1=a rather longer piece of text to store,;11 ;10 longer_than_seven=v#0;
+67 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d">text<longer_than_seven/><b>a rather longer piece of text to store</b></r>
+
+r=text#2|r=text#1|r=text#3|longer_than_seven=#0|=#0|n0=v#1|n0=v#1|longer_than_seven=v#0|r=text#1|r=text#3|longer_than_seven=#0|=#0|n0=v#1|n0=v#1|longer_than_seven=v#0|
+10 n0=v#0;16 ;10 n0=v#0;20 ;11 ;4 ;1 ;6 ;4 ;22 ;22 ;0 =#0;12 ;7 ;9 ;8 ;3 -;6 ;20 ;15 0001;8 ;21 b=#0;5 Error:SimpleXMLElement is not properly initialized;20 Error:SimpleXMLElement is not properly initialized;16 ;10 longer_than_seven=v#0;14 longer_attribute1=,y=0,;16 ;3 -;5 Error:SimpleXMLElement is not properly initialized;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];13 ;6 ;22 ;16 ;2 ;16 ;8 ;3 -;
+68 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>&#xE9;&#x4E2D;</r>
+
+r=é中#0|n0=a<b&c#0|n0=v#1|=#0|b=#1|longer_than_seven=v#1|n0=a<b&c#0|n0=v#1|=#0|b=#1|longer_than_seven=v#1|
+10 n0=v#0;5 ;21 ;17 {"0":"v"};13 ;18 n0=v#0;7 ;7 ;16 ;6 ;14 ;12 ;13 ;3 ;22 ;8 ;23 0;18 n0=v#0;5 [main(): Cannot add element b number 2 when only 0 such elements exist];11 ;22 ;15 0001;12 c~0,;12 ;12 ;20 ;18 r=#0;4 ;17 {};8 ;6 ;20 ;13 ;23 0;10 n0=v#0;17 {"@attributes":{"x":"","x1":"a<b&c"},"b":{},"n0":"text"};16 ;18 r=#2;9 ;9 ;
+69 <?xml version="1.0"?>
+<r/>
+
+r=#0|n0=v#2|n0=v#2|n0=a rather lon#0|r=#2|n0=v#0|r=#2|n0=v#2|n0=v#2|n0=a rather lon#0|r=#2|n0=v#0|r=#2|
+10 a=v#0;1 ;11 ;5 ;22 ;8 ;2 ;13 ;10 longer_than_seven=v#0;12 a~0,c~0,a~38,b~0,;19 ;2 ;11 ;12 longer_than_seven~1,c~0,;17 {"@attributes":{"x2":"text"},"a":[{"@attributes":{"x":"2"}},"a rather longer piece of text to store"],"c":{},"b":{}};16 ;18 r=#4;8 ;2 ;9 ;13 ;0 b=#1;3 -;3 -;22 ;11 ;18 longer_than_seven=v#0;6 ;0 =#0;6 ;7 ;0 ;1 ;0 =#0;19 ;1 [Trying to access array offset on null];9 ;0 =#0;7 ;17 {"@attributes":{"longer_attribute3":""},"longer_than_seven":"v","c":{"b":{"@attributes":{"k":"text"}}}};
+70 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x2="text" y0="1"><a p:x="1" x="2"/><p:a><b>1</b></p:a><p:b/><c/><a longer_attribute3="">a rather longer piece of text to store<longer_than_seven>v</longer_than_seven><c><b k="text"/></c></a><b y="1"/><n0><b k="a rather longer piece of text to store"/></n0></r>
+
+r=#5|a=a rather lon#2|longer_than_seven=v#0|r=a<b&c#0|b=#1|longer_than_seven=v#0|=#0|n0=#1|=#0|a=a rather lon#2|longer_than_seven=v#0|r=a<b&c#0|b=#1|longer_than_seven=v#0|=#0|n0=#1|=#0|
+0 a=ent#1;8 ;1 ;16 b=d#0;22 ;23 0;3 -;15 0001;11 ;20 ;11 [SimpleXMLElement::addAttribute(): Attribute already exists];12 ;7 ;1 ;2 ;0 =#0;10 longer_than_seven=v#0;19 Error:SimpleXMLElement is not properly initialized;23 Error:Call to a member function count() on null;18 longer_than_seven=v#0;19 ;12 a~0,;12 b~4,n0~0,b~5,a~0,;13 [foreach() argument must be of type array|object, null given];20 Error:SimpleXMLElement is not properly initialized;5 Error:SimpleXMLElement is not properly initialized;10 n0=#0;18 longer_than_seven=v#0;16 longer_than_seven=v#0;22 ;22 ;15 0001;2 ;8 ;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];15 0001;18 b=a rather lon#0;2 ;12 a~0,;19 ;
+71 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<!--c--><b y2="a rather longer piece of text to store">a rather longer piece of text to store</b><?p i?><n0/><b>a&lt;b&amp;c</b><a><b k="a rather longer piece of text to store"/><n0 xmlns="urn:q"><c><b k="a rather longer piece of text to store"/></c></n0></a></r>
+
+b=a rather lon#0|a=#1|b=a rather lon#0|=#0|longer_than_seven=#0|longer_than_seven=v#0|n0=#1|longer_than_seven=v#0|longer_than_seven=#0|a=#1|b=a rather lon#0|=#0|longer_than_seven=#0|longer_than_seven=v#0|n0=#1|longer_than_seven=v#0|longer_than_seven=#0|
+12 a~1,b~0,a~0,;11 ;21 ;17 {"@attributes":{"y3":"text"},"b":{},"a":{"c":["u",{}]}};4 ;3 -;14 y3=text,;21 ;21 a=#2;14 ;21 a=#2;22 ;8 ;7 ;22 ;18 r=#1;22 ;9 ;13 ;2 a=é中#0;3 -;14 y3=text,;5 [main(): Cannot add element a number 3 when only 0 such elements exist];12 ;12 a~0,;16 a=#0;10 c=v#0;14 ;6 ;3 -;3 -;7 ;23 1a;6 ;17 {};11 ;11 ;19 ;18 a=é中#3;18 a=é中#3;
+72 <?xml version="1.0"?>
+<r y3="text"><a>&#xE9;&#x4E2D;<a y2="a rather longer piece of text to store"/><c y="a rather longer piece of text to store" longer_attribute3="1">v</c><b><b k=""/></b></a></r>
+
+r=#1|a=é中#3|a=é中#3|r=a rather lon#0|a=é中#3|a=#0|c=v#0|a=é中#3|a=é中#3|a=é中#3|a=é中#3|r=a rather lon#0|a=é中#3|a=#0|c=v#0|a=é中#3|a=é中#3|
+2 ;4 ;22 ;20 ;4 ;15 0001;6 ;1 ;8 ;6 ;8 ;9 ;8 ;23 1n0;21 ;10 b=v#0;8 ;14 longer_attribute=a rather longer piece of text to store,;0 c=#1;19 ;7 ;1 ;2 ;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];12 c~0,;11 ;19 ;15 1000;17 {"longer_than_seven":{"b":{"@attributes":{"k":""}}},"a":{"b":{"@attributes":{"k":"1"}}}};20 ;10 n0=v#0;6 ;6 ;10 a=#0;21 ;13 ;4 ;1 ;15 0001;16 ;
+73 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute="" longer_attribute2="a rather longer piece of text to store">&#xE9;&#x4E2D;<n0>a&lt;b&amp;c</n0><b>v</b><longer_than_seven/><n0>v<longer_than_seven></longer_than_seven></n0></r>
+
+r=é中#4|b=v#0|=#0|n0=v#1|a=#0|b=v#0|=#0|n0=v#1|a=#0|
+18 r=xy#2;9 ;18 r=xy#2;9 ;3 -;19 ;1 ;13 ;19 ;19 ;12 a~0,b~1,n0~0,longer_than_seven~0,;14 ;6 ;13 a,b,b=d#0;10 b=v#0;19 ;14 ;15 1010;23 0;9 ;15 0001;13 ;14 ;20 ;3 -;13 a,b,n0,longer_than_seven,longer_than_seven=#1;10 b=#0;23 1n0;10 b=#0;15 0001;23 0;7 ;23 1n0;21 ;15 0001;20 ;11 ;17 {"e":{"e":{}},"a":{"e":{"e":{}},"b":{"@attributes":{"k":""}}},"comment":{},"b":{},"p":{},"n0":{"b":{"@attributes":{"k":"a<b&c"}}},"longer_than_seven":{"b":{"@attributes":{"k":"text"}}}};7 ;8 ;
+74 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a>&e;</a><!--c--><b x2="&#xE9;&#x4E2D;"><![CDATA[d]]><b xmlns="urn:q"/></b><?p i?><b>v</b><n0>a&lt;b&amp;c</n0><b/><a>a&lt;b&amp;c</a></r>
+
+r=xenty#6|r=xy#4|r=xy#3|b=d#1|b=v#0|longer_than_seven=#1|b=#0|b=#0|r=xy#4|r=xy#3|b=d#1|b=v#0|longer_than_seven=#1|b=#0|b=#0|
+6 ;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];21 a=t#0;19 ;13 ;6 ;14 x=a<b&c,;4 ;16 ;2 ;12 a~1,b~0,a~0,n0~0,;21 a=t#1;6 ;15 0001;6 ;5 [main(): Cannot add element a number 3 when only 0 such elements exist];11 ;2 ;1 ;2 ;11 ;16 ;23 1c;1 ;23 0;17 {"@attributes":{"x":"1","longer_attribute":"","y":"a rather longer piece of text to store","y0":"a rather longer piece of text to store"},"c":"0","a":{}};0 a=#1;12 c~1,a~0,;21 a=#0;21 ;5 [main(): Cannot add element b number 1 when only 0 such elements exist];8 ;17 {"@attributes":{"x":"a<b&c","y0":"1"},"a":["t",{"c":["u",{}]}],"b":{"b":{"@attributes":{"k":"text"}}},"n0":{}};7 ;13 ;2 ;7 ;13 a,b,b=#0;18 r=#4;20 ;
+75 <?xml version="1.0"?>
+<r x="a&lt;b&amp;c" y0="1"><a x="1" longer_attribute="" y="a rather longer piece of text to store" y0="a rather longer piece of text to store">t<a/><b/></a><b><b k="text"/></b><a><c>u</c><c/></a><n0/><a>a&lt;b&amp;c</a></r>
+
+r=#5|a=t#2|a=t#2|a=#1|a=#0|b=#0|r=#4|a=t#2|a=t#2|a=#1|a=#0|b=#0|r=#4|
+12 a~0,c~0,;4 ;19 ;11 ;11 ;21 a=#1;6 ;1 ;22 ;11 ;10 b=v#0;18 a=a<b&c#1;22 ;10 n0=#0;4 ;23 0;4 ;12 ;13 a,c,longer_than_seven,longer_than_seven=1#0;20 ;22 ;6 ;16 b=#0;20 ;7 ;9 ;0 =#0;3 -;22 ;4 ;7 ;8 ;21 ;21 ;21 b=v#0;16 longer_than_seven=1#2;19 ;6 ;16 c=é中#0;19 ;
+76 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y0="1" y3="&#xE9;&#x4E2D;" x="" y2="&#xE9;&#x4E2D;"><p:a><b>1</b></p:a><p:b/><c>&#xE9;&#x4E2D;</c><longer_than_seven y="&#xE9;&#x4E2D;">1<a>0</a><n0>a rather longer piece of text to store</n0></longer_than_seven></r>
+
+c=é中#0|longer_than_seven=1#2|b=v#1|a=a<b&c#0|n0=é中#0|longer_than_seven=1#2|b=#0|longer_than_seven=#1|b=v#1|longer_than_seven=1#2|b=v#1|a=a<b&c#0|n0=é中#0|longer_than_seven=1#2|b=#0|longer_than_seven=#1|b=v#1|
+9 ;12 a~3,b~1,;3 -;13 ;22 ;22 ;16 ;10 longer_than_seven=v#0;9 ;20 ;7 ;15 0001;5 ;5 [main(): Cannot add element c number 2 when only 0 such elements exist];23 1longer_than_seven;16 n0=é中#0;1 ;13 ;13 ;1 ;19 ;20 ;2 longer_than_seven=v#2;20 ;23 0;11 ;21 ;23 0;18 longer_than_seven=v#1;5 [main(): Cannot add element n0 number 2 when only 0 such elements exist];11 [SimpleXMLElement::addAttribute(): Attribute already exists];14 y1=é中,;7 ;20 ;4 ;20 ;4 ;10 c=v#0;9 ;20 ;
+77 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>&#xE9;&#x4E2D;<longer_than_seven y1="&#xE9;&#x4E2D;">v<c/><a>a rather longer piece of text to store</a><c>&#xE9;&#x4E2D;</c><n0>&#xE9;&#x4E2D;</n0><c>v</c><c>&#xE9;&#x4E2D;</c></longer_than_seven><n0>&#xE9;&#x4E2D;<longer_than_seven><b k="1"/></longer_than_seven><a>a rather longer piece of text to store</a><n0/></n0><c>1</c></r>
+
+r=é中#3|longer_than_seven=v#6|n0=é中#3|longer_than_seven=v#6|longer_than_seven=v#2|c=v#0|longer_than_seven=v#6|n0=é中#3|longer_than_seven=v#6|longer_than_seven=v#2|c=v#0|
+18 r=#3;20 ;0 a=t#2;17 {"a":["t",{"c":["u",{}]}],"b":{}};7 ;10 n0=v#0;17 {"@attributes":{"x":"1"},"n0":"v"};8 ;10 b=v#0;23 0;7 ;13 ;20 ;7 ;15 1100;0 =#0;10 c=v#0;16 c=v#0;7 ;22 ;20 Error:SimpleXMLElement is not properly initialized;19 ;10 a=v#0;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];5 [main(): Cannot add element a number 3 when only 2 such elements exist];11 ;1 n0=v#1;18 b=é中#0;5 ;0 =#0;9 ;2 b=é中#0;21 longer_than_seven=a<b&c#0;6 ;1 ;2 ;16 ;22 ;9 ;12 ;
+78 <?xml version="1.0"?>
+<r longer_attribute0="&#xE9;&#x4E2D;"><a x="1">t<n0 xmlns="urn:q">v<c>a rather longer piece of text to store</c></n0><b>&#xE9;&#x4E2D;</b><c>a&lt;b&amp;c</c><a xmlns="urn:q">v</a></a><b/><a><c>u</c><c/></a><a></a></r>
+
+longer_than_seven=a<b&c#0|r=#4|b=é中#0|=#0|b=é中#0|b=é中#0|c=a rather lon#0|c=a rather lon#0|a=v#0|r=#4|b=é中#0|=#0|b=é中#0|b=é中#0|c=a rather lon#0|c=a rather lon#0|a=v#0|
+6 ;9 ;11 ;16 c=#0;22 ;23 0;17 {};0 =#0;9 ;16 ;18 =#0;2 ;0 ;12 ;6 ;8 Error:SimpleXMLElement is not properly initialized;17 {};11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];21 ;8 ;13 ;14 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];1 [Trying to access array offset on null];19 ;19 Error:SimpleXMLElement is not properly initialized;13 [foreach() argument must be of type array|object, null given];3 -;13 ;18 c=#2;19 ;5 Error:SimpleXMLElement is not properly initialized;11 ;15 0001;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];9 ;20 Error:SimpleXMLElement is not properly initialized;13 ;10 c=v#0;16 ;
+79 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y="&#xE9;&#x4E2D;" x1="0">1<c xmlns="urn:q">v</c></r>
+
+r=1#1|c=#3|=#0|=#0|c=#2|c=v#0|c=#3|=#0|=#0|c=#2|c=v#0|
+12 a~3,b~1,;4 ;19 ;22 ;8 ;0 =#0;8 Error:SimpleXMLElement is not properly initialized;15 0001;23 0;15 0001;17 {};3 -;1 [Trying to access array offset on null];17 {};12 ;11 ;14 x3=a rather longer piece of text to store,;13 ;20 Error:SimpleXMLElement is not properly initialized;5 Error:SimpleXMLElement is not properly initialized;14 x3=a rather longer piece of text to store,;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];6 ;0 ;7 ;6 ;18 =#0;22 ;9 ;5 ;8 ;14 x3=a rather longer piece of text to store,longer_attribute=é中,y=0,;21 longer_than_seven=#0;11 ;4 ;20 Error:SimpleXMLElement is not properly initialized;18 =#0;8 Error:SimpleXMLElement is not properly initialized;13 ;8 Error:SimpleXMLElement is not properly initialized;
+80 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r x3="a rather longer piece of text to store" longer_attribute="&#xE9;&#x4E2D;" y="0" y1="a rather longer piece of text to store"><longer_than_seven/></r>
+
+r=#1|=#0|=#0|longer_than_seven=#0|=#0|=#0|=#0|longer_than_seven=#0|=#0|
+4 ;6 ;12 a~1,b~0,a~0,longer_than_seven~38,;13 ;7 ;1 ;6 ;4 ;13 ;19 ;21 a=#2;9 ;8 ;9 ;17 {"@attributes":{"x":"0"},"a":["t",{"c":["u",{}]}],"b":"text","longer_than_seven":"a rather longer piece of text to store","n0":{"b":{"@attributes":{"k":"1"}}},"c":{}};1 ;12 a~1,b~4,a~0,longer_than_seven~38,n0~0,c~0,;12 c~1,c~0,;13 ;0 =#0;17 {"c":["u",{}]};0 c=u#2;7 ;5 Error:SimpleXMLElement is not properly initialized;20 ;19 ;20 ;5 ;18 =#0;17 {"@attributes":{"x":"0"},"a":["t",{"c":["u",{}]}],"b":"text","longer_than_seven":"a rather longer piece of text to store","n0":[{"b":{"@attributes":{"k":"1"}}},"a rather longer piece of text to store"],"c":[{},"a<b&c","text"]};11 ;17 {"c":["u",{}]};3 -;10 c=v#0;1 [Trying to access array offset on null];13 ;7 ;23 0;10 b=v#0;2 a=#2;
+81 <?xml version="1.0"?>
+<r x="0" y3="a&lt;b&amp;c"><a x="1">t</a><b>text</b><a><c>u<n0><b k="a&lt;b&amp;c"/></n0><b>v</b></c><c/></a><longer_than_seven>a rather longer piece of text to store</longer_than_seven><n0><b k="1"/></n0><c/><n0>a rather longer piece of text to store</n0><c>a&lt;b&amp;c</c><c>text</c></r>
+
+r=#9|a=#2|=#0|c=u#2|=#0|c=v#0|b=v#0|a=#2|a=#2|=#0|c=u#2|=#0|c=v#0|b=v#0|a=#2|
+8 ;4 ;4 ;1 ;23 1b;22 ;4 ;23 0;22 ;0 =#0;2 ;20 Error:SimpleXMLElement is not properly initialized;3 -;16 ;23 Error:Call to a member function count() on null;16 ;16 ;16 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];11 ;20 Error:SimpleXMLElement is not properly initialized;14 [foreach() argument must be of type array|object, null given];22 ;13 ;10 a=v#0;3 -;22 ;23 0;7 ;17 {"0":"1"};23 0;13 ;6 ;20 ;19 ;5 [main(): Cannot add element c number 1 when only 0 such elements exist];0 =#0;16 ;10 a=#0;16 longer_than_seven=#1;
+82 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute0="0">text<a x="text">1<longer_than_seven><b k="1"/></longer_than_seven><c/><a/></a><longer_than_seven>a rather longer piece of text to store</longer_than_seven></r>
+
+r=text#2|a=1#1|a=1#3|=#0|a=#0|longer_than_seven=#1|a=1#1|a=1#3|=#0|a=#0|longer_than_seven=#1|
+3 -;1 ;23 1b;19 ;19 ;0 a=ent#1;6 ;13 a,b,n0,n0=#1;9 ;17 {"@attributes":{"x":"a rather longer piece of text to store"},"e":{"e":"ent"}};1 ;16 ;16 ;16 b=#0;18 b=#0;20 ;2 n0=#1;10 a=v#0;9 ;1 ;15 0001;15 0001;9 ;10 longer_than_seven=v#0;2 ;19 ;15 0001;17 {"e":{"e":"ent"},"a":{"@attributes":{"x":"a rather longer piece of text to store"},"e":{"e":"ent"}},"comment":{},"b":{},"p":{},"n0":{"b":{"@attributes":{"k":"text"},"a":"v"}},"c":{"b":{"@attributes":{"k":"1"}}}};0 =#0;23 0;3 -;7 ;2 ;14 k=text,;17 {"b":{"@attributes":{"k":"text"},"a":"v"}};15 1000;6 ;0 =#0;1 ;17 {"@attributes":{"x":"a rather longer piece of text to store"},"e":{"e":"ent"}};
+83 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a x="a rather longer piece of text to store">&e;</a><!--c--><b><![CDATA[d]]></b><?p i?><n0><b k="text"><a xmlns="urn:q">v</a></b></n0><c><b k="1"/></c></r>
+
+r=xenty#4|a=ent#1|n0=#1|=#0|b=#2|n0=#1|a=v#0|longer_than_seven=v#0|=#0|a=ent#1|n0=#1|=#0|b=#2|n0=#1|a=v#0|longer_than_seven=v#0|=#0|
+5 [main(): Cannot add element c number 1 when only 0 such elements exist];15 1001;18 r=#4;8 ;22 ;18 r=#4;2 ;7 ;21 b=#0;2 ;21 a=#2;22 ;16 a=t#0;10 c=v#0;13 ;23 0;18 a=#2;21 c=v#0;11 ;9 ;18 r=a<b&c#1;8 ;10 c=v#0;10 a=v#0;14 ;18 a=#2;2 ;4 ;21 ;19 ;13 ;18 a=#2;23 0;17 {"c":["u",{}]};0 c=v#1;3 -;23 0;16 ;0 c=u#2;5 ;
+84 <?xml version="1.0"?>
+<r>&#xE9;&#x4E2D;</r>
+
+c=u#2|r=a<b&c#1|a=v#1|a=#2|a=#2|a=t#0|c=v#1|c=v#1|c=v#1|r=a<b&c#1|a=v#1|a=#2|a=#2|a=t#0|c=v#1|c=v#1|c=v#1|
+8 ;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];20 ;16 c=#0;18 r=#5;0 =#0;1 ;10 n0=v#0;21 a=#0;14 ;12 ;15 0011;23 0;14 ;19 ;9 ;12 ;17 {"a":{"@attributes":{"x":"2"},"c":{"b":{"@attributes":{"k":"text"}}}},"b":{},"longer_than_seven":{},"n0":"text"};14 [foreach() argument must be of type array|object, null given];13 ;17 {"0":"v"};13 a,c,b,longer_than_seven,n0,n0,n0=v#0;21 ;21 ;12 ;3 -;17 {};8 ;23 Error:Call to a member function count() on null;8 ;9 ;6 ;5 [main(): Cannot add element longer_than_seven number 3 when only 0 such elements exist];15 1001;13 ;13 [foreach() argument must be of type array|object, null given];6 ;1 [Trying to access array offset on null];1 ;3 -;
+85 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x="&#xE9;&#x4E2D;"><a p:x="1" x="2"/><p:a><b>1</b></p:a><p:b/><c/><b/><longer_than_seven/><n0>text</n0><n0 y="0">v<a/><longer_than_seven/></n0></r>
+
+r=#6|c=#0|r=#4|=#0|n0=v#2|a=#0|n0=v#2|c=#0|r=#4|=#0|n0=v#2|a=#0|n0=v#2|
+19 ;6 ;7 ;5 ;11 ;22 ;17 {"@attributes":{"y":"a<b&c","longer_attribute0":"0"},"0":"text"};19 ;14 y=a<b&c,longer_attribute0=0,;16 ;13 c,c=#1;18 r=text#1;12 b~0,;6 ;8 ;7 ;20 ;3 -;4 ;20 ;12 b~1,;15 0001;15 0011;0 =#0;2 ;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];23 0;6 ;4 ;19 Error:SimpleXMLElement is not properly initialized;2 ;3 -;20 Error:SimpleXMLElement is not properly initialized;17 {"@attributes":{"x":"a rather longer piece of text to store"},"b":[{"@attributes":{"k":"\u00e9\u4e2d"}},"a<b&c"],"longer_than_seven":"a rather longer piece of text to store","n0":"a rather longer piece of text to store"};8 Error:SimpleXMLElement is not properly initialized;18 c=#4;8 ;18 c=#4;9 ;13 ;
+86 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r y="a&lt;b&amp;c" longer_attribute0="0" x="">text<b>1</b></r>
+
+r=text#1|c=#4|r=text#1|=#0|c=#4|c=#4|c=#4|r=text#1|=#0|c=#4|c=#4|
+8 ;11 ;19 ;14 longer_attribute3=,;11 ;10 c=v#0;14 ;9 ;20 ;22 ;9 ;3 -;8 ;22 ;23 0;9 ;0 =#0;9 ;8 ;2 c=v#1;18 =#0;8 Error:SimpleXMLElement is not properly initialized;4 ;22 ;0 =#0;9 ;3 -;5 [main(): Cannot add element b number 2 when only 0 such elements exist];8 ;13 ;6 ;19 ;17 {"@attributes":{"longer_attribute3":"","longer_attribute0":"0"}};19 ;3 -;21 b=#2;0 =#0;7 ;2 ;3 -;
+87 <?xml version="1.0"?>
+<r longer_attribute3="" longer_attribute0="0"/>
+
+r=#0|c=text#1|=#0|c=text#1|=#0|b=#1|b=#2|=#0|c=text#1|=#0|c=text#1|=#0|b=#1|b=#2|=#0|
+21 ;13 ;6 ;1 ;12 c~0,;11 ;11 ;16 b=#0;8 ;4 ;12 c~0,longer_than_seven~0,a~4,;19 ;22 ;16 ;0 =#0;16 ;15 0011;15 0001;23 0;1 ;3 1;17 {};1 ;4 ;3 -;6 ;5 [main(): Cannot add element b number 2 when only 0 such elements exist];11 ;21 b=#0;9 ;18 b=#0;6 ;0 =#0;7 ;14 x=1,;18 b=#0;22 ;1 ;21 ;16 ;
+88 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute="1" y1="" y2="text" longer_attribute2="">text<a></a><b x="1"/></r>
+
+r=text#2|b=#0|b=#1|b=#0|b=#0|=#0|b=text#0|b=#0|b=#1|b=#0|b=#0|=#0|b=text#0|
+22 ;21 ;15 0001;18 r=é中#0;18 r=é中#0;12 ;20 ;7 ;16 ;6 ;4 ;15 0011;10 a=v#0;16 ;15 0001;5 [main(): Cannot add element b number 1 when only 0 such elements exist];16 ;7 ;17 {"0":"v"};11 ;13 ;4 ;6 ;12 ;20 ;7 ;14 ;1 ;16 a=v#0;6 ;0 b=é中#2;1 ;16 ;23 0;5 [main(): Cannot add element b number 2 when only 0 such elements exist];20 ;3 -;4 ;13 ;0 =#0;
+89 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r x="&#xE9;&#x4E2D;" y="0">&#xE9;&#x4E2D;<longer_than_seven>a rather longer piece of text to store</longer_than_seven><a>0</a></r>
+
+r=é中#2|r=é中#4|r=é中#1|a=v#1|a=v#1|b=é中#2|=#0|r=é中#4|r=é中#1|a=v#1|a=v#1|b=é中#2|=#0|
+14 ;13 a,b,a,a=#2;1 ;16 ;2 ;21 ;20 ;7 ;10 n0=v#0;8 ;0 longer_than_seven=text#1;0 =#0;14 ;8 ;21 n0=#0;21 ;14 [foreach() argument must be of type array|object, null given];13 ;23 0;0 ;10 c=v#0;4 ;19 ;0 =#0;15 0001;0 ;0 ;0 c=v#1;11 ;19 ;12 b~0,a~0,;6 ;14 x0=1,;13 n0,c,c=v#1;9 ;19 ;22 ;7 ;15 0001;1 ;
+90 <?xml version="1.0"?>
+<r><b/><a longer_attribute="&#xE9;&#x4E2D;"><c>u</c><c/><longer_than_seven>text</longer_than_seven><n0/></a></r>
+
+r=#2|a=#4|n0=#0|longer_than_seven=text#1|=#0|n0=0#1|c=v#2|c=v#2|=#0|a=#4|n0=#0|longer_than_seven=text#1|=#0|n0=0#1|c=v#2|c=v#2|=#0|
+7 ;5 ;12 c~0,longer_than_seven~1,;15 0001;8 ;10 a=v#0;16 ;8 ;18 r=#4;18 a=v#0;13 c,longer_than_seven,a,b,b=#0;1 ;23 0;11 ;3 -;0 b=#1;22 ;5 ;3 -;14 ;13 ;16 b=#0;16 ;16 a=#1;10 longer_than_seven=v#0;16 ;19 ;6 ;17 {"c":{},"longer_than_seven":"1","a":"\u00e9\u4e2d","b":{}};1 longer_than_seven=1#0;23 0;18 longer_than_seven=v#0;11 ;7 ;0 =#0;9 ;9 ;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];5 ;15 0001;
+91 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"><p:a><b>1</b></p:a><p:b/><c/><longer_than_seven>1</longer_than_seven><a xmlns="urn:q">&#xE9;&#x4E2D;<b><b k="1"/></b></a><b><longer_than_seven>0</longer_than_seven></b></r>
+
+r=#4|a=é中#1|=#0|a=v#1|b=#1|b=#1|longer_than_seven=1#0|a=#1|longer_than_seven=v#0|a=é中#1|=#0|a=v#1|b=#1|b=#1|longer_than_seven=1#0|a=#1|longer_than_seven=v#0|
+23 0;1 ;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];0 longer_than_seven=#1;18 longer_than_seven=#1;17 {"e":{"e":"ent"},"a":{"e":{"e":"ent"}},"comment":{},"b":{},"p":{},"longer_than_seven":{}};12 longer_than_seven~0,;7 ;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];8 ;1 ;22 ;14 ;22 ;6 ;4 ;22 ;3 -;18 r=a<b&c#1;16 c=a<b&c#0;22 ;23 0;21 ;12 ;20 ;10 longer_than_seven=v#0;16 longer_than_seven=v#0;6 ;17 {"@attributes":{"longer_attribute":"0"},"c":"a<b&c"};6 ;3 -;10 a=v#0;10 longer_than_seven=v#0;16 ;2 longer_than_seven=v#1;4 ;11 ;12 n0~1,longer_than_seven~1,;17 {"@attributes":{"x":"0"},"longer_than_seven":"v","b":"a<b&c"};6 ;
+92 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute="&#xE9;&#x4E2D;">a&lt;b&amp;c<c>a&lt;b&amp;c<n0>1</n0><longer_than_seven xmlns="urn:q" x="0" y="1">v<longer_than_seven>v</longer_than_seven><b>a&lt;b&amp;c</b></longer_than_seven></c></r>
+
+r=a<b&c#1|=#0|longer_than_seven=0#1|r=a<b&c#1|c=a<b&c#2|longer_than_seven=v#2|longer_than_seven=v#2|longer_than_seven=v#2|longer_than_seven=v#0|=#0|longer_than_seven=0#1|r=a<b&c#1|c=a<b&c#2|longer_than_seven=v#2|longer_than_seven=v#2|longer_than_seven=v#2|longer_than_seven=v#0|
+12 a~1,b~0,a~0,;14 ;6 ;16 a=#2;20 ;7 ;17 {"@attributes":{"y":"\u00e9\u4e2d"},"a":["t",{"c":["u",{}],"longer_than_seven":"a rather longer piece of text to store"}],"b":{}};0 b=#1;11 ;22 ;20 ;7 ;8 ;13 ;1 ;15 0001;21 ;3 -;22 ;0 a=t#2;19 ;21 a=t#0;22 ;12 a~1,b~0,;15 0011;7 ;22 ;19 ;9 ;20 ;17 {"0":{"b":{"@attributes":{"k":"\u00e9\u4e2d"}}}};6 ;21 ;5 ;8 ;20 ;13 ;6 ;21 ;16 ;
+93 <?xml version="1.0"?>
+<r y="&#xE9;&#x4E2D;"><a x="text" y="1"/><b><b k="&#xE9;&#x4E2D;"/><b>a&lt;b&amp;c</b></b><n0><b k=""/></n0></r>
+
+r=#3|a=0#0|b=#1|a=#1|a=#0|a=0#0|b=#1|a=#1|a=#0|
+5 [main(): Cannot add element c number 3 when only 1 such elements exist];3 -;13 a,b,b=#0;1 ;14 ;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];7 ;5 [main(): Cannot add element b number 1 when only 0 such elements exist];23 0;22 ;10 longer_than_seven=v#0;9 ;4 ;20 ;7 ;12 a~0,c~0,c~38,longer_than_seven~1,;3 -;7 ;9 ;23 0;8 ;9 ;2 longer_than_seven=v#0;17 {"a":{"@attributes":{"x":"2"}},"c":[{},"a rather longer piece of text to store"],"longer_than_seven":"1"};20 ;18 longer_than_seven=v#0;2 ;1 ;8 ;18 b=a<b&c#2;1 ;9 ;10 b=v#0;1 ;11 ;21 ;22 ;16 ;18 b=a<b&c#2;13 ;
+94 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"><a p:x="1" x="2"/><p:a><b>1</b></p:a><p:b>a&lt;b&amp;c<p:longer_than_seven>v<p:longer_than_seven>0</p:longer_than_seven><p:b/></p:longer_than_seven><p:a>&#xE9;&#x4E2D;</p:a></p:b><c/><c>a rather longer piece of text to store</c><longer_than_seven>1</longer_than_seven></r>
+
+r=#4|b=a<b&c#2|longer_than_seven=v#0|longer_than_seven=v#0|longer_than_seven=v#0|b=#0|b=v#0|b=a<b&c#2|b=a<b&c#2|longer_than_seven=v#0|longer_than_seven=v#0|longer_than_seven=v#0|b=#0|b=v#0|b=a<b&c#2|
+10 c=v#0;20 ;3 -;18 r=xy#3;3 -;4 ;9 ;8 ;18 r=xy#4;0 =#0;2 ;1 [Trying to access array offset on null];21 ;20 ;6 ;6 ;9 ;18 r=xy#4;8 ;22 ;17 {"@attributes":{"y":""},"e":{"e":{}},"a":{"e":{"e":{}}},"comment":{},"b":{},"p":{},"c":"v","n0":{}};4 ;22 ;17 {};3 -;16 ;22 ;7 ;9 ;16 ;17 {"@attributes":{"y":""},"e":{"e":{}},"a":{"e":{"e":{}}},"comment":{},"b":{},"p":{},"c":"v","n0":{}};8 Error:SimpleXMLElement is not properly initialized;10 n0=v#0;3 -;19 ;11 ;22 ;22 ;23 1a;17 {"@attributes":{"y":"","x0":"\u00e9\u4e2d"},"0":"1"};
+95 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r/>
+
+r=#0|c=v#2|r=0#0|r=1#0|=#0|r=a rather lon#0|n0=v#0|c=v#2|r=0#0|r=1#0|=#0|r=a rather lon#0|n0=v#0|
+17 {"a":["t",{"c":["u",{}]}],"b":{}};0 =#0;1 ;6 ;19 ;9 ;19 ;11 ;13 ;11 ;5 [main(): Cannot add element n0 number 1 when only 0 such elements exist];11 ;21 b=#0;20 ;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];14 ;9 ;20 ;3 -;11 ;8 ;0 =#0;4 ;4 ;3 -;14 ;0 a=t#2;8 ;16 ;7 ;15 0001;23 0;17 {"@attributes":{"y3":"a rather longer piece of text to store","y1":"a rather longer piece of text to store","x2":"a<b&c"},"a":["t",{"c":["u",{}]}],"b":"a<b&c","c":{"@attributes":{"longer_attribute":"a rather longer piece of text to store","y3":"\u00e9\u4e2d"},"a":{"b":{"@attributes":{"k":"text"}}},"b":{},"longer_than_seven":"text"},"n0":{}};3 -;9 ;17 {"@attributes":{"longer_attribute":"a rather longer piece of text to store","y3":"\u00e9\u4e2d"},"a":{"b":{"@attributes":{"k":"text"}}},"b":{},"longer_than_seven":"text"};20 ;11 ;14 y3=a rather longer piece of text to store,y1=a rather longer piece of text to store,x2=a<b&c,x3=text,;5 [main(): Cannot add element longer_than_seven number 2 when only 1 such elements exist];
+96 <?xml version="1.0"?>
+<r y3="a rather longer piece of text to store" y1="a rather longer piece of text to store" x2="a&lt;b&amp;c" x3="text"><a x="1">t</a><b>a&lt;b&amp;c<n0>a rather longer piece of text to store</n0><b>1</b></b><a><c>u</c><c/></a><c longer_attribute="a rather longer piece of text to store" y3="&#xE9;&#x4E2D;"><a><b k="text"/></a><b/><longer_than_seven>text</longer_than_seven><longer_than_seven></longer_than_seven></c><n0/></r>
+
+r=#5|c=#1|b=a<b&c#2|=#0|a=t#2|c=#1|b=a<b&c#2|=#0|a=t#2|
+11 ;5 [main(): Cannot add element c number 2 when only 1 such elements exist];14 longer_attribute2=é中,;21 a=#0;0 =#0;1 ;15 0001;15 0001;21 ;6 ;22 ;18 r=#3;21 a=text#0;13 a,c,n0,n0=#0;21 ;20 ;12 n0~0,;16 ;10 n0=v#0;6 ;22 ;19 ;11 ;23 0;15 0001;14 longer_attribute2=é中,x0=,;17 {"@attributes":{"y":"text"},"a":{"b":{"@attributes":{"k":"a<b&c"}}}};11 ;19 ;11 ;18 n0=#1;18 n0=#1;2 ;4 ;14 y=0,y=text,;20 ;20 ;15 0001;22 ;1 ;
+97 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute2="&#xE9;&#x4E2D;" y1="0"><a p:x="1" x="2">text<b></b></a><p:a><b>1</b></p:a><p:b/><c>text</c><n0 y="0" y="text"><a><b k="a&lt;b&amp;c"/></a><a>text</a></n0><n0>v<b><b k="a rather longer piece of text to store"/></b><n0>text</n0></n0></r>
+
+r=#4|a=text#1|n0=#2|r=é中#0|a=text#0|n0=#2|n0=v#2|n0=#1|n0=#1|a=text#1|n0=#2|r=é中#0|a=text#0|n0=#2|n0=v#2|n0=#1|n0=#1|
+0 =#0;14 [foreach() argument must be of type array|object, null given];8 Error:SimpleXMLElement is not properly initialized;1 ;8 Error:SimpleXMLElement is not properly initialized;7 ;13 ;15 0001;16 ;0 ;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];12 a~3,b~1,;8 Error:SimpleXMLElement is not properly initialized;3 -;17 {};8 ;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];3 -;19 Error:SimpleXMLElement is not properly initialized;7 ;9 ;12 a~3,;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];6 ;6 ;10 longer_than_seven=v#0;5 ;12 ;18 longer_than_seven=v#0;0 =#0;9 ;15 0001;14 ;6 ;12 ;17 {};9 ;20 Error:SimpleXMLElement is not properly initialized;7 ;18 r=xy#3;
+98 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute="a rather longer piece of text to store" y="&#xE9;&#x4E2D;">x&e;y<a>&e;</a><!--c--><?p i?><longer_than_seven x="&#xE9;&#x4E2D;">v</longer_than_seven><a>1</a></r>
+
+r=xenty#3|longer_than_seven=v#1|longer_than_seven=v#0|longer_than_seven=v#0|=#0|r=xy#3|longer_than_seven=v#1|longer_than_seven=v#0|longer_than_seven=v#0|=#0|r=xy#3|
+18 r=#3;16 ;0 =#0;10 [SimpleXMLElement::addChild(): Cannot add child. Parent is not a permanent member of the XML tree];20 ;7 ;0 ;4 [main(): Cannot assign to an array of nodes (duplicate subnodes or attr detected)];6 ;13 ;7 ;5 [main(): Cannot add element b number 3 when only 1 such elements exist];15 0001;10 longer_than_seven=v#0;0 =#0;11 ;4 ;13 ;8 Error:SimpleXMLElement is not properly initialized;22 ;1 [Trying to access array offset on null];2 ;7 ;15 0001;23 Error:Call to a member function count() on null;15 1100;5 [main(): Cannot add element longer_than_seven number 2 when only 1 such elements exist];7 ;20 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];9 ;7 ;8 ;14 ;21 ;13 ;8 ;5 ;11 ;6 ;
+99 <?xml version="1.0"?>
+<r><b/><b>text</b><longer_than_seven></longer_than_seven><longer_than_seven>a&lt;b&amp;c</longer_than_seven><c/></r>
+
+r=#5|r=#6|c=#1|longer_than_seven=v#0|=#0|r=#6|c=#1|longer_than_seven=v#0|=#0|
+11 ;0 a=#1;23 0;7 ;18 a=#1;22 ;7 ;18 a=#1;3 -;23 0;17 {"@attributes":{"x3":"0"}};16 ;15 0001;3 -;23 0;10 c=v#0;13 [foreach() argument must be of type array|object, null given];6 ;23 Error:Call to a member function count() on null;16 ;16 ;17 {"@attributes":{"x":"2"}};2 ;13 ;6 ;22 ;22 ;6 ;20 ;14 x=2,longer_attribute=é中,;19 ;18 a=#1;16 ;22 ;7 ;21 a=0#1;4 ;19 ;2 ;20 ;
+100 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x3="0" x="a&lt;b&amp;c"><p:a><b>1</b></p:a><p:b/><a x="0"><b k=""/><n0></n0></a></r>
+
+r=#1|a=#1|a=#1|a=0#1|c=0#0|a=#1|a=0#1|a=#1|a=#1|a=0#1|c=0#0|a=#1|a=0#1|
+3 -;19 ;12 a~3,b~1,;19 ;17 {"e":{"e":"ent"},"a":{"e":{"e":"ent"}},"comment":{},"b":{"b":{"@attributes":{"k":"0"}}},"p":{}};18 r=xy#2;22 ;2 ;14 ;23 1a;6 ;7 ;10 a=v#0;19 ;19 ;1 ;18 a=v#1;10 b=v#0;15 0001;9 ;16 ;3 -;22 ;4 ;15 1000;0 =#0;21 ;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];21 longer_than_seven=#1;0 longer_than_seven=#1;10 a=#0;22 ;8 ;3 -;5 Error:SimpleXMLElement is not properly initialized;18 a=1#0;19 ;5 Error:SimpleXMLElement is not properly initialized;15 0001;1 ;
+101 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>text<a xmlns="urn:q"/></r>
+
+a=1#0|r=0#1|a=1#0|a=v#2|b=v#1|=#0|longer_than_seven=#2|longer_than_seven=#1|a=#0|r=0#1|a=1#0|a=v#2|b=v#1|=#0|longer_than_seven=#2|longer_than_seven=#1|a=#0|
+8 ;21 a=#2;5 ;5 [main(): Cannot add element c number 1 when only 0 such elements exist];13 ;21 c=#0;19 ;13 a,b,a,longer_than_seven,c,c=#0;3 -;2 a=#2;3 -;0 =#0;13 ;23 Error:Call to a member function count() on null;8 ;1 ;14 ;21 ;23 Error:Call to a member function count() on null;21 ;6 ;22 ;7 ;0 ;11 ;14 ;13 ;4 ;20 ;10 c=v#0;17 {"0":"v"};12 c~1,;10 c=v#0;18 c=v#0;9 ;20 ;10 b=#0;14 ;16 ;23 0;
+102 <?xml version="1.0"?>
+<r y0="1">a&lt;b&amp;c<a>0</a><longer_than_seven/></r>
+
+r=a<b&c#2|a=#2|c=#3|c=#0|a=#2|=#0|c=v#0|b=#0|c=v#0|a=#2|c=#3|c=#0|a=#2|=#0|c=v#0|b=#0|c=v#0|
+20 ;19 ;4 ;20 ;20 ;7 ;23 1a;8 ;2 ;10 a=v#0;23 2c;22 ;4 ;3 -;18 r=text#0;11 ;12 a~5,;9 ;16 ;10 n0=v#0;19 ;12 n0~1,;22 ;20 ;8 ;11 ;19 ;14 ;3 -;10 a=#0;14 ;17 {"c":{"b":{"@attributes":{"k":"\u00e9\u4e2d"}}},"b":{"b":{"@attributes":{"k":"1"}}},"a":{}};12 ;14 ;9 ;3 -;0 =#0;22 ;23 0;1 ;
+103 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y3="a rather longer piece of text to store" x3=""/>
+
+r=#0|a=v#2|r=text#3|n0=text#0|a=#0|=#0|a=v#2|r=text#3|n0=text#0|a=#0|=#0|
+8 ;1 ;0 =#0;2 ;18 r=xy#2;0 =#0;4 ;14 [foreach() argument must be of type array|object, null given];16 ;9 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];5 Error:SimpleXMLElement is not properly initialized;0 ;21 ;15 0001;22 ;5 Error:SimpleXMLElement is not properly initialized;14 ;15 0001;12 b~1,;19 ;13 b,b=d#0;18 =#0;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];21 ;19 ;15 0001;10 longer_than_seven=v#0;1 ;4 ;13 [foreach() argument must be of type array|object, null given];18 b=d#1;14 ;6 ;11 ;9 ;8 ;6 ;9 ;0 =#0;
+104 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r x="text">x&e;y<!--c--><b x3="a&lt;b&amp;c"><![CDATA[d]]><longer_than_seven>text</longer_than_seven></b><?p i?></r>
+
+r=xenty#1|=#0|r=text#2|n0=#1|b=d#1|=#0|longer_than_seven=v#0|b=d#1|=#0|=#0|r=text#2|n0=#1|b=d#1|=#0|longer_than_seven=v#0|b=d#1|=#0|
+18 r=#3;12 a~1,b~0,a~0,;6 ;21 b=#0;15 1000;15 1011;8 ;15 0001;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];14 ;10 c=v#0;14 ;0 =#0;19 ;8 ;0 =#0;1 ;7 ;15 0001;5 [main(): Cannot add element b number 1 when only 0 such elements exist];22 ;14 ;18 b=#2;21 ;0 ;15 1001;19 Error:SimpleXMLElement is not properly initialized;12 n0~0,b~0,;4 ;10 c=v#0;12 ;1 ;8 ;20 ;6 ;4 ;13 ;7 ;1 ;14 x=1,;
+105 <?xml version="1.0"?>
+<r>0<b/><c x="1"/></r>
+
+r=0#2|r=#5|b=#3|c=v#0|c=#1|c=#1|b=#3|c=v#1|r=#5|b=#3|c=v#0|c=#1|c=#1|b=#3|c=v#1|
+4 ;5 ;23 1a;14 ;7 ;14 ;0 =#0;0 =#0;6 ;2 ;12 c~0,n0~5,;14 [foreach() argument must be of type array|object, null given];23 Error:Call to a member function count() on null;17 {};11 ;6 ;3 1;3 1;20 ;10 a=v#0;9 ;9 ;3 -;7 ;18 =#0;20 Error:SimpleXMLElement is not properly initialized;19 Error:SimpleXMLElement is not properly initialized;6 ;9 ;15 0001;18 r=#6;19 ;16 ;0 n0=a<b&c#2;8 ;8 Error:SimpleXMLElement is not properly initialized;22 ;16 c=#0;13 a,b,b=#0;22 ;
+106 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" y0="0"><p:a><b>1</b></p:a><p:b/><c/><n0>a&lt;b&amp;c</n0><a x="0"/><n0>1</n0><a>1</a><longer_than_seven x="1"/></r>
+
+r=#6|longer_than_seven=#1|a=#2|a=1#0|=#0|r=#6|n0=0#2|c=#0|b=#0|longer_than_seven=#1|a=#2|a=1#0|=#0|r=#6|n0=0#2|c=#0|b=#0|
+0 =#0;4 ;5 Error:SimpleXMLElement is not properly initialized;19 ;6 ;22 ;13 [foreach() argument must be of type array|object, null given];6 ;21 ;21 ;22 ;21 ;11 [SimpleXMLElement::addAttribute(): Unable to locate parent Element];12 ;8 Error:SimpleXMLElement is not properly initialized;12 ;8 ;9 ;0 =#0;9 ;20 ;22 ;23 0;5 [main(): Cannot add element a number 3 when only 0 such elements exist];23 0;18 r=#2;14 y=a rather longer piece of text to store,;8 ;1 ;12 longer_than_seven~0,a~0,b~0,;3 -;2 ;10 b=v#0;2 ;21 ;4 ;4 ;17 {"@attributes":{"y":"a rather longer piece of text to store"},"longer_than_seven":{"c":"\u00e9\u4e2d","longer_than_seven":{}},"a":{},"b":{}};1 ;5 ;
+107 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r y="a rather longer piece of text to store"><longer_than_seven><c>&#xE9;&#x4E2D;<b xmlns="urn:q">v<n0>a rather longer piece of text to store</n0><longer_than_seven>1</longer_than_seven></b></c><longer_than_seven></longer_than_seven></longer_than_seven><a/><b/></r>
+
+r=#3|longer_than_seven=#1|c=é中#1|r=#2|b=v#2|longer_than_seven=#1|c=é中#1|r=#2|b=v#2|
+13 ;3 -;9 ;15 0001;8 ;6 ;13 ;9 ;8 ;13 ;12 a~1,b~0,a~0,n0~0,;12 a~1,b~0,a~0,n0~0,;13 ;16 b=#0;10 b=v#0;2 ;3 -;21 ;3 -;7 ;0 b=v#1;2 ;5 [main(): Cannot add element c number 2 when only 0 such elements exist];14 longer_attribute=text,;22 ;8 ;6 ;20 ;19 ;6 ;15 0001;17 {"@attributes":{"x":"\u00e9\u4e2d"},"c":{},"a":"a<b&c","longer_than_seven":{"b":{"@attributes":{"k":"a<b&c"}}}};7 ;3 -;6 ;22 ;17 {"@attributes":{"y":"text"},"0":"a rather longer piece of text to store"};6 ;21 ;9 ;
+108 <?xml version="1.0"?>
+<r longer_attribute="text" y="1"><a><c>u</c><c/></a><n0/></r>
+
+r=#2|b=a rather lon#0|b=a rather lon#3|=#0|b=a rather lon#0|b=a rather lon#3|=#0|
+11 ;9 ;18 r=#2;19 ;20 ;11 ;6 ;4 ;12 a~0,c~0,n0~5,;11 ;2 ;4 ;3 1;3 1;12 a~38,c~0,b~0,;19 ;17 {"@attributes":{"longer_attribute0":"0","x":"1"},"a":"a rather longer piece of text to store","c":{},"b":{"b":{"@attributes":{"k":"text"}}},"n0":{"b":{"@attributes":{"k":"a rather longer piece of text to store"}}}};18 r=#4;22 ;18 r=#4;22 ;15 0001;6 ;7 ;18 r=0#0;4 ;13 n0,n0=1#0;9 ;18 r=0#0;18 r=a rather lon#1;6 ;9 ;10 a=v#0;11 ;14 longer_attribute0=0,x0=text,x3=1,y=0,x1=1,;12 ;15 0001;16 a=a rather lon#0;4 ;1 ;
+109 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" longer_attribute0="0" x0="text" x3="1">0</r>
+
+r=0#0|r=#5|r=a rather lon#1|r=#4|r=0#0|n0=1#0|r=0#0|r=a rather lon#1|a=a rather lon#1|r=#5|r=a rather lon#1|r=#4|r=0#0|n0=1#0|r=0#0|r=a rather lon#1|a=a rather lon#1|
+15 1000;13 ;2 ;8 ;1 ;10 c=v#0;13 ;4 ;3 -;13 ;14 ;22 ;0 =#0;18 c=a rather lon#0;8 Error:SimpleXMLElement is not properly initialized;16 ;19 ;18 c=a rather lon#0;5 ;4 ;18 c=a rather lon#0;20 ;13 ;5 [main(): Cannot add element n0 number 2 when only 0 such elements exist];22 ;0 =#0;3 -;4 ;20 ;14 [foreach() argument must be of type array|object, null given];20 Error:SimpleXMLElement is not properly initialized;10 longer_than_seven=v#0;15 1000;21 ;20 Error:SimpleXMLElement is not properly initialized;6 ;9 ;1 ;3 -;3 -;
+110 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r>x&e;y<a>&e;</a><!--c--><b><![CDATA[d]]></b><?p i?><n0/><c y="text">a rather longer piece of text to store<longer_than_seven>1</longer_than_seven></c><longer_than_seven><b k=""/></longer_than_seven></r>
+
+r=xenty#5|c=a rather lon#1|=#0|c=a rather lon#4|c=a rather lon#1|c=é中#0|=#0|longer_than_seven=v#0|c=a rather lon#1|=#0|c=a rather lon#4|c=a rather lon#1|c=é中#0|=#0|longer_than_seven=v#0|
+6 ;23 0;21 b=#0;8 ;1 ;20 ;10 c=#0;10 a=v#0;5 ;19 ;20 ;6 ;21 longer_than_seven=0#0;19 ;5 [main(): Cannot add element c number 2 when only 1 such elements exist];19 ;11 ;14 ;5 ;0 =#0;15 0001;21 b=#1;0 =#0;19 ;20 Error:SimpleXMLElement is not properly initialized;0 =#0;2 ;9 ;8 ;20 ;16 b=#1;14 ;18 r=#7;15 1100;8 Error:SimpleXMLElement is not properly initialized;17 {"b":{"@attributes":{"k":"text"}},"c":{}};9 ;10 n0=v#0;14 ;20 ;
+111 <?xml version="1.0"?>
+<r x="text" y=""><a x="1">&#xE9;&#x4E2D;</a><b><longer_than_seven>&#xE9;&#x4E2D;</longer_than_seven><n0>v<a>text</a></n0></b><a><c>u</c><c/></a><c><longer_than_seven>0<b><b k="text"/><c/></b><longer_than_seven><b k="text"/></longer_than_seven></longer_than_seven><a>&#xE9;&#x4E2D;</a></c><a x1="0">v<b><b k="text"/></b><a><b k="1"/></a></a><c>a&lt;b&amp;c</c><b>0</b></r>
+
+r=#7|b=#2|r=#7|a=v#2|longer_than_seven=0#2|=#0|b=#2|=#0|n0=v#1|b=#2|r=#7|a=v#2|longer_than_seven=0#2|=#0|b=#2|=#0|n0=v#1|
+10 b=v#0;11 ;10 longer_than_seven=v#0;14 ;17 {"@attributes":{"y0":"a rather longer piece of text to store"},"0":"v"};4 ;22 ;17 {"@attributes":{"y0":"a rather longer piece of text to store"},"n0":{}};11 ;16 c=#0;14 x1=a<b&c,;23 0;17 {};0 =#0;9 ;8 ;10 longer_than_seven=v#0;11 ;19 ;3 -;14 [foreach() argument must be of type array|object, null given];22 ;15 0001;9 ;1 ;0 =#0;9 ;6 ;3 -;1 ;3 -;3 -;21 c=#0;4 ;22 ;5 [main(): Cannot add element longer_than_seven number 3 when only 1 such elements exist];16 ;3 -;17 {"@attributes":{"x2":"\u00e9\u4e2d"},"a":{"@attributes":{"x":"2"}},"c":{"@attributes":{"x":"a<b&c"},"longer_than_seven":["text",{}]},"longer_than_seven":["1",{}],"n0":{"b":{"@attributes":{"k":""}}}};20 ;
+112 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x2="&#xE9;&#x4E2D;"><a p:x="1" x="2"/><p:a><b>1</b></p:a><p:b/><c x="a&lt;b&amp;c"><longer_than_seven>text</longer_than_seven><longer_than_seven></longer_than_seven></c><longer_than_seven x1="a&lt;b&amp;c">1</longer_than_seven><longer_than_seven/><n0><b k=""/></n0></r>
+
+r=#5|b=v#2|longer_than_seven=1#0|c=#2|=#0|longer_than_seven=#0|=#0|c=#2|b=v#2|longer_than_seven=1#0|c=#2|=#0|longer_than_seven=#0|=#0|c=#2|
+21 b=d#0;14 ;4 ;18 b=d#1;22 ;6 ;3 -;9 ;16 ;22 ;17 {};8 ;18 b=d#1;4 ;14 longer_attribute=a<b&c,;13 ;19 ;1 ;17 {};4 ;19 ;22 ;13 ;12 b~1,n0~1,;5 [main(): Cannot add element longer_than_seven number 2 when only 0 such elements exist];14 ;10 b=v#0;6 ;8 ;7 ;6 ;2 ;22 ;9 ;13 ;10 c=v#0;22 ;23 0;15 1110;16 ;
+113 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r longer_attribute="text">&#xE9;&#x4E2D;</r>
+
+r=é中#0|b=d#4|b=#0|b=d#2|b=v#1|c=é中#0|b=d#4|b=#0|b=d#2|b=v#1|c=é中#0|
+1 ;12 a~1,b~0,a~0,;7 ;6 ;6 ;11 ;11 ;23 0;7 ;6 ;17 {"@attributes":{"x":"1","y0":"text","x0":"1","y":"a<b&c"},"b":{}};3 a<b&c;11 ;11 ;18 r=#1;18 r=#1;18 r=#1;12 b~0,;14 x=1,y0=text,x0=1,y=a<b&c,y2=0,x1=0,;12 b~0,;4 ;7 ;14 x=1,y0=text,x0=1,y=a<b&c,y2=0,x1=0,;1 ;8 ;22 ;0 =#0;17 {"@attributes":{"x":"1","y0":"text","x0":"1","y":"a<b&c","y2":"0","x1":"0"},"b":{}};0 =#0;23 0;21 ;18 =#0;17 {};13 ;16 ;3 a<b&c;23 Error:Call to a member function count() on null;1 ;2 ;13 [foreach() argument must be of type array|object, null given];
+114 <?xml version="1.0"?>
+<r x="1" y0="text" x0="1" y="a&lt;b&amp;c" y2="0" x1="0"><b/></r>
+
+r=#1|r=#0|r=#0|r=#1|=#0|=#0|=#0|r=#0|r=#0|r=#1|=#0|=#0|=#0|
+18 r=#2;11 ;20 ;7 ;10 a=#0;16 b=#0;0 =#0;8 ;22 ;0 =#0;21 ;5 [main(): Cannot add element longer_than_seven number 1 when only 0 such elements exist];6 ;5 [main(): Cannot add element a number 2 when only 0 such elements exist];0 =#0;6 ;6 ;5 ;12 ;6 ;21 ;13 n0,a,n0,n0=1#0;1 ;13 ;3 -;19 ;12 ;22 ;6 ;13 a,a=#1;10 n0=v#0;14 x=0,;5 Error:SimpleXMLElement is not properly initialized;20 ;0 b=#1;23 0;10 n0=v#0;9 ;11 ;18 a=#1;
+115 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d" x="1" x2="a rather longer piece of text to store">&#xE9;&#x4E2D;<n0 x="0"><a><b k="text"/></a></n0><a/><n0>1<n0>v</n0></n0></r>
+
+a=#1|b=#1|a=#1|n0=v#0|n0=#2|=#0|=#0|n0=v#0|a=#1|b=#1|a=#1|n0=v#0|n0=#2|=#0|=#0|n0=v#0|a=#1|
+13 ;0 b=d#1;12 a~3,b~1,;7 ;7 ;2 ;23 Error:Call to a member function count() on null;22 ;10 a=v#0;5 Error:SimpleXMLElement is not properly initialized;0 ;2 a=v#0;5 [main(): Cannot add element a number 3 when only 0 such elements exist];15 0001;12 a~0,;2 a=v#1;19 Error:SimpleXMLElement is not properly initialized;5 Error:SimpleXMLElement is not properly initialized;12 a~1,;5 [main(): Cannot add element a number 3 when only 1 such elements exist];12 a~1,;22 ;6 ;4 ;16 ;2 ;4 ;21 ;7 ;9 ;12 ;9 ;9 ;10 longer_than_seven=v#0;5 ;15 0001;15 1000;9 ;13 longer_than_seven,c,c=a rather lon#0;1 ;
+116 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r><a>text<longer_than_seven>v</longer_than_seven><c>a rather longer piece of text to store</c></a><b y="a rather longer piece of text to store"/><c>a rather longer piece of text to store</c><n0>0</n0></r>
+
+r=#4|b=#1|a=text#2|a=text#2|a=text#2|longer_than_seven=v#0|c=a rather lon#0|b=#1|a=text#2|a=text#2|a=text#2|longer_than_seven=v#0|c=a rather lon#0|
+7 ;9 ;16 ;20 ;13 b,b,b=é中#0;6 ;6 ;9 ;22 ;21 ;1 ;11 ;9 ;10 n0=v#0;16 ;18 r=#0;23 0;21 ;19 ;11 ;3 -;13 ;7 ;10 c=v#0;6 ;3 -;18 c=v#0;18 c=v#0;21 c=v#0;18 n0=v#1;12 n0~0,;15 0001;20 ;4 ;5 ;3 -;11 ;9 ;10 b=v#0;2 r=#0;
+117 <?xml version="1.0"?>
+<r longer_attribute0="0" y=""/>
+
+r=#0|b=é中#1|n0=v#2|r=#1|c=v#2|b=v#0|c=v#0|c=v#2|n0=v#1|b=é中#1|n0=v#2|r=#1|c=v#2|b=v#0|c=v#0|c=v#2|n0=v#1|
+18 r=#2;21 ;18 r=#1;9 ;0 c=#1;0 c=#1;12 c~0,;22 ;17 {"c":{}};7 ;5 [main(): Cannot add element n0 number 3 when only 0 such elements exist];17 {};1 ;22 ;12 c~4,;3 -;17 {"0":"0"};12 ;3 -;21 c=text#0;3 -;17 {"0":"text"};22 ;6 ;1 ;4 ;23 0;23 0;13 ;16 a=#0;12 ;21 ;8 ;1 ;21 ;7 ;14 x=2,;21 ;9 ;5 Error:SimpleXMLElement is not properly initialized;
+118 <?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d">0</r>
+
+r=0#0|r=#1|r=a rather lon#0|=#0|=#0|c=text#0|a=#1|r=#1|r=a rather lon#0|=#0|=#0|c=text#0|a=#1|
+0 a=ent#1;20 ;7 ;13 ;9 ;8 ;7 ;7 ;11 ;21 a=ent#1;20 ;4 ;20 ;10 longer_than_seven=v#0;9 ;12 ;2 ;20 ;8 ;1 ;7 ;18 a=ent#4;10 c=v#0;0 n0=#1;18 c=v#0;1 ;17 {"0":"v"};18 c=v#0;1 ;7 ;8 ;20 ;0 =#0;2 ;21 ;10 b=v#0;4 ;3 -;10 c=#0;20 ;
+119 <?xml version="1.0"?>
+<!DOCTYPE r [
+<!ENTITY e "ent">
+]>
+<r y3="text">x&e;y<a>&e;<c>&#xE9;&#x4E2D;</c><n0><longer_than_seven>0</longer_than_seven><n0>a rather longer piece of text to store</n0></n0><c>a rather longer piece of text to store</c><longer_than_seven xmlns="urn:q">v<c/></longer_than_seven><c>v</c></a><!--c--><b><![CDATA[d]]></b><?p i?><n0/><b>a rather longer piece of text to store</b></r>
+
+b=v#0|a=ent#1|a=ent#5|longer_than_seven=v#1|a=ent#5|c=v#0|n0=#1|c=#0|c=v#1|a=ent#1|a=ent#5|longer_than_seven=v#1|a=ent#5|c=v#0|n0=#1|c=#0|c=v#1|

@@ -197,9 +197,9 @@ pub(crate) fn excessive_depth_msg() -> String {
     )
 }
 
-fn split_qname_bytes(name: &[u8]) -> (Option<Vec<u8>>, Vec<u8>, bool) {
+fn split_qname_bytes(name: &[u8]) -> (Option<&[u8]>, &[u8], bool) {
     match name.iter().position(|&b| b == b':') {
-        None => (None, name.to_vec(), false),
+        None => (None, name, false),
         Some(c) => {
             let prefix = &name[..c];
             let local = &name[c + 1..];
@@ -209,9 +209,9 @@ fn split_qname_bytes(name: &[u8]) -> (Option<Vec<u8>>, Vec<u8>, bool) {
                 && ncname_start(local[0])
                 && !local.contains(&b':');
             if ok {
-                (Some(prefix.to_vec()), local.to_vec(), false)
+                (Some(prefix), local, false)
             } else {
-                (None, name.to_vec(), true)
+                (None, name, true)
             }
         }
     }
@@ -315,6 +315,8 @@ pub(crate) struct XmlParser {
     /// candidate consults it when no tree is being built (PHP expat-compat
     /// SAX2 mode) and falls back to `xmlSearchNs` on the tree otherwise.
     ns_scope: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The strings of the SAX event being fired.
+    event_strings: EventStrings,
     /// DTD attribute defaults by element name (upstream `ctxt->attsDefault`, a
     /// hash of `xmlDefAttrs` per (localname, prefix), filled while the
     /// internal subset's `ATTLIST` declarations are parsed). `xmlParseStartTag2`
@@ -356,6 +358,52 @@ pub(crate) struct XmlParser {
     /// while that entity is the current input (`Some(None)`: an input with no
     /// filename, so `ctxt->directory` is the base). `None` outside one.
     entity_base: Option<Option<Vec<u8>>>,
+}
+
+/// The NUL-terminated strings of one SAX event. They live in chunks that
+/// never move or grow, so the pointers handed out stay valid until the next
+/// [`EventStrings::clear`]; the parser keeps them for its next event.
+#[derive(Debug, Default)]
+struct EventStrings {
+    /// The chunk being filled, never beyond its capacity.
+    chunk: Vec<u8>,
+    /// The full ones before it.
+    full: Vec<Vec<u8>>,
+}
+
+impl EventStrings {
+    /// The smallest chunk: a start tag with a few short attributes.
+    const CHUNK: usize = 512;
+
+    /// Forgets the strings, whose pointers are dead from here on.
+    fn clear(&mut self) {
+        self.chunk.clear();
+        self.full.clear();
+    }
+
+    /// A copy of `s` with a NUL after it.
+    fn cstr(&mut self, s: &[u8]) -> *const xmlChar {
+        if self.chunk.capacity() - self.chunk.len() <= s.len() {
+            let next = Vec::with_capacity(Self::CHUNK.max(s.len() + 1));
+            let full = core::mem::replace(&mut self.chunk, next);
+            if !full.is_empty() {
+                self.full.push(full);
+            }
+        }
+        let at = self.chunk.len();
+        self.chunk.extend_from_slice(s);
+        self.chunk.push(0);
+        self.chunk[at..].as_ptr()
+    }
+
+    /// As [`Self::cstr`], NULL for an empty string.
+    fn cstr_or_null(&mut self, s: &[u8]) -> *const xmlChar {
+        if s.is_empty() {
+            ptr::null()
+        } else {
+            self.cstr(s)
+        }
+    }
 }
 
 /// Per-element context handed from the (heavy) start-tag processing to the
@@ -475,6 +523,7 @@ impl XmlParser {
             truncated_abort: false,
             truncated_at: None,
             ns_scope: Vec::new(),
+            event_strings: EventStrings::default(),
             dtd_attr_defaults: Vec::new(),
             dtd_attr_types: Vec::new(),
             cur_error_tail: None,
@@ -5034,8 +5083,14 @@ impl XmlParser {
             // next_attr;` — an attribute whose value scan FAILED is dropped and
             // the rest of the tag is still parsed (its events are then
             // suppressed because the failure set disableSAX).
-            let Some(value) = self.substitute_refs(&v, value_start, normalize)? else {
-                continue;
+            // Without a reference and unnormalized the value is itself.
+            let value = if had_ref || normalize {
+                match self.substitute_refs(&v, value_start, normalize)? {
+                    Some(value) => value,
+                    None => continue,
+                }
+            } else {
+                v
             };
             new_attributes.push((n, value, had_ref));
         }
@@ -5043,7 +5098,7 @@ impl XmlParser {
 
         // Separate namespace declarations from regular attributes.
         let mut ns_decls: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut regular_attrs: Vec<(Option<Vec<u8>>, Vec<u8>, Vec<u8>, bool)> = Vec::new();
+        let mut regular_attrs: Vec<(Option<&[u8]>, &[u8], &[u8], bool)> = Vec::new();
         // Parallel to `regular_attrs`: the byte offset just past each
         // attribute value's closing quote (upstream's position for
         // namespace diagnostics).
@@ -5280,26 +5335,26 @@ impl XmlParser {
                     // Regular attribute
                     // Split qualified name into prefix and localname
                     if let Some(colons) = attr_name.iter().position(|&b| b == b':') {
-                        let prefix = attr_name[..colons].to_vec();
+                        let prefix = &attr_name[..colons];
                         if prefix == b"xml" {
                             // UPSTREAM-PARITY: using the xml: prefix materializes
                             // the xml namespace on the document (visible in
                             // --debug dumps as a document-level namespace).
                             self.ensure_doc_xml_ns();
                         }
-                        let localname = attr_name[colons + 1..].to_vec();
+                        let localname = &attr_name[colons + 1..];
                         regular_attrs.push((
                             Some(prefix),
                             localname,
-                            attr_value.clone(),
+                            attr_value.as_slice(),
                             *_had_ref,
                         ));
                         attr_pos.push(attr_end.get(idx).copied().unwrap_or(0));
                     } else {
                         regular_attrs.push((
                             None,
-                            attr_name.clone(),
-                            attr_value.clone(),
+                            attr_name.as_slice(),
+                            attr_value.as_slice(),
                             *_had_ref,
                         ));
                         attr_pos.push(attr_end.get(idx).copied().unwrap_or(0));
@@ -5320,12 +5375,17 @@ impl XmlParser {
             // parses have no tree; upstream keeps this on ctxt->nsTab).
             // Snapshot BEFORE the current element's own declarations are pushed
             // (they are checked separately via `ns_decls`).
-            let ancestor_prefixes: Vec<Vec<u8>> = self
-                .ns_scope
-                .iter()
-                .rev()
-                .map(|(dp, _)| dp.clone())
-                .collect();
+            let prefixed =
+                qname_prefix.is_some() || regular_attrs.iter().any(|(p, ..)| p.is_some());
+            let ancestor_prefixes: Vec<Vec<u8>> = if prefixed && parent_node.is_null() {
+                self.ns_scope
+                    .iter()
+                    .rev()
+                    .map(|(dp, _)| dp.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let prefix_declared = |prefix: &[u8]| -> bool {
                 if prefix == b"xml" {
                     return true;
@@ -5376,7 +5436,7 @@ impl XmlParser {
                     end_pos,
                 );
             }
-            for (i, (prefix, localname, _, _)) in regular_attrs.iter().enumerate() {
+            for (i, &(prefix, localname, _, _)) in regular_attrs.iter().enumerate() {
                 if let Some(p) = prefix {
                     if !prefix_declared(p) {
                         let pos = attr_pos.get(i).copied().unwrap_or(end_pos);
@@ -5388,21 +5448,21 @@ impl XmlParser {
                                 "Namespace prefix {} for {} on {} is not defined\n",
                                 String::from_utf8_lossy(p),
                                 String::from_utf8_lossy(localname),
-                                String::from_utf8_lossy(&element_local)
+                                String::from_utf8_lossy(element_local)
                             ),
-                            Some(p.clone()),
+                            Some(p.to_vec()),
                             // upstream xmlNsErr(..., prefix, name, node_name):
                             // str2 is the ATTRIBUTE's local name, str3 the
                             // element's.
-                            Some(localname.clone()),
-                            Some(element_local.clone()),
+                            Some(localname.to_vec()),
+                            Some(element_local.to_vec()),
                             0,
                             pos,
                         );
                     }
                 }
             }
-            if let Some(prefix) = qname_prefix.as_deref() {
+            if let Some(prefix) = qname_prefix {
                 if !prefix_declared(prefix) {
                     self.raise_error_at(
                         XML_FROM_NAMESPACE,
@@ -5411,12 +5471,12 @@ impl XmlParser {
                         format!(
                             "Namespace prefix {} on {} is not defined\n",
                             String::from_utf8_lossy(prefix),
-                            String::from_utf8_lossy(&element_local)
+                            String::from_utf8_lossy(element_local)
                         ),
                         Some(prefix.to_vec()),
                         // upstream xmlNsErr(..., prefix, name, NULL): str2 is
                         // the element's LOCAL name.
-                        Some(element_local.clone()),
+                        Some(element_local.to_vec()),
                         None,
                         0,
                         end_pos,
@@ -5443,19 +5503,12 @@ impl XmlParser {
         // an `xml:space` attribute on the start tag writes this element's
         // freshly pushed space slot. The SAX2 path matches (prefix `xml`,
         // local `space`); the SAX1 path matches the raw QName `xml:space`,
-        // because xmlParseStartTag does no namespace processing. An invalid
+        // because xmlParseStartTag does no namespace processing: the same
+        // name either way. An invalid
         // value is a warning upstream (XML_WAR_SPACE_VALUE) and leaves the
         // slot at -1.
         for (attr_name, attr_value, _) in attributes.iter() {
-            let is_xml_space = if sax2 {
-                let (attr_prefix, attr_local, attr_failed) = split_qname_bytes(attr_name);
-                !attr_failed
-                    && attr_prefix.as_deref() == Some(b"xml" as &[u8])
-                    && attr_local.as_slice() == b"space"
-            } else {
-                attr_name.as_slice() == b"xml:space"
-            };
-            if !is_xml_space {
+            if attr_name.as_slice() != b"xml:space" {
                 continue;
             }
             unsafe {
@@ -5481,7 +5534,6 @@ impl XmlParser {
         if sax2 {
             self.sax_start_element(
                 &name,
-                &attributes,
                 &regular_attrs,
                 &ns_decls,
                 qname_prefix,
@@ -5489,7 +5541,7 @@ impl XmlParser {
                 end_pos,
             );
             if unsafe { (*self.ctxt).node }.is_null() {
-                self.ns_scope.extend(ns_decls.iter().cloned());
+                self.ns_scope.append(&mut ns_decls);
             }
         } else {
             // SAX1 dispatch: raw QName + every attribute (xmlns included).
@@ -5502,7 +5554,7 @@ impl XmlParser {
         // whole-tree reader rebuilds events from the parsed tree, which
         // cannot tell the two forms apart — during a reader parse
         // (ctxt->parseMode == XML_PARSE_READER, set by reader/mod.rs) the
-        // just-created element node is recorded so the reader's event
+        // just-created element node is flagged (`extra`) so the reader's event
         // builder can suppress the END event for self-closed elements.
         if empty
             && unsafe { (*self.ctxt).parseMode }
@@ -5510,10 +5562,8 @@ impl XmlParser {
         {
             let node = unsafe { (*self.ctxt).node };
             if !node.is_null() {
-                crate::libxml2::xml::parser::helpers::mark_self_closed(
-                    unsafe { (*self.ctxt).myDoc },
-                    node,
-                );
+                // SAFETY: the element just opened is a live node.
+                unsafe { (*node).extra |= crate::libxml2::xml::reader::NODE_IS_EMPTY };
             }
         }
 
@@ -7548,12 +7598,11 @@ impl XmlParser {
     ///   for the duration of the callback).
     fn sax_start_element(
         &mut self,
-        _name: &[u8],
-        _raw_attributes: &[(Vec<u8>, Vec<u8>, bool)],
-        attrs: &[(Option<Vec<u8>>, Vec<u8>, Vec<u8>, bool)],
+        name: &[u8],
+        attrs: &[(Option<&[u8]>, &[u8], &[u8], bool)],
         ns_decls: &[(Vec<u8>, Vec<u8>)],
-        prefix_opt: Option<Vec<u8>>,
-        localname: Vec<u8>,
+        prefix_opt: Option<&[u8]>,
+        localname: &[u8],
         end_pos: usize,
     ) {
         if self.sax_blocked() || self.below_delivery_boundary() {
@@ -7614,17 +7663,20 @@ impl XmlParser {
         // xmlParserNsLookupUri walks the parser's in-scope namespace stack).
         let my_doc = unsafe { (*self.ctxt).myDoc };
         let parent_node = unsafe { (*self.ctxt).node };
-        let resolve_uri = |prefix: Option<&[u8]>| -> Option<Vec<u8>> {
+        let mut strings = core::mem::take(&mut self.event_strings);
+        strings.clear();
+        let ns_scope = &self.ns_scope;
+        let resolve_uri = |prefix: Option<&[u8]>| -> Option<&[u8]> {
             // Own declarations win (the nearest in-scope binding).
             if let Some(p) = prefix {
                 if p == b"xml" {
-                    return Some(b"http://www.w3.org/XML/1998/namespace".to_vec());
+                    return Some(b"http://www.w3.org/XML/1998/namespace");
                 }
                 if let Some((_, u)) = ns_decls.iter().find(|(dp, _)| dp == p) {
-                    return Some(u.clone());
+                    return Some(u.as_slice());
                 }
             } else if let Some((_, u)) = ns_decls.iter().find(|(dp, _)| dp.is_empty()) {
-                return Some(u.clone());
+                return Some(u.as_slice());
             }
             // Ancestor scope. For a pure-SAX parse there is no tree
             // (ctxt->node == NULL), so walk the parser-scoped namespace
@@ -7632,7 +7684,7 @@ impl XmlParser {
             // the xmlns declarations are processed and popped at element end
             // (SP-14.3.1-3, bug25666/xml009/xml010).
             if parent_node.is_null() {
-                for (sp, su) in self.ns_scope.iter().rev() {
+                for (sp, su) in ns_scope.iter().rev() {
                     match prefix {
                         Some(p) => {
                             if sp == p {
@@ -7643,7 +7695,7 @@ impl XmlParser {
                                     // NO namespace (URI NULL).
                                     return None;
                                 }
-                                return Some(su.clone());
+                                return Some(su.as_slice());
                             }
                         }
                         None => {
@@ -7651,7 +7703,7 @@ impl XmlParser {
                                 if su.is_empty() {
                                     return None;
                                 }
-                                return Some(su.clone());
+                                return Some(su.as_slice());
                             }
                         }
                     }
@@ -7678,16 +7730,14 @@ impl XmlParser {
                     };
                     if !ns.is_null() && !(*ns).href.is_null() {
                         return Some(
-                            core::ffi::CStr::from_ptr((*ns).href as *const c_char)
-                                .to_bytes()
-                                .to_vec(),
+                            core::ffi::CStr::from_ptr((*ns).href as *const c_char).to_bytes(),
                         );
                     }
                 }
             }
             None
         };
-        let uri: Option<Vec<u8>> = resolve_uri(prefix_opt.as_deref());
+        let uri: Option<&[u8]> = resolve_uri(prefix_opt);
 
         unsafe {
             let sax = &*(*self.ctxt).sax;
@@ -7696,53 +7746,32 @@ impl XmlParser {
             // Build the namespace array for SAX2: [prefix1, uri1, prefix2, uri2, ...]
             let mut ns_vec: Vec<*const xmlChar> = Vec::with_capacity(ns_decls.len() * 2);
             for (prefix, uri) in ns_decls {
-                let prefix_cstr = if prefix.is_empty() {
-                    ptr::null()
-                } else {
-                    Self::vec_to_cstr_null(prefix)
-                };
+                let prefix_cstr = strings.cstr_or_null(prefix);
                 // UPSTREAM-PARITY: xmlns="" declares an empty (not NULL)
-                // namespace URI — xmlNewNs stores href="". A static empty
-                // string keeps the non-NULL contract without a per-
-                // declaration heap allocation (Phase 16 ASan fuzz fix: the
-                // previous vec + forget variant leaked one byte per
-                // declaration and could never be reclaimed).
-                let uri_cstr = if uri.is_empty() {
-                    c"".as_ptr() as *const xmlChar
-                } else {
-                    Self::vec_to_cstr_null(uri)
-                };
+                // namespace URI — xmlNewNs stores href="".
+                let uri_cstr = strings.cstr(uri);
                 ns_vec.push(prefix_cstr);
                 ns_vec.push(uri_cstr);
             }
 
             // Build the attribute array for SAX2: [localname1, prefix1, uri1, valueStart1, valueEnd1, ...]
             let mut attr_vec: Vec<*const xmlChar> = Vec::with_capacity(attrs.len() * 5);
-            for (prefix, localname, value, _had_ref) in attrs {
-                let local_cstr = Self::vec_to_cstr_null(localname);
-                let prefix_cstr = prefix
-                    .as_ref()
-                    .map(|p| Self::vec_to_cstr_null(p))
-                    .unwrap_or(ptr::null());
+            for &(prefix, localname, value, _had_ref) in attrs {
+                let local_cstr = strings.cstr_or_null(localname);
+                let prefix_cstr = strings.cstr_or_null(prefix.unwrap_or_default());
                 // Resolve the attribute prefix against the namespace
                 // declarations and the ancestor scope (upstream
                 // xmlParserNsLookupUri).
                 let uri_cstr = match prefix {
-                    Some(p) => resolve_uri(Some(p))
-                        .map(|u| Self::vec_to_cstr_null(&u))
-                        .unwrap_or(ptr::null()),
-                    _ => ptr::null(),
+                    Some(p) => strings.cstr_or_null(resolve_uri(Some(p)).unwrap_or_default()),
+                    None => ptr::null(),
                 };
                 // UPSTREAM-PARITY: the SAX2 atts array value pointer is
                 // never NULL — an EMPTY value (`bar=""`) points at the
                 // empty string with valueEnd == valueStart (xmlParseStartTag2
                 // hands SAX2 the raw in-place value). A NULL start would make
                 // the tree builder drop the attribute entirely.
-                let value_cstr = if value.is_empty() {
-                    c"".as_ptr() as *const xmlChar
-                } else {
-                    Self::vec_to_cstr_null(value)
-                };
+                let value_cstr = strings.cstr(value);
                 attr_vec.push(local_cstr);
                 attr_vec.push(prefix_cstr);
                 attr_vec.push(uri_cstr);
@@ -7769,50 +7798,37 @@ impl XmlParser {
             // (SP-14.3.1-4, bug35447). Keyed by the element's local name
             // first, then the raw QName as written in the ATTLIST.
             let mut nb_defaulted: c_int = 0;
-            let default_entries: Vec<(Vec<u8>, Vec<u8>)> = self
+            let default_entries: &[(Vec<u8>, Vec<u8>)] = self
                 .dtd_attr_defaults
                 .iter()
-                .find(|(n, _)| n == &localname || n == _name)
-                .map(|(_, v)| v.clone())
+                .find(|(n, _)| n == localname || n == name)
+                .map(|(_, v)| v.as_slice())
                 .unwrap_or_default();
-            for (dname, dval) in &default_entries {
+            for (dname, dval) in default_entries {
                 if dname == b"xmlns" || dname.starts_with(b"xmlns:") {
                     continue;
                 }
                 let (dprefix, dlocal) = match dname.iter().position(|&b| b == b':') {
-                    Some(c) => (Some(dname[..c].to_vec()), dname[c + 1..].to_vec()),
-                    None => (None, dname.clone()),
+                    Some(c) => (Some(&dname[..c]), &dname[c + 1..]),
+                    None => (None, dname.as_slice()),
                 };
                 // Skip defaults already present on the tag (the attribute's
                 // own binding wins).
-                if attrs.iter().any(|(p, l, _, _)| {
-                    l == &dlocal
-                        && match (p, &dprefix) {
-                            (Some(p), Some(dp)) => p == dp,
-                            (None, None) => true,
-                            _ => false,
-                        }
-                }) {
+                if attrs
+                    .iter()
+                    .any(|&(p, l, _, _)| l == dlocal && p == dprefix)
+                {
                     continue;
                 }
-                let local_cstr = Self::vec_to_cstr_null(&dlocal);
-                let prefix_cstr = dprefix
-                    .as_ref()
-                    .map(|p| Self::vec_to_cstr_null(p))
-                    .unwrap_or(ptr::null());
-                let uri_cstr = match dprefix.as_deref() {
-                    Some(dp) => resolve_uri(Some(dp))
-                        .map(|u| Self::vec_to_cstr_null(&u))
-                        .unwrap_or(ptr::null()),
+                let local_cstr = strings.cstr_or_null(dlocal);
+                let prefix_cstr = strings.cstr_or_null(dprefix.unwrap_or_default());
+                let uri_cstr = match dprefix {
+                    Some(dp) => strings.cstr_or_null(resolve_uri(Some(dp)).unwrap_or_default()),
                     None => ptr::null(),
                 };
                 // Same empty-value rule as the tag's own attributes (a
                 // NULL start would drop the defaulted attribute).
-                let value_cstr = if dval.is_empty() {
-                    c"".as_ptr() as *const xmlChar
-                } else {
-                    Self::vec_to_cstr_null(dval)
-                };
+                let value_cstr = strings.cstr(dval);
                 attr_vec.push(local_cstr);
                 attr_vec.push(prefix_cstr);
                 attr_vec.push(uri_cstr);
@@ -7821,15 +7837,9 @@ impl XmlParser {
                 nb_defaulted += 1;
             }
 
-            let localname_cstr = self.sax_name_cstr(&localname);
-            let prefix_cstr = prefix_opt
-                .as_ref()
-                .map(|p| Self::vec_to_cstr_null(p))
-                .unwrap_or(ptr::null());
-            let uri_cstr = uri
-                .as_ref()
-                .map(|u| Self::vec_to_cstr_null(u))
-                .unwrap_or(ptr::null());
+            let localname_cstr = self.sax_name_cstr(localname, &mut strings);
+            let prefix_cstr = strings.cstr_or_null(prefix_opt.unwrap_or_default());
+            let uri_cstr = strings.cstr_or_null(uri.unwrap_or_default());
             let nb_namespaces = ns_decls.len() as c_int;
             let namespaces_ptr = if ns_vec.is_empty() {
                 ptr::null_mut()
@@ -7842,23 +7852,12 @@ impl XmlParser {
             } else {
                 attr_vec.as_mut_ptr()
             };
-            // The element name is dictionary-owned when the parser interns
-            // names (sax_name_cstr) — that pointer must never be freed here;
-            // the no-dict fallback heap copy is released after dispatch.
-            let ctxt = self.ctxt;
-            let localname_dict_owned =
-                (*ctxt).dictNames != 0 && !(*ctxt).dict.is_null() && !localname.is_empty();
-
             // UPSTREAM-PARITY (SAX2.c): every pointer handed to a SAX2
             // callback — the namespaces array, the attributes array and all
             // strings they reference — is only valid FOR THE DURATION of the
             // callback; consumers that need them longer must copy (the
             // default tree-builder xmlSAX2StartElementNs does). Dispatch is
-            // synchronous, so every heap buffer allocated above is released
-            // the moment the callback returns (Phase 16 ASan fuzz fix: the
-            // previous forget() leaked every namespace declaration and
-            // attribute name/value on EVERY start tag — the dominant parser
-            // leak).
+            // synchronous, so the next event may overwrite them.
             SaxDispatcher::start_element(
                 sax,
                 ctx,
@@ -7871,41 +7870,8 @@ impl XmlParser {
                 nb_defaulted,
                 attributes_ptr,
             );
-
-            // ns_vec layout: [prefix0, uri0, prefix1, uri1, ...]. NULL
-            // prefixes (no declared prefix) and the static empty URI
-            // (xmlns="" — c"") must not be freed; every other slot is an
-            // individually xmlMalloc'd buffer.
-            let static_empty = c"".as_ptr() as *const xmlChar;
-            for &p in &ns_vec {
-                if !p.is_null() && p != static_empty {
-                    crate::libxml2::abi::allocator::xmlFreeImpl(p as *mut c_void);
-                }
-            }
-            // attr_vec layout: five slots per attribute/local entry
-            // [local, prefix, uri, value_start, value_end]. value_end is an
-            // INTERIOR alias of value_start (value_start + len) and must not
-            // be freed; value_start may be the static c"" for an empty
-            // value. Only slots 0..=3 of each group are candidates.
-            let attr_groups = attr_vec.len() / 5;
-            for g in 0..attr_groups {
-                for slot in 0..4 {
-                    let p = attr_vec[g * 5 + slot];
-                    if !p.is_null() && p != c"".as_ptr() as *const xmlChar {
-                        crate::libxml2::abi::allocator::xmlFreeImpl(p as *mut c_void);
-                    }
-                }
-            }
-            if !localname_dict_owned && !localname_cstr.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(localname_cstr as *mut c_void);
-            }
-            if !prefix_cstr.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(prefix_cstr as *mut c_void);
-            }
-            if !uri_cstr.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(uri_cstr as *mut c_void);
-            }
         }
+        self.event_strings = strings;
     }
 
     /// Fire a SAX1 `startElement` event (upstream `xmlParseStartTag` SAX1
@@ -7919,9 +7885,8 @@ impl XmlParser {
     ///
     /// - `self.ctxt` must be a valid, initialized `_xmlParserCtxt` with
     ///   valid `sax`/`userData`; the caller-owned slices live for the call;
-    ///   the NUL-terminated C strings passed to the SAX callback are
-    ///   heap buffers owned by this call and released after the synchronous
-    ///   dispatch returns.
+    ///   the NUL-terminated C strings passed to the SAX callback are the
+    ///   event's own ([`EventStrings`]).
     fn sax1_start_element(
         &mut self,
         name: &[u8],
@@ -7938,38 +7903,27 @@ impl XmlParser {
         unsafe {
             let sax = &*(*self.ctxt).sax;
             let ctx = (*self.ctxt).userData;
-            let name_cstr = Self::vec_to_cstr_null(name);
+            let mut strings = core::mem::take(&mut self.event_strings);
+            strings.clear();
+            let name_cstr = strings.cstr_or_null(name);
             let mut att_vec: Vec<*const xmlChar> = Vec::with_capacity(attributes.len() * 2 + 1);
             for (n, v, _had_ref) in attributes {
-                att_vec.push(Self::vec_to_cstr_null(n));
-                att_vec.push(Self::vec_to_cstr_null(v));
+                att_vec.push(strings.cstr_or_null(n));
+                att_vec.push(strings.cstr_or_null(v));
             }
             att_vec.push(ptr::null());
-            let atts_ptr = att_vec.as_ptr() as *mut *const xmlChar;
+            let atts_ptr = att_vec.as_mut_ptr();
             // Dispatch through the context's own SAX struct: `userData` is
             // the consumer's opaque context (PHP ext/xml compat passes its
             // XML_Parser object) and must NOT be reinterpreted as a parser
             // context here.
+            // UPSTREAM-PARITY (SAX2.c xmlSAX2StartElement): the SAX1 atts
+            // array and the strings it references are only valid for the
+            // duration of the callback.
             if let Some(cb) = sax.startElement {
                 cb(ctx, name_cstr, atts_ptr);
             }
-            // UPSTREAM-PARITY (SAX2.c xmlSAX2StartElement): the SAX1 atts
-            // array and the strings it references are only valid for the
-            // duration of the callback. Dispatch is synchronous, so every
-            // buffer is released on return (Phase 16 ASan fuzz fix: the
-            // previous forget() leaked the element name and every attribute
-            // name/value on each SAX1 start tag). The trailing NULL
-            // terminator and any NULL slots (empty values) are skipped.
-            if !name_cstr.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
-            }
-            let pairs = att_vec.len().saturating_sub(1);
-            for i in 0..pairs {
-                let p = att_vec[i];
-                if !p.is_null() {
-                    crate::libxml2::abi::allocator::xmlFreeImpl(p as *mut c_void);
-                }
-            }
+            self.event_strings = strings;
         }
     }
 
@@ -7999,17 +7953,15 @@ impl XmlParser {
                 unsafe {
                     let sax = &*(*self.ctxt).sax;
                     let ctx = (*self.ctxt).userData;
-                    let name_cstr = Self::vec_to_cstr_null(name);
+                    let mut strings = core::mem::take(&mut self.event_strings);
+                    strings.clear();
+                    // SAX contract: the name pointer is only valid for the
+                    // duration of the synchronous callback.
+                    let name_cstr = strings.cstr_or_null(name);
                     if let Some(cb) = sax.endElement {
                         cb(ctx, name_cstr);
                     }
-                    // SAX contract: the name pointer is only valid for the
-                    // duration of the synchronous callback (Phase 16 ASan
-                    // fuzz fix: previously leaked one buffer per SAX1 end
-                    // tag).
-                    if !name_cstr.is_null() {
-                        crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
-                    }
+                    self.event_strings = strings;
                 }
             }
             return;
@@ -8035,21 +7987,19 @@ impl XmlParser {
             // tag (`split_qname_bytes`): `</a:b:c>` reports
             // `local=[a:b:c] prefix=` for the end event too (`name-colon`).
             let (prefix_opt, localname, _) = split_qname_bytes(name);
-            let name_cstr = self.sax_name_cstr(&localname);
-            let prefix_cstr = prefix_opt
-                .as_ref()
-                .map(|p| Self::vec_to_cstr_null(p))
-                .unwrap_or(ptr::null());
-            // uri_cstr is a heap copy ONLY for a pure-SAX parse (no tree,
-            // resolved through the parser-scoped ns stack); with a tree it
-            // aliases the node namespace's href, which is tree-owned and must
-            // never be freed here.
-            let (uri_cstr, uri_cstr_owned) = {
+            let mut strings = core::mem::take(&mut self.event_strings);
+            strings.clear();
+            let name_cstr = self.sax_name_cstr(localname, &mut strings);
+            let prefix_cstr = strings.cstr_or_null(prefix_opt.unwrap_or_default());
+            // A copy for a pure-SAX parse (no tree, resolved through the
+            // parser-scoped ns stack); with a tree it is the node namespace's
+            // href.
+            let uri_cstr = {
                 let node = (*self.ctxt).node;
                 if node.is_null() {
                     // Pure-SAX parse (no tree): resolve through the
                     // parser-scoped namespace stack (upstream ctxt->nsTab).
-                    let prefix = prefix_opt.as_deref();
+                    let prefix = prefix_opt;
                     let uri = self
                         .ns_scope
                         .iter()
@@ -8058,44 +8008,21 @@ impl XmlParser {
                             Some(pf) => p == pf,
                             None => p.is_empty(),
                         })
-                        .map(|(_, u)| u.clone());
-                    match uri {
-                        Some(u) => {
-                            if u.is_empty() {
-                                // xmlns="" undeclares the default namespace:
-                                // the SAX2 URI is NULL, not "".
-                                (ptr::null(), false)
-                            } else {
-                                (Self::vec_to_cstr_null(&u), true)
-                            }
-                        }
-                        None => (ptr::null(), false),
-                    }
+                        .map(|(_, u)| u.as_slice());
+                    // xmlns="" undeclares the default namespace: the SAX2 URI
+                    // is NULL, not "".
+                    strings.cstr_or_null(uri.unwrap_or_default())
                 } else {
                     let ns = (*node).ns;
                     if ns.is_null() {
-                        (ptr::null(), false)
+                        ptr::null()
                     } else {
-                        ((*ns).href, false)
+                        (*ns).href
                     }
                 }
             };
             SaxDispatcher::end_element(sax, ctx, name_cstr, prefix_cstr, uri_cstr);
-            // SAX contract: every pointer is only valid for the duration of
-            // the synchronous callback (Phase 16 ASan fuzz fix: previously
-            // leaked the local name, prefix and pure-SAX URI per end tag).
-            let ctxt = self.ctxt;
-            let localname_dict_owned =
-                (*ctxt).dictNames != 0 && !(*ctxt).dict.is_null() && !localname.is_empty();
-            if !localname_dict_owned && !name_cstr.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void);
-            }
-            if !prefix_cstr.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(prefix_cstr as *mut c_void);
-            }
-            if uri_cstr_owned && !uri_cstr.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(uri_cstr as *mut c_void);
-            }
+            self.event_strings = strings;
         }
     }
 
@@ -9507,15 +9434,13 @@ impl XmlParser {
     /// consumers that compare name POINTERS — lxml's `_MultiTagMatcher`
     /// (iterparse/iterwalk `tag=...`) interns its tags with `xmlDictLookup`
     /// on the same dictionary and requires pointer identity — match. Falls
-    /// back to a fresh NUL-terminated copy when the dictionary is
-    /// unavailable.
+    /// back to a copy in `strings` when the dictionary is unavailable.
     ///
     /// # Safety
     ///
     /// - `name` is a caller-owned byte slice live for the call; the returned
-    ///   pointer is valid for the duration of the SAX callback (dict-owned or
-    ///   leaked copy).
-    unsafe fn sax_name_cstr(&self, name: &[u8]) -> *const xmlChar {
+    ///   pointer is valid for the duration of the SAX callback.
+    unsafe fn sax_name_cstr(&self, name: &[u8], strings: &mut EventStrings) -> *const xmlChar {
         unsafe {
             let ctxt = self.ctxt;
             if (*ctxt).dictNames != 0 && !(*ctxt).dict.is_null() && !name.is_empty() {
@@ -9528,7 +9453,7 @@ impl XmlParser {
                     return interned;
                 }
             }
-            Self::vec_to_cstr_null(name)
+            strings.cstr_or_null(name)
         }
     }
 

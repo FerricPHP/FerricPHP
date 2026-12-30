@@ -10,22 +10,15 @@ use std::ffi::c_int;
 
 pub use php_libxml::ffi::{
     xmlAddChild, xmlParserInputBufferCreateMem, xmlRelaxNG, xmlRelaxNGFree,
-    xmlRelaxNGFreeParserCtxt, xmlRelaxNGNewMemParserCtxt, xmlRelaxNGNewParserCtxt,
-    xmlRelaxNGParse,
+    xmlRelaxNGFreeParserCtxt, xmlRelaxNGNewMemParserCtxt, xmlRelaxNGNewParserCtxt, xmlRelaxNGParse,
 };
 pub use php_libxml::reader::{
-    xmlFreeTextReader, xmlNewTextReader, xmlReaderForFile, xmlReaderForIO,
-    xmlTextReaderAttributeCount, xmlTextReaderConstBaseUri, xmlTextReaderConstLocalName,
-    xmlTextReaderConstName, xmlTextReaderConstNamespaceUri, xmlTextReaderConstPrefix,
-    xmlTextReaderConstValue, xmlTextReaderConstXmlLang, xmlTextReaderDepth, xmlTextReaderExpand,
-    xmlTextReaderGetAttribute, xmlTextReaderGetAttributeNo, xmlTextReaderGetAttributeNs,
-    xmlTextReaderGetParserProp, xmlTextReaderHasAttributes, xmlTextReaderHasValue,
-    xmlTextReaderIsDefault, xmlTextReaderIsEmptyElement, xmlTextReaderIsValid,
-    xmlTextReaderLookupNamespace, xmlTextReaderMoveToAttribute, xmlTextReaderMoveToAttributeNo,
-    xmlTextReaderMoveToAttributeNs, xmlTextReaderMoveToElement, xmlTextReaderMoveToFirstAttribute,
-    xmlTextReaderMoveToNextAttribute, xmlTextReaderNext, xmlTextReaderNodeType, xmlTextReaderRead,
-    xmlTextReaderReadInnerXml, xmlTextReaderReadOuterXml, xmlTextReaderReadString,
-    xmlTextReaderSchemaValidate, xmlTextReaderSetParserProp, xmlTextReaderSetup, xmlTextReader,
+    expand_copy, lookup, markup, move_to, only_moves, text, xmlFreeTextReader, xmlNewTextReader,
+    xmlReaderForFile, xmlReaderForIO, xmlTextReader, xmlTextReaderAttributeCount,
+    xmlTextReaderDepth, xmlTextReaderGetParserProp, xmlTextReaderHasAttributes,
+    xmlTextReaderHasValue, xmlTextReaderIsEmptyElement, xmlTextReaderIsValid, xmlTextReaderNext,
+    xmlTextReaderNodeType, xmlTextReaderRead, xmlTextReaderSchemaValidate,
+    xmlTextReaderSetParserProp, xmlTextReaderSetup, Lookup, Markup, Target, Text,
 };
 
 /// Direct Rust bridge for `xmlTextReaderRelaxNGSetSchema`.

@@ -85,6 +85,16 @@ fn discard() {
 pub(crate) fn flush(vm: &mut Vm) -> VmResult<()> {
     drain_libxml();
     let items = QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    if items.is_empty() {
+        return Ok(());
+    }
+    emit(vm, items)
+}
+
+/// [`flush`]'s diagnostics, when there are any.
+#[cold]
+#[inline(never)]
+fn emit(vm: &mut Vm, items: Vec<(Kind, Vec<u8>)>) -> VmResult<()> {
     let mut it = items.into_iter();
     while let Some((k, m)) = it.next() {
         let r = match k {

@@ -1,0 +1,33 @@
+<q:a q:y="2">1</q:a><p:b p:x="1"><q:a q:y="2">1</q:a></p:b>
+<c xmlns:q="urn:q"><p:b p:x="1"><q:a q:y="2">1</q:a></p:b></c>
+<q:a q:y="2">1</q:a><p:b p:x="1"><q:a q:y="2">1</q:a></p:b>
+<q:a q:y="2">1</q:a>
+Array
+(
+    [q] => urn:q
+)
+Array
+(
+    [p] => urn:p
+    [] => urn:d
+)
+<q:a q:y="2">1<q:n>v</q:n><q:m>v</q:m></q:a> q:y="2"yArray
+(
+    [q] => urn:q
+)
+<?xml version="1.0"?>
+<r xmlns:p="urn:p" xmlns="urn:d"/>
+<p:a>1</p:a>{"p":"urn:p"}
+<p:a>1</p:a>urn:p
+<p:a>1<p:z xmlns:p="urn:p"/></p:a>
+<?xml version="1.0"?>
+<r><a/></r>
+<?xml version="1.0"?>
+<r><a/><none/></r>
+<?xml version="1.0"?>
+<r><a/><none/><x/></r>
+<?xml version="1.0"?>
+<r><a/><none/><x><y/></x></r>
+<?xml version="1.0"?>
+<r><a/><none/><x><y/></x></r>
+SimpleXMLElement is not properly initialized

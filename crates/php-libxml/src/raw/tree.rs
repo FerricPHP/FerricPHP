@@ -26,11 +26,12 @@
 //!   descendants that have handles, the same way.
 //! * Insertion never uses libxml2's text-merging `xmlAddChild` family (it
 //!   frees the inserted node); links are spliced by hand.
-//! * Moving or detaching an element reconciles its namespace references
-//!   (`xmlReconciliateNs`) so it never points at a namespace declaration
-//!   owned by a node that may be freed; detached attributes get a private
-//!   copy of their namespace stored in the document's `oldNs` list (as
-//!   `php_libxml_set_old_ns` does).
+//! * The namespace declarations of a freed element go to the document's
+//!   `oldNs` list (`php_libxml_set_old_ns_list`), so a node unlinked from
+//!   below it stays valid. [`Node::unlink`] and the insertions also declare
+//!   an element's namespaces in it again (`xmlReconciliateNs`);
+//!   [`Node::unlink_as_is`] and the rescue of a referenced descendant do
+//!   not, as in ext/simplexml.
 //! * Nodes never move between documents: [`Document::import`] copies.
 //!
 //! `Document` and `Node` are `!Send`/`!Sync` (they contain `Rc`), which
@@ -39,6 +40,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_int;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::Write;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -277,10 +279,39 @@ impl Default for ParseOptions {
     }
 }
 
+/// A hash of a node's address: a multiplication, as every handle made and
+/// dropped looks one up.
+#[derive(Default)]
+struct AddrHasher(u64);
+
+impl Hasher for AddrHasher {
+    fn finish(&self) -> u64 {
+        // The table takes its bucket from the low bits, where a product
+        // is weakest.
+        self.0 ^ (self.0 >> 32)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+type LiveHandles = HashMap<usize, usize, BuildHasherDefault<AddrHasher>>;
+
 struct DocInner {
     ptr: NonNull<ffi::xmlDoc>,
     /// Live handle count per node address.
-    live: RefCell<HashMap<usize, usize>>,
+    live: RefCell<LiveHandles>,
     /// Shared with another object model ([`SharedDocument`]): a node whose
     /// `_private` is set is referenced by that model (PHP's convention:
     /// `_private` points at the owning PHP object) and counts as live.
@@ -379,6 +410,34 @@ impl DocInner {
         }
     }
 
+    /// Keeps the namespace declarations of an element about to be freed in
+    /// `doc->oldNs` (`php_libxml_set_old_ns_list`): a node unlinked from
+    /// below it may still be in one of them.
+    fn save_declarations(&self, node: *mut ffi::xmlNode) {
+        // SAFETY: node is a live node of this document; its declarations
+        // move to the document's own list, which is freed with it.
+        unsafe {
+            if (*node).type_ != ffi::XML_ELEMENT_NODE || (*node).nsDef.is_null() {
+                return;
+            }
+            let doc = self.doc();
+            if (*doc).oldNs.is_null() {
+                self.ensure_xml_decl();
+                if (*doc).oldNs.is_null() {
+                    return;
+                }
+            }
+            let first = (*node).nsDef;
+            let mut last = first;
+            while !(*last).next.is_null() {
+                last = (*last).next;
+            }
+            (*last).next = (*(*doc).oldNs).next;
+            (*(*doc).oldNs).next = first;
+            (*node).nsDef = std::ptr::null_mut();
+        }
+    }
+
     /// Unlinks `node` and makes it self-contained regarding namespaces.
     fn detach(&self, node: *mut ffi::xmlNode) {
         self.touch();
@@ -395,9 +454,29 @@ impl DocInner {
         }
     }
 
+    /// Unlinks a node that has handles out of a subtree being freed, as
+    /// `php_libxml_node_free_list` does: only an element that an object of
+    /// the legacy DOM stands for gets its namespaces declared again. The
+    /// others keep theirs (see [`DocInner::save_declarations`]) and are
+    /// written without them.
+    fn rescue_node(&self, node: *mut ffi::xmlNode) {
+        self.touch();
+        // SAFETY: node is a live node of this document.
+        unsafe {
+            ffi::xmlUnlinkNode(node);
+            if (*node).type_ == ffi::XML_ELEMENT_NODE
+                && self.foreign_ref(node)
+                && self.family.get() != Some(true)
+            {
+                ffi::xmlReconciliateNs(self.doc(), node);
+            }
+        }
+    }
+
     /// Detaches every descendant of `node` (children and attributes) that
-    /// still has handles, so that libxml2 may free the rest.
+    /// still has handles, so that libxml2 may free the rest and the node.
     fn rescue_descendants(&self, node: *mut ffi::xmlNode) {
+        self.save_declarations(node);
         self.rescue(node, true);
     }
 
@@ -420,7 +499,7 @@ impl DocInner {
             while !child.is_null() {
                 let next = (*child).next;
                 if self.is_live(child) {
-                    self.detach(child);
+                    self.rescue_node(child);
                 } else {
                     self.rescue_descendants(child);
                 }
@@ -431,7 +510,7 @@ impl DocInner {
                 while !attr.is_null() {
                     let next = (*attr).next;
                     if self.is_live(attr) {
-                        self.detach(attr);
+                        self.rescue_node(attr);
                     } else {
                         self.rescue_descendants(attr);
                     }
@@ -515,7 +594,7 @@ impl Document {
         Self {
             inner: Rc::new(DocInner {
                 ptr,
-                live: RefCell::new(HashMap::new()),
+                live: RefCell::new(LiveHandles::default()),
                 shared: std::cell::Cell::new(false),
                 generation: std::cell::Cell::new(0),
                 family: std::cell::Cell::new(None),
@@ -963,15 +1042,15 @@ impl SharedDocument {
         self.inner.is_pinned(node.cast_mut())
     }
 
-    /// Unlinks a node and makes it self-contained regarding namespaces
-    /// (`xmlReconciliateNs` for elements, a private namespace copy in
-    /// `doc->oldNs` for attributes): how a model rescues a node pinned by
-    /// the other one before freeing the subtree around it.
+    /// Unlinks a node: how a model rescues one pinned by the other before
+    /// freeing the subtree around it. The namespaces of the node stay as
+    /// they are, so the model has to keep the declarations it frees in
+    /// `doc->oldNs`.
     ///
     /// # Safety
     /// `node` must be a live node of this document.
     pub unsafe fn detach(&self, node: *mut ffi::xmlNode) {
-        self.inner.detach(node);
+        self.inner.rescue_node(node);
     }
 
     /// Frees a detached node that neither model references any more
@@ -1059,6 +1138,20 @@ impl Node {
             doc: self.doc.clone(),
             ptr,
         })
+    }
+
+    /// A handle to `ptr`, a node reached from this one ([`Document::node_handle`]
+    /// without a [`Document`] in between).
+    ///
+    /// # Safety
+    /// As for [`Document::node_handle`], of this node's document.
+    pub unsafe fn reached(&self, ptr: *mut ffi::xmlNode) -> Option<Node> {
+        self.handle(ptr)
+    }
+
+    /// The document's `xmlDoc` pointer (valid while the handle lives).
+    pub fn doc_ptr(&self) -> *mut ffi::xmlDoc {
+        self.doc.doc()
     }
 
     /// The underlying `xmlNode` pointer (valid while the handle lives).
@@ -1444,6 +1537,18 @@ impl Node {
             return;
         }
         self.doc.detach(self.ptr.as_ptr());
+    }
+
+    /// `xmlUnlinkNode` alone: the node stays in the namespaces it is in,
+    /// whose declarations outlive the elements that made them (they go to
+    /// `doc->oldNs` when those are freed), and is written without them.
+    pub fn unlink_as_is(&self) {
+        if self.node_type() == NodeType::Document {
+            return;
+        }
+        self.doc.touch();
+        // SAFETY: a live node of this document, kept by this handle.
+        unsafe { ffi::xmlUnlinkNode(self.ptr.as_ptr()) };
     }
 
     /// Copies the node into the same document, detached.

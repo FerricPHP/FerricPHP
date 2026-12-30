@@ -117,9 +117,8 @@ use std::ffi::c_void;
 use std::os::raw::{c_char, c_int, c_long};
 use std::ptr;
 
-use super::compiler::{get_element_name, get_element_ns, is_xslt_element, is_xslt_namespace};
-
-
+use super::compiler::{is_xslt_element, is_xslt_namespace};
+use super::plan::{self, Avt, Name, Op, Piece, Plan};
 
 /// State flags for the transform context.
 pub const XSLT_STATE_OK: c_int = 0;
@@ -144,9 +143,6 @@ pub static mut xsltMaxDepth: c_int = 3000;
 
 /// Maximum number of variables/params (upstream `xsltMaxVars`, transform.c).
 pub static mut xsltMaxVars: c_int = 15000;
-
-
-
 
 /// Create a new transform context.
 ///
@@ -299,7 +295,6 @@ pub unsafe fn xsltFreeTransformContext(ctxt: *mut _xsltTransformContext) {
         libc::free(ctxt as *mut libc::c_void);
     })
 }
-
 
 /// Apply a stylesheet with user control.
 ///
@@ -477,10 +472,6 @@ pub unsafe fn xsltApplyStylesheetUser(
         final_result
     })
 }
-
-
-
-
 
 /// Push a template onto the transform context's template stack (upstream
 /// xsltApplyXSLTTemplate pushes the template into `ctxt->templTab` before
@@ -867,18 +858,23 @@ unsafe fn push_template_params(
             break;
         }
         list = (*cur).next;
-        let passed = variable_name(cur).and_then(|(local, uri)| {
-            params
-                .iter()
-                .rev()
-                .copied()
-                .find(|p| runtime_named(*p, &local, uri.as_deref()))
-        });
+        let plan = plan::of(ctxt, cur);
+        let passed = if params.is_empty() {
+            None
+        } else {
+            variable_name(&plan, cur).and_then(|name| {
+                params
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|p| runtime_named(*p, name.local(), name.uri()))
+            })
+        };
         match passed {
             Some(p) => {
                 runtime::local_variable_push(ctxt, p, runtime::WITH_PARAM_LEVEL);
             }
-            None => process_param(ctxt, cur),
+            None => process_param(ctxt, &plan, cur),
         }
         cur = (*cur).next;
     }
@@ -903,20 +899,39 @@ unsafe fn runtime_named(p: *mut _xsltStackElem, local: &[u8], uri: Option<&[u8]>
 /// # SAFETY
 ///
 /// - `inst` must be a valid element.
-unsafe fn variable_name(inst: *mut _xmlNode) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
-    let raw = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if raw.is_null() {
-        return None;
-    }
-    let qname = std::ffi::CStr::from_ptr(raw.cast::<libc::c_char>())
-        .to_bytes()
-        .to_vec();
-    libc::free(raw as *mut libc::c_void);
-    Some(crate::libxml2::xslt::variables::runtime::expanded_name(
-        inst, &qname,
-    ))
+unsafe fn variable_name(plan: &Plan, inst: *mut _xmlNode) -> Option<&Name> {
+    plan.name(|| {
+        let qname = attribute(inst, c"name")?;
+        let (local, uri) = crate::libxml2::xslt::variables::runtime::expanded_name(inst, &qname);
+        Some(Name::new(&local, uri.as_deref()))
+    })
 }
 
+/// The value of an attribute of an instruction, as xmlGetProp reads it.
+///
+/// # SAFETY
+///
+/// - `inst` must be a valid element.
+unsafe fn attribute(inst: *mut _xmlNode, name: &std::ffi::CStr) -> Option<Vec<u8>> {
+    let value = get_prop(inst, name.as_ptr().cast::<xmlChar>());
+    let bytes = cbytes_of(value)?.to_vec();
+    libc::free(value.cast::<libc::c_void>());
+    Some(bytes)
+}
+
+/// The expression in the attribute `name` of an instruction, or None when it
+/// has none.
+///
+/// # SAFETY
+///
+/// - `inst` must be the valid element `plan` is for.
+unsafe fn expression<'p>(
+    plan: &'p Plan,
+    inst: *mut _xmlNode,
+    name: &std::ffi::CStr,
+) -> Option<&'p plan::Expr> {
+    plan.expr(|| attribute(inst, name))
+}
 
 /// [`apply_templates_to_children`] with the caller's `xsl:with-param`
 /// elements.
@@ -1135,66 +1150,26 @@ pub(crate) unsafe fn process_xslt_instruction(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
 ) -> c_int {
-    let name = get_element_name(inst);
-    match name.as_deref() {
-        Some("apply-templates") => {
-            process_apply_templates(ctxt, inst);
-        }
-        Some("call-template") => {
-            process_call_template(ctxt, inst);
-        }
-        Some("apply-imports") => {
-            process_apply_imports(ctxt, inst);
-        }
-        Some("for-each") => {
-            process_for_each(ctxt, inst);
-        }
-        Some("value-of") => {
-            process_value_of(ctxt, inst);
-        }
-        Some("copy-of") => {
-            process_copy_of(ctxt, inst);
-        }
-        Some("copy") => {
-            process_copy(ctxt, inst);
-        }
-        Some("element") => {
-            process_element(ctxt, inst);
-        }
-        Some("attribute") => {
-            process_attribute(ctxt, inst);
-        }
-        Some("text") => {
-            process_text(ctxt, inst);
-        }
-        Some("comment") => {
-            process_comment(ctxt, inst);
-        }
-        Some("processing-instruction") => {
-            process_pi(ctxt, inst);
-        }
-        Some("number") => {
-            process_number(ctxt, inst);
-        }
-        Some("choose") => {
-            process_choose(ctxt, inst);
-        }
-        Some("when") | Some("otherwise") => {
-            // Only valid inside xsl:choose; ignored here.
-        }
-        Some("if") => {
-            process_if(ctxt, inst);
-        }
-        Some("variable") => {
-            process_variable(ctxt, inst);
-        }
-        Some("param") => {
-            process_param(ctxt, inst);
-        }
-        Some("with-param") => {
-            // Only valid inside call-template/apply-templates; ignored.
-        }
-        Some("sort") => {
+    let plan = plan::of(ctxt, inst);
+    match plan.op {
+        Op::ApplyTemplates => apply_templates(ctxt, &plan, inst),
+        Op::CallTemplate => call_template(ctxt, &plan, inst),
+        Op::ApplyImports => process_apply_imports(ctxt, inst),
+        Op::ForEach => for_each(ctxt, &plan, inst),
+        Op::ValueOf => value_of(ctxt, &plan, inst),
+        Op::CopyOf => copy_of(ctxt, &plan, inst),
+        Op::Copy => process_copy(ctxt, inst),
+        Op::Element => element(ctxt, &plan, inst),
+        Op::Attribute => process_attribute(ctxt, inst),
+        Op::Text => process_text(ctxt, inst),
+        Op::Comment => process_comment(ctxt, inst),
+        Op::Pi => processing_instruction(ctxt, &plan, inst),
+        Op::Number => process_number(ctxt, inst),
+        Op::Choose => process_choose(ctxt, inst),
+        Op::If => run_if(ctxt, &plan, inst),
+        Op::Variable => process_variable(ctxt, &plan, inst),
+        Op::Param => process_param(ctxt, &plan, inst),
+        Op::Sort => {
             // transform.c xsltSort: one that xsl:for-each did not take as
             // its key is an error.
             crate::libxml2::abi::exports_xslt_exec::xsltSort(
@@ -1204,10 +1179,8 @@ pub(crate) unsafe fn process_xslt_instruction(
                 (*inst).psvi,
             );
         }
-        Some("message") => {
-            process_message(ctxt, inst);
-        }
-        Some("document") => {
+        Op::Message => process_message(ctxt, inst),
+        Op::Document => {
             // The abandoned XSLT 1.1 draft's xsl:document, which libxslt
             // keeps: its precomp's function, xsltDocumentElem.
             crate::libxml2::abi::exports_xslt_exec::xsltDocumentElem(
@@ -1217,56 +1190,40 @@ pub(crate) unsafe fn process_xslt_instruction(
                 (*inst).psvi,
             );
         }
-        Some("fallback") => {
-            // Only used when an extension element is unavailable.
-        }
-        Some("output")
-        | Some("decimal-format")
-        | Some("namespace-alias")
-        | Some("attribute-set")
-        | Some("key")
-        | Some("strip-space")
-        | Some("preserve-space")
-        | Some("import")
-        | Some("include")
-        | Some("stylesheet")
-        | Some("transform") => {
-            // Top-level elements: not instructions, ignored in content.
-        }
-        _ => {
-            // Unknown element: may be an EXSLT extension element or a
-            // registered extension element.
-            let ns = get_element_ns(inst);
-            if let Some(ns_uri) = ns {
-                // Check for a registered extension element.
-                let name_ptr = (*inst).name;
-                let ns_cstr = str_to_cstr(&ns_uri);
-                let found = crate::libxml2::xslt::extensions::xsltFindExtElement(
-                    ctxt,
-                    name_ptr,
-                    ns_cstr.as_ptr() as *const xmlChar,
-                );
-                if !found.is_null() {
-                    // UPSTREAM-PARITY: dispatch a registered extension element
-                    // (this branch is reached for non-XSLT-namespace unknown
-                    // elements routed through process_xslt_instruction).
-                    let func: crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction =
-                        core::mem::transmute(found);
-                    func(ctxt, (*ctxt).node, inst, ptr::null_mut());
-                    return 0;
-                }
-            }
-            // Unknown instruction: process fallback children or ignore.
-        }
+        Op::Ignored => {}
+        Op::Unknown => run_unknown(ctxt, inst),
     }
     0
 }
 
-/// Convert a Rust string to a NUL-terminated byte vec.
-fn str_to_cstr(s: &str) -> Vec<u8> {
-    let mut v = s.as_bytes().to_vec();
-    v.push(0);
-    v
+/// An element of the XSLT namespace that is no instruction libxslt knows: a
+/// registered extension element, or an error with no line of its own
+/// (transform.c xsltApplySequenceConstructor).
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+#[cold]
+#[inline(never)]
+unsafe fn run_unknown(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
+    let found = crate::libxml2::xslt::extensions::xsltFindExtElement(
+        ctxt,
+        (*inst).name,
+        (*(*inst).ns).href,
+    );
+    if !found.is_null() {
+        // SAFETY: the registry holds the transform functions of elements.
+        let func = core::mem::transmute::<
+            *mut c_void,
+            crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction,
+        >(found);
+        func(ctxt, (*ctxt).node, inst, ptr::null_mut());
+        return;
+    }
+    let mut msg = b"xsltApplySequenceConstructor: ".to_vec();
+    msg.extend_from_slice(cbytes_of((*inst).name).unwrap_or_default());
+    msg.extend_from_slice(b" was not compiled\n");
+    crate::libxml2::xslt::errors::generic_error_msg(&msg);
 }
 
 /// Evaluate an XPath expression in the current context.
@@ -1305,8 +1262,21 @@ pub(crate) unsafe fn eval_compiled_xpath(
     })
 }
 
-/// Run `eval` on the transformation's XPath context, set up for the
-/// current node and instruction.
+/// Evaluate an expression of the instruction `inst` on the current node: the
+/// XPath object, which the caller frees, or NULL when it failed.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be valid; `inst` a node of its stylesheets.
+unsafe fn eval_object(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    expr: &plan::Expr,
+) -> *mut _xmlXPathObject {
+    eval_at(ctxt, inst, |xpath_ctxt| Some(expr.object(xpath_ctxt))).unwrap_or(ptr::null_mut())
+}
+
+/// [`eval_at`] for the current instruction, giving an object.
 ///
 /// # SAFETY
 ///
@@ -1318,9 +1288,23 @@ unsafe fn eval_in_context(
     if ctxt.is_null() {
         return ptr::null_mut();
     }
+    eval_at(ctxt, (*ctxt).inst, |xpath_ctxt| Some(eval(xpath_ctxt))).unwrap_or(ptr::null_mut())
+}
+
+/// Run `eval` on the transformation's XPath context, set up for the
+/// current node, with the namespaces in scope at `inst`.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be valid; `inst` NULL or a node of its stylesheets.
+unsafe fn eval_at<R>(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    eval: impl FnOnce(*mut _xmlXPathContext) -> Option<R>,
+) -> Option<R> {
     let xpath_ctxt = (*ctxt).xpathCtxt;
     if xpath_ctxt.is_null() {
-        return ptr::null_mut();
+        return None;
     }
     // Set the context node and position on both the C ABI struct and the
     // internal Rust XPathContext (which is what the evaluator actually
@@ -1343,7 +1327,7 @@ unsafe fn eval_in_context(
         (*internal).context_position = (*xpath_ctxt).proximityPosition;
         (*internal).proximity_position = (*xpath_ctxt).proximityPosition;
     }
-    with_in_scope_ns(ctxt, (*ctxt).inst, || eval(xpath_ctxt))
+    with_in_scope_ns(ctxt, inst, || eval(xpath_ctxt))
 }
 
 /// Run `eval` with the XPath context's namespaces as libxslt 1.1.39 sets
@@ -1374,7 +1358,6 @@ pub(crate) unsafe fn with_in_scope_ns<R>(
     if internal.is_null() || node.is_null() {
         return eval();
     }
-    let current = std::mem::take(&mut (*internal).namespaces);
     // Outside any instruction the map holds only the registered namespaces;
     // inside one (a key table built by key(), a variable computed on first
     // use) the registered ones are those the outermost scope found, not the
@@ -1387,14 +1370,9 @@ pub(crate) unsafe fn with_in_scope_ns<R>(
             .find(|(k, _)| *k == key)
             .map(|(_, m)| m.clone())
     });
-    let registered = registered.unwrap_or_else(|| current.clone());
-    register_in_scope_ns(internal, node);
-    for (prefix, uri) in &registered {
-        (*internal)
-            .namespaces
-            .entry(prefix.clone())
-            .or_insert_with(|| uri.clone());
-    }
+    let registered = registered.unwrap_or_else(|| (*internal).namespaces.clone());
+    let during = plan::overlay(plan::namespaces(ctxt, node), &registered);
+    let current = std::mem::replace(&mut (*internal).namespaces, during);
     NS_SCOPES.with(|s| s.borrow_mut().push((key, registered)));
     let ret = eval();
     // Its own, not the last one: a function of PHP's may have suspended its
@@ -1412,51 +1390,8 @@ pub(crate) unsafe fn with_in_scope_ns<R>(
 thread_local! {
     /// The registered namespaces of each XPath context (by address) whose
     /// evaluation is under way, innermost last; see with_in_scope_ns.
-    static NS_SCOPES: core::cell::RefCell<Vec<(usize, std::collections::HashMap<String, String>)>> =
+    static NS_SCOPES: core::cell::RefCell<Vec<(usize, crate::libxml2::xml::xpath::context::NsMap)>> =
         const { core::cell::RefCell::new(Vec::new()) };
-}
-
-/// Register the in-scope namespace declarations of `node` (its own nsDef
-/// chain plus every ancestor's) on the internal XPath context.
-///
-/// # SAFETY
-///
-/// - `internal` must be a valid XPathContext pointer.
-/// - `node` must be a valid node pointer.
-pub(crate) unsafe fn register_in_scope_ns(
-    internal: *mut crate::libxml2::xml::xpath::context::XPathContext,
-    node: *mut _xmlNode,
-) {
-    unsafe {
-        // libxml2 2.9.14 xmlGetNsList: the nsDef lists of `node`'s element
-        // ancestors, the innermost declaration of a prefix winning.
-        let mut cur = node;
-        while !cur.is_null() {
-            if (*cur).type_ == XML_ELEMENT_NODE as c_int {
-                let mut ns = (*cur).nsDef;
-                while !ns.is_null() {
-                    if !(*ns).href.is_null() {
-                        let prefix = if (*ns).prefix.is_null() {
-                            String::new()
-                        } else {
-                            String::from_utf8_lossy(
-                                core::ffi::CStr::from_ptr((*ns).prefix.cast()).to_bytes(),
-                            )
-                            .into_owned()
-                        };
-                        (*internal).namespaces.entry(prefix).or_insert_with(|| {
-                            String::from_utf8_lossy(
-                                core::ffi::CStr::from_ptr((*ns).href.cast()).to_bytes(),
-                            )
-                            .into_owned()
-                        });
-                    }
-                    ns = (*ns).next;
-                }
-            }
-            cur = (*cur).parent;
-        }
-    }
 }
 
 /// Report an XPath evaluation failure the way upstream xsltproc does and
@@ -1475,7 +1410,6 @@ pub(crate) unsafe fn register_in_scope_ns(
 pub(crate) unsafe fn report_xpath_eval_failure(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
-    elem_name: &str,
 ) {
     unsafe {
         // UPSTREAM-PARITY (transform.c xsltValueOf / xsltCopyOf): an XPath
@@ -1490,11 +1424,6 @@ pub(crate) unsafe fn report_xpath_eval_failure(
         // here. The transformation stops (XSLT_STATE_STOPPED, not ERROR —
         // xsltproc exits 10). The element name for the context line comes
         // from the instruction node itself (upstream xsltPrintErrorContext).
-        // xsltIf and xsltChoose stop without a word of their own.
-        if matches!(elem_name, "if" | "when") {
-            (*ctxt).state = XSLT_STATE_STOPPED;
-            return;
-        }
         let style = if ctxt.is_null() {
             ptr::null_mut()
         } else {
@@ -1519,107 +1448,79 @@ pub(crate) unsafe fn process_apply_templates(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
 ) {
-    // transform.c xsltApplyTemplates: the nodes are processed in the mode
-    // of the instruction, its QName split as preproc.c
-    // xsltApplyTemplatesComp splits it (a prefix bound to nothing leaves
-    // the mode without a URI).
-    let (mode, mode_uri) = split_mode_qname(inst);
-    let old_mode = (*ctxt).mode;
-    let old_mode_uri = (*ctxt).modeURI;
-    (*ctxt).mode = mode.as_ref().map_or(ptr::null(), |m| m.as_ptr());
-    (*ctxt).modeURI = mode_uri.as_ref().map_or(ptr::null(), |m| m.as_ptr());
-    apply_templates_in_mode(ctxt, inst);
-    (*ctxt).mode = old_mode;
-    (*ctxt).modeURI = old_mode_uri;
+    apply_templates(ctxt, &plan::of(ctxt, inst), inst);
 }
 
-/// The `mode` of an `xsl:apply-templates`, as its local part and the URI
-/// its prefix is bound to, each NUL-terminated.
-///
-/// # SAFETY
-///
-/// - `inst` must be a valid element.
-unsafe fn split_mode_qname(inst: *mut _xmlNode) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-    split_qname_prop(inst, c"mode")
-}
-
-/// A QName attribute of `inst` as its local part and the URI its prefix
-/// is bound to, each NUL-terminated (the compiler has reported a value
-/// that is no QName or has an unbound prefix: qname_property).
-///
-/// # SAFETY
-///
-/// - `inst` must be a valid element.
-unsafe fn split_qname_prop(
-    inst: *mut _xmlNode,
-    attr: &std::ffi::CStr,
-) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-    let mode = get_prop(inst, attr.as_ptr() as *const xmlChar);
-    if mode.is_null() {
-        return (None, None);
-    }
-    let bytes = std::ffi::CStr::from_ptr(mode as *const c_char)
-        .to_bytes()
-        .to_vec();
-    libc::free(mode as *mut libc::c_void);
-    let nul = |b: &[u8]| {
-        let mut v = b.to_vec();
-        v.push(0);
-        v
-    };
-    match bytes.iter().position(|&c| c == b':') {
-        None => (Some(nul(&bytes)), None),
-        Some(pos) => {
-            let prefix = nul(&bytes[..pos]);
-            let ns = xmlSearchNs((*inst).doc, inst, prefix.as_ptr());
-            let uri = if ns.is_null() || (*ns).href.is_null() {
-                None
-            } else {
-                Some(nul(
-                    std::ffi::CStr::from_ptr((*ns).href as *const c_char).to_bytes()
-                ))
-            };
-            (Some(nul(&bytes[pos + 1..])), uri)
-        }
-    }
-}
-
-/// [`process_apply_templates`] once the mode is set.
+/// [`process_apply_templates`] with the plan of the instruction.
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-unsafe fn apply_templates_in_mode(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
+unsafe fn apply_templates(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
+    // transform.c xsltApplyTemplates: the nodes are processed in the mode
+    // of the instruction, its QName split as preproc.c
+    // xsltApplyTemplatesComp splits it (a prefix bound to nothing leaves
+    // the mode without a URI).
+    let mode = split_qname_prop(plan, inst, c"mode");
+    let old_mode = (*ctxt).mode;
+    let old_mode_uri = (*ctxt).modeURI;
+    (*ctxt).mode = mode.map_or(ptr::null(), Name::local_ptr);
+    (*ctxt).modeURI = mode.map_or(ptr::null(), Name::uri_ptr);
     // with-param children.
     let params = collect_with_params(ctxt, inst);
-    apply_templates_in_mode_with(ctxt, inst, &params);
+    apply_templates_in_mode_with(ctxt, plan, inst, &params);
     free_with_params(params);
+    (*ctxt).mode = old_mode;
+    (*ctxt).modeURI = old_mode_uri;
 }
 
-/// [`apply_templates_in_mode`] with the `xsl:with-param` elements
-/// evaluated.
+/// A QName attribute of `inst` as its local part and the URI its prefix
+/// is bound to (the compiler has reported a value that is no QName or has an
+/// unbound prefix: qname_property).
+///
+/// # SAFETY
+///
+/// - `inst` must be the valid element `plan` is for.
+unsafe fn split_qname_prop<'p>(
+    plan: &'p Plan,
+    inst: *mut _xmlNode,
+    attr: &std::ffi::CStr,
+) -> Option<&'p Name> {
+    plan.name(|| {
+        let bytes = attribute(inst, attr)?;
+        let Some(colon) = bytes.iter().position(|&c| c == b':') else {
+            return Some(Name::new(&bytes, None));
+        };
+        let mut prefix = bytes[..colon].to_vec();
+        prefix.push(0);
+        let ns = xmlSearchNs((*inst).doc, inst, prefix.as_ptr());
+        let uri = if ns.is_null() {
+            None
+        } else {
+            cbytes_of((*ns).href)
+        };
+        Some(Name::new(&bytes[colon + 1..], uri))
+    })
+}
+
+/// [`process_apply_templates`] once the mode is set and the `xsl:with-param`
+/// elements are evaluated.
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
 unsafe fn apply_templates_in_mode_with(
     ctxt: *mut _xsltTransformContext,
+    plan: &Plan,
     inst: *mut _xmlNode,
     params: &[*mut _xsltStackElem],
 ) {
-    // select attribute (default: all children).
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-
-    let obj = if !select.is_null() {
-        eval_xpath(ctxt, select)
-    } else {
+    let obj = match expression(plan, inst, c"select") {
+        Some(select) => eval_object(ctxt, inst, select),
         // Default select: "node()" — all children.
         // Build a node-set from children.
-        build_child_node_set(ctxt)
+        None => build_child_node_set(ctxt),
     };
-    if !select.is_null() {
-        libc::free(select as *mut libc::c_void);
-    }
     // transform.c xsltApplyTemplates (1.1.39): a select that fails, or
     // gives no node-set, is an error that stops the transformation.
     if obj.is_null() {
@@ -1761,7 +1662,6 @@ unsafe fn apply_templates_in_mode_with(
     xmlXPathFreeObject(obj);
 }
 
-
 /// Build a node-set from the children of the current node.
 ///
 /// # SAFETY
@@ -1798,7 +1698,7 @@ fn xmlMalloc_zero_obj() -> *mut _xmlXPathObject {
         as *mut _xmlXPathObject
 }
 
-/// Append a node to a node-set.
+/// Append a node, which it does not have yet, to a node-set.
 ///
 /// # SAFETY
 ///
@@ -1806,14 +1706,6 @@ fn xmlMalloc_zero_obj() -> *mut _xmlXPathObject {
 unsafe fn append_to_node_set(ns: *mut _xmlNodeSet, node: *mut _xmlNode) {
     if ns.is_null() || node.is_null() {
         return;
-    }
-    // Deduplicate.
-    let mut i = 0;
-    while i < (*ns).nodeNr {
-        if *(*ns).nodeTab.offset(i as isize) == node {
-            return;
-        }
-        i += 1;
     }
     if (*ns).nodeNr >= (*ns).nodeMax {
         let new_max = if (*ns).nodeMax == 0 {
@@ -1885,19 +1777,13 @@ pub(crate) unsafe fn evaluate_with_param(
 ) -> *mut _xsltStackElem {
     // variables.c xsltParseStylesheetCallerParam: built as a variable is,
     // its value computed in the caller's scope.
-    let Some((local, uri)) = variable_name(inst) else {
+    let plan = plan::of(ctxt, inst);
+    let Some(name) = variable_name(&plan, inst) else {
         return ptr::null_mut();
     };
     // comp type marker for the xsltDebug variable dump (extra.c reads
     // cur->comp->type): a with-param prints its bare name.
-    build_variable(
-        ctxt,
-        inst,
-        &local,
-        uri.as_deref(),
-        &XSLT_COMP_TYPE_WITHPARAM,
-        2,
-    )
+    build_variable(ctxt, &plan, inst, name, &XSLT_COMP_TYPE_WITHPARAM, 2)
 }
 
 /// A parameter of a `func:function` with its default (functions.c calls
@@ -1910,14 +1796,15 @@ pub(crate) unsafe fn evaluate_function_param(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
 ) -> *mut _xsltStackElem {
-    let Some((local, uri)) = variable_name(inst) else {
+    let plan = plan::of(ctxt, inst);
+    let Some(name) = variable_name(&plan, inst) else {
         return ptr::null_mut();
     };
-    build_variable(ctxt, inst, &local, uri.as_deref(), &XSLT_COMP_TYPE_PARAM, 2)
+    build_variable(ctxt, &plan, inst, name, &XSLT_COMP_TYPE_PARAM, 2)
 }
 
 /// variables.c xsltBuildVariable and xsltEvalVariable: a stack element
-/// named (`local`, `uri`) for `inst`, its value its `select` evaluated on
+/// named `name` for `inst`, its value its `select` evaluated on
 /// the current node with the namespaces in scope at `inst`, else its
 /// content as a result tree fragment, else the empty string. A select
 /// that fails is "Failed to evaluate the expression of variable '%s'.",
@@ -1928,9 +1815,9 @@ pub(crate) unsafe fn evaluate_function_param(
 /// - All pointers must be valid.
 unsafe fn build_variable(
     ctxt: *mut _xsltTransformContext,
+    plan: &Plan,
     inst: *mut _xmlNode,
-    local: &[u8],
-    uri: Option<&[u8]>,
+    name: &Name,
     comp: &'static c_int,
     flags: c_int,
 ) -> *mut _xsltStackElem {
@@ -1938,23 +1825,22 @@ unsafe fn build_variable(
     if var.is_null() {
         return var;
     }
-    (*var).name = crate::libxml2::xslt::variables::runtime::dup(local);
-    (*var).nameURI = uri.map_or(ptr::null(), |u| {
+    (*var).name = crate::libxml2::xslt::variables::runtime::dup(name.local());
+    (*var).nameURI = name.uri().map_or(ptr::null(), |u| {
         crate::libxml2::xslt::variables::runtime::dup(u).cast_const()
     });
     (*var).flags = flags | 4; // INTERNAL: the stack owns the strings.
     (*var).comp = comp as *const c_int as *mut c_void;
     (*var).computed = 1;
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-    if !select.is_null() {
-        (*var).select = select;
+    if let Some(select) = expression(plan, inst, c"select") {
+        (*var).select = crate::libxml2::xml::string::xml_strdup(select.text());
         let saved_inst = (*ctxt).inst;
         (*ctxt).inst = inst;
-        let obj = eval_xpath(ctxt, select);
+        let obj = eval_object(ctxt, inst, select);
         (*ctxt).inst = saved_inst;
         if obj.is_null() {
             let mut m = b"Failed to evaluate the expression of variable '".to_vec();
-            m.extend_from_slice(local);
+            m.extend_from_slice(name.local());
             m.extend_from_slice(b"'.\n");
             crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
             (*ctxt).state = XSLT_STATE_STOPPED;
@@ -2000,27 +1886,34 @@ pub(crate) unsafe fn eval_content_fragment(
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-#[allow(clippy::while_immutable_condition)]
 pub(crate) unsafe fn process_call_template(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
+    call_template(ctxt, &plan::of(ctxt, inst), inst);
+}
+
+/// [`process_call_template`] with the plan of the instruction.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn call_template(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
     // xsltCallTemplate: the template named by the QName, in import
     // precedence.
-    let (Some(name), uri) = split_qname_prop(inst, c"name") else {
+    let Some(name) = split_qname_prop(plan, inst, c"name") else {
         return;
     };
     let templ = crate::libxml2::abi::exports_xslt_apply::xsltFindTemplate(
         ctxt,
-        name.as_ptr(),
-        uri.as_ref().map_or(ptr::null(), |u| u.as_ptr()),
+        name.local_ptr(),
+        name.uri_ptr(),
     );
     if templ.is_null() {
-        let local = &name[..name.len() - 1];
         let mut m = b"The called template '".to_vec();
-        if let Some(uri) = &uri {
+        if let Some(uri) = name.uri() {
             m.push(b'{');
-            m.extend_from_slice(&uri[..uri.len() - 1]);
+            m.extend_from_slice(uri);
             m.push(b'}');
         }
-        m.extend_from_slice(local);
+        m.extend_from_slice(name.local());
         m.extend_from_slice(b"' was not found.\n");
         crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
         return;
@@ -2071,12 +1964,19 @@ pub(crate) unsafe fn process_apply_imports(ctxt: *mut _xsltTransformContext, ins
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-    if select.is_null() {
+    for_each(ctxt, &plan::of(ctxt, inst), inst);
+}
+
+/// [`process_for_each`] with the plan of the instruction.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn for_each(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
+    let Some(select) = expression(plan, inst, c"select") else {
         return;
-    }
-    let obj = eval_xpath(ctxt, select);
-    libc::free(select as *mut libc::c_void);
+    };
+    let obj = eval_object(ctxt, inst, select);
     // transform.c xsltForEach (1.1.39): a select that fails, or gives no
     // node-set, is a transformation error; the failure also stops it.
     if obj.is_null() {
@@ -2319,35 +2219,43 @@ unsafe fn find_sort_children(
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_value_of(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-    if select.is_null() {
+    value_of(ctxt, &plan::of(ctxt, inst), inst);
+}
+
+/// [`process_value_of`] with the plan of the instruction.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn value_of(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
+    let Some(select) = expression(plan, inst, c"select") else {
         return;
-    }
-    let obj = eval_xpath(ctxt, select);
-    libc::free(select as *mut libc::c_void);
-    if obj.is_null() {
+    };
+    // preproc.c xsltValueOfComp: disable-output-escaping, read as
+    // xsltGetCNsProp reads it.
+    let noescape = plan.flag(|| {
+        super::compiler::xslt_cns_prop(inst, c"disable-output-escaping")
+            .is_some_and(|v| v == b"yes")
+    });
+    // The value goes to the result from where it is: what is written is no
+    // part of any tree the expression reads.
+    let done = eval_at(ctxt, inst, |xpath_ctxt| {
+        select.string(xpath_ctxt, |value| {
+            // UPSTREAM-PARITY (transform.c xsltValueOf 1.1.45): the string value
+            // is copied into the result only when it is non-empty
+            // (`if (value[0] != 0)`); an empty value-of must NOT create an empty
+            // text node, otherwise an otherwise-empty element would serialize
+            // as `<out></out>` instead of the oracle's `<out/>`.
+            if !value.is_empty() {
+                copy_text_bytes(ctxt, value, noescape);
+            }
+        })
+    });
+    if done.is_none() {
         // UPSTREAM-PARITY: an XPath evaluation failure in xsl:value-of is a
         // fatal transform error (xsltValueOf -> "XPath evaluation returned
         // no result.", exit 10).
-        report_xpath_eval_failure(ctxt, inst, "value-of");
-        return;
-    }
-    let strv = xmlXPathCastToString(obj);
-    xmlXPathFreeObject(obj);
-    if !strv.is_null() {
-        // UPSTREAM-PARITY (transform.c xsltValueOf 1.1.45): the string value
-        // is copied into the result only when it is non-empty
-        // (`if (value[0] != 0)`); an empty value-of must NOT create an empty
-        // text node, otherwise an otherwise-empty element would serialize
-        // as `<out></out>` instead of the oracle's `<out/>`.
-        if *strv != 0 {
-            // preproc.c xsltValueOfComp: disable-output-escaping, read as
-            // xsltGetCNsProp reads it.
-            let noescape = super::compiler::xslt_cns_prop(inst, c"disable-output-escaping")
-                .is_some_and(|v| v == b"yes");
-            copy_text_string(ctxt, strv, noescape);
-        }
-        libc::free(strv as *mut libc::c_void);
+        report_xpath_eval_failure(ctxt, inst);
     }
 }
 
@@ -2357,12 +2265,19 @@ pub(crate) unsafe fn process_value_of(ctxt: *mut _xsltTransformContext, inst: *m
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_copy_of(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let select = get_prop(inst, c"select".as_ptr() as *const xmlChar);
-    if select.is_null() {
+    copy_of(ctxt, &plan::of(ctxt, inst), inst);
+}
+
+/// [`process_copy_of`] with the plan of the instruction.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn copy_of(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
+    let Some(select) = expression(plan, inst, c"select") else {
         return;
-    }
-    let obj = eval_xpath(ctxt, select);
-    libc::free(select as *mut libc::c_void);
+    };
+    let obj = eval_object(ctxt, inst, select);
     if obj.is_null() {
         // xsltCopyOf adds nothing to what the evaluation said.
         (*ctxt).state = XSLT_STATE_STOPPED;
@@ -3073,16 +2988,23 @@ pub(crate) unsafe fn copy_text_string(
     content: *const xmlChar,
     noescape: bool,
 ) {
+    if let Some(content) = cbytes_of(content) {
+        copy_text_bytes(ctxt, content, noescape);
+    }
+}
+
+/// [`copy_text_string`] for a string without a terminator.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be valid; `content` is no part of the result tree.
+unsafe fn copy_text_bytes(ctxt: *mut _xsltTransformContext, content: &[u8], noescape: bool) {
     let insert = (*ctxt).insert;
-    if insert.is_null() || content.is_null() {
+    if insert.is_null() {
         return;
     }
-    let copy = crate::libxml2::abi::exports_xslt_avt::xsltCopyTextString(
-        ctxt,
-        insert,
-        content,
-        c_int::from(noescape),
-    );
+    let copy =
+        crate::libxml2::abi::exports_xslt_avt::copy_text_bytes(ctxt, insert, content, noescape);
     if !copy.is_null() && (*copy).doc.is_null() {
         (*copy).doc = result_doc(insert);
     }
@@ -3353,33 +3275,56 @@ pub(crate) unsafe fn process_copy(ctxt: *mut _xsltTransformContext, inst: *mut _
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let name_attr = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name_attr.is_null() {
+    element(ctxt, &plan::of(ctxt, inst), inst);
+}
+
+/// Whether an `xsl:element` is one that is skipped, content and all
+/// (preproc.c xsltElementComp): its name is a static QName whose prefix
+/// begins with "xml", in any case.
+///
+/// # SAFETY
+///
+/// - `inst` must be a valid element.
+unsafe fn has_reserved_name(inst: *mut _xmlNode) -> bool {
+    let Some(mut name) = attribute(inst, c"name") else {
+        return false;
+    };
+    if name.contains(&b'{')
+        || !name
+            .iter()
+            .position(|&b| b == b':')
+            .is_some_and(|at| at >= 3)
+    {
+        return false;
+    }
+    name.push(0);
+    name[..3].eq_ignore_ascii_case(b"xml")
+        && crate::libxml2::xml::validation::validate_qname(name.as_ptr(), 0) == 0
+}
+
+/// [`process_element`] with the plan of the instruction.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn element(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
+    if plan.flag(|| has_reserved_name(inst)) {
         return;
     }
-    // preproc.c xsltElementComp: a static QName whose prefix begins with
-    // "xml", in any case, marks the instruction to be skipped, content and
-    // all.
-    {
-        let name = core::ffi::CStr::from_ptr(name_attr.cast()).to_bytes();
-        if !name.contains(&b'{')
-            && crate::libxml2::xml::validation::validate_qname(name_attr, 0) == 0
-        {
-            if let Some(colon) = name.iter().position(|&b| b == b':') {
-                if colon > 0
-                    && name.len() >= 3
-                    && name[..3].eq_ignore_ascii_case(b"xml")
-                    && colon >= 3
-                {
-                    libc::free(name_attr as *mut libc::c_void);
-                    return;
-                }
-            }
-        }
-    }
-    // Evaluate the name attribute (it may be an AVT).
-    let name_str = eval_avt(ctxt, name_attr);
-    libc::free(name_attr as *mut libc::c_void);
+    // The name attribute (it may be an AVT).
+    let name = plan.avt(|| attribute(inst, c"name").map(|v| Avt::unless_static(&v)));
+    let Some(name) = name else {
+        return;
+    };
+    let Some(name) = eval_pieces(ctxt, name, inst) else {
+        instruction_error(
+            ctxt,
+            inst,
+            "xsl:element: The attribute 'name' is missing.\n",
+        );
+        return;
+    };
+    let name_str = crate::libxml2::xml::string::bytes_to_xmlstr(&name);
     if name_str.is_null() {
         return;
     }
@@ -3393,15 +3338,13 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
         );
     }
     // Check for the namespace attribute.
-    let ns_attr = get_prop(inst, c"namespace".as_ptr() as *const xmlChar);
-    let had_ns_attr = !ns_attr.is_null();
-    let ns_str = if !ns_attr.is_null() {
-        let v = eval_avt(ctxt, ns_attr);
-        libc::free(ns_attr as *mut libc::c_void);
-        v
-    } else {
-        ptr::null_mut()
-    };
+    let ns_attr = attribute(inst, c"namespace");
+    let had_ns_attr = ns_attr.is_some();
+    let ns_str = ns_attr
+        .and_then(|v| eval_pieces(ctxt, &Avt::unless_static(&v), inst))
+        .map_or(ptr::null_mut(), |v| {
+            crate::libxml2::xml::string::bytes_to_xmlstr(&v)
+        });
     // Resolve the namespace name (upstream xsltElement): the `namespace`
     // attribute (AVT, may be empty = no namespace); when ABSENT, the QName
     // is expanded using the namespace declarations in effect for the
@@ -3448,7 +3391,19 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
             // Resolve the QName prefix in the instruction's namespace scope.
             let ns =
                 crate::libxml2::abi::exports_xml2::xmlSearchNs((*inst).doc, inst, qname_prefix);
-            if !ns.is_null() && !(*ns).href.is_null() && *(*ns).href != 0 {
+            if ns.is_null() {
+                // xsltElement goes on without a namespace.
+                let name = core::ffi::CStr::from_ptr(name_str.cast()).to_string_lossy();
+                instruction_error(
+                    ctxt,
+                    inst,
+                    &format!(
+                        "xsl:element: The QName '{name}' has no namespace binding in scope in \
+                         the stylesheet; this is an error, since the namespace was not \
+                         specified by the instruction itself.\n"
+                    ),
+                );
+            } else if !(*ns).href.is_null() && *(*ns).href != 0 {
                 borrowed_href = (*ns).href;
             }
         } else {
@@ -3516,26 +3471,16 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
     // transform.c xsltElement: the use-attribute-sets first (an attribute
     // value template, as preproc.c xsltElementComp reads it), then the
     // content.
-    let use_sets = get_prop(inst, c"use-attribute-sets".as_ptr() as *const xmlChar);
-    if !use_sets.is_null() {
-        let has_brace = !libc::strchr(use_sets as *const libc::c_char, b'{' as c_int).is_null();
-        let value = if has_brace {
-            eval_avt(ctxt, use_sets)
-        } else {
-            use_sets
-        };
-        if !value.is_null() {
+    if let Some(sets) = attribute(inst, c"use-attribute-sets") {
+        if let Some(mut sets) = eval_pieces(ctxt, &Avt::unless_static(&sets), inst) {
+            sets.push(0);
             crate::libxml2::xslt::attributes::xslt_apply_attribute_set(
                 ctxt,
                 (*ctxt).node,
                 inst,
-                value,
+                sets.as_ptr(),
             );
-            if has_brace {
-                xmlFreeImpl(value as *mut c_void);
-            }
         }
-        libc::free(use_sets as *mut libc::c_void);
     }
     execute_content(ctxt, (*inst).children);
     (*ctxt).insert = saved_insert;
@@ -3688,16 +3633,29 @@ pub(crate) unsafe fn process_comment(ctxt: *mut _xsltTransformContext, inst: *mu
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_pi(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let name_attr = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name_attr.is_null() {
-        return;
-    }
+    processing_instruction(ctxt, &plan::of(ctxt, inst), inst);
+}
+
+/// [`process_pi`] with the plan of the instruction.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn processing_instruction(
+    ctxt: *mut _xsltTransformContext,
+    plan: &Plan,
+    inst: *mut _xmlNode,
+) {
     // The name attribute may be an AVT (XSLT 1.0 §7.6.2).
-    let name_str = eval_avt(ctxt, name_attr);
-    libc::free(name_attr as *mut libc::c_void);
-    if name_str.is_null() {
+    let name = plan.avt(|| attribute(inst, c"name").map(|v| Avt::unless_static(&v)));
+    let Some(name) = name else {
         return;
-    }
+    };
+    let Some(mut name) = eval_pieces(ctxt, name, inst) else {
+        instruction_error(ctxt, inst, "xsl:processing-instruction : name is missing\n");
+        return;
+    };
+    name.push(0);
     let content = eval_template_string(ctxt, inst);
     let closes = !content.is_null()
         && core::ffi::CStr::from_ptr(content.cast())
@@ -3711,12 +3669,11 @@ pub(crate) unsafe fn process_pi(ctxt: *mut _xsltTransformContext, inst: *mut _xm
             "xsl:processing-instruction: '?>' not allowed within PI content\n",
         );
     } else {
-        append_pi_node(ctxt, name_str, content);
+        append_pi_node(ctxt, name.as_ptr(), content);
     }
     if !content.is_null() {
         libc::free(content as *mut libc::c_void);
     }
-    xmlFreeImpl(name_str as *mut c_void);
 }
 
 /// Process `xsl:number` on the current node (transform.c xsltNumber).
@@ -3734,7 +3691,7 @@ pub(crate) unsafe fn process_number(ctxt: *mut _xsltTransformContext, inst: *mut
 /// - number → true iff non-zero and not NaN
 /// - string → true iff non-empty
 /// - boolean → itself
-unsafe fn xpath_obj_boolean(obj: *mut _xmlXPathObject) -> bool {
+pub(super) unsafe fn xpath_obj_boolean(obj: *mut _xmlXPathObject) -> bool {
     if obj.is_null() {
         return false;
     }
@@ -3781,17 +3738,15 @@ pub(crate) unsafe fn process_choose(ctxt: *mut _xsltTransformContext, inst: *mut
     while !child.is_null() {
         let next = (*child).next;
         if is_xslt_element(child, "when") {
-            let test = get_prop(child, c"test".as_ptr() as *const xmlChar);
-            if !test.is_null() {
-                let obj = eval_xpath(ctxt, test);
-                libc::free(test as *mut libc::c_void);
-                if obj.is_null() {
-                    report_xpath_eval_failure(ctxt, child, "when");
+            let plan = plan::of(ctxt, child);
+            if let Some(test) = expression(&plan, child, c"test") {
+                // xsltChoose stops without a word of its own.
+                let Some(holds) = eval_at(ctxt, child, |xpath_ctxt| test.boolean(xpath_ctxt))
+                else {
+                    (*ctxt).state = XSLT_STATE_STOPPED;
                     return;
-                }
-                let truthy = xpath_obj_boolean(obj);
-                xmlXPathFreeObject(obj);
-                if truthy {
+                };
+                if holds {
                     execute_content(ctxt, (*child).children);
                     executed = true;
                     break;
@@ -3816,23 +3771,25 @@ unsafe fn instruction_error(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNod
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_if(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
-    let test = get_prop(inst, c"test".as_ptr() as *const xmlChar);
-    if test.is_null() {
+    run_if(ctxt, &plan::of(ctxt, inst), inst);
+}
+
+/// [`process_if`] with the plan of the instruction.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn run_if(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
+    let Some(test) = expression(plan, inst, c"test") else {
         return;
-    }
-    let obj = eval_xpath(ctxt, test);
-    libc::free(test as *mut libc::c_void);
-    if obj.is_null() {
-        report_xpath_eval_failure(ctxt, inst, "if");
-        return;
-    }
-    // XPath 1.0 boolean conversion (§4.3): the test may be a node-set
-    // (e.g. `test="author"`), number, or string — `boolval` alone is only
-    // valid for boolean objects.
-    let truthy = xpath_obj_boolean(obj);
-    xmlXPathFreeObject(obj);
-    if truthy {
-        execute_content(ctxt, (*inst).children);
+    };
+    match eval_at(ctxt, inst, |xpath_ctxt| test.boolean(xpath_ctxt)) {
+        Some(true) => {
+            execute_content(ctxt, (*inst).children);
+        }
+        Some(false) => {}
+        // xsltIf stops without a word of its own.
+        None => (*ctxt).state = XSLT_STATE_STOPPED,
     }
 }
 
@@ -3841,31 +3798,24 @@ pub(crate) unsafe fn process_if(ctxt: *mut _xsltTransformContext, inst: *mut _xm
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-pub(crate) unsafe fn process_variable(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
+unsafe fn process_variable(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
     use crate::libxml2::xslt::variables::runtime;
     // variables.c xsltRegisterVariable: a variable may not share its name
     // with one in scope in the template, except a caller's parameter.
-    let Some((local, uri)) = variable_name(inst) else {
+    let Some(name) = variable_name(plan, inst) else {
         return;
     };
-    let present = runtime::check_stack_elem(ctxt, &local, uri.as_deref());
+    let present = runtime::check_stack_elem(ctxt, name.local(), name.uri());
     if present != 0 && present != 3 {
         let mut m = b"XSLT-variable: Redefinition of variable '".to_vec();
-        m.extend_from_slice(&local);
+        m.extend_from_slice(name.local());
         m.extend_from_slice(b"'.\n");
         crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
         return;
     }
     // comp type marker for the xsltDebug variable dump: an xsl:variable
     // prints "var".
-    let var = build_variable(
-        ctxt,
-        inst,
-        &local,
-        uri.as_deref(),
-        &XSLT_COMP_TYPE_VARIABLE,
-        0,
-    );
+    let var = build_variable(ctxt, plan, inst, name, &XSLT_COMP_TYPE_VARIABLE, 0);
     if !var.is_null() {
         runtime::local_variable_push(ctxt, var, 0);
     }
@@ -3877,16 +3827,16 @@ pub(crate) unsafe fn process_variable(ctxt: *mut _xsltTransformContext, inst: *m
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-pub(crate) unsafe fn process_param(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
+unsafe fn process_param(ctxt: *mut _xsltTransformContext, plan: &Plan, inst: *mut _xmlNode) {
     use crate::libxml2::xslt::variables::runtime;
-    let Some((local, uri)) = variable_name(inst) else {
+    let Some(name) = variable_name(plan, inst) else {
         return;
     };
-    let present = runtime::check_stack_elem(ctxt, &local, uri.as_deref());
+    let present = runtime::check_stack_elem(ctxt, name.local(), name.uri());
     if present != 0 {
         if present == 1 || present == 2 {
             let mut m = b"XSLT-param: Redefinition of parameter '".to_vec();
-            m.extend_from_slice(&local);
+            m.extend_from_slice(name.local());
             m.extend_from_slice(b"'.\n");
             crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, &m);
         }
@@ -3894,7 +3844,7 @@ pub(crate) unsafe fn process_param(ctxt: *mut _xsltTransformContext, inst: *mut 
     }
     // comp type marker for the xsltDebug variable dump: an xsl:param prints
     // "param".
-    let var = build_variable(ctxt, inst, &local, uri.as_deref(), &XSLT_COMP_TYPE_PARAM, 2);
+    let var = build_variable(ctxt, plan, inst, name, &XSLT_COMP_TYPE_PARAM, 2);
     if !var.is_null() {
         runtime::local_variable_push(ctxt, var, 0);
     }
@@ -3941,81 +3891,105 @@ pub(crate) unsafe fn process_message(ctxt: *mut _xsltTransformContext, inst: *mu
     }
 }
 
-/// Evaluate an attribute value template (AVT) per XSLT 1.0 §7.6.2.
+/// Evaluate an attribute value template of the instruction `inst` (templates.c
+/// xsltAttrTemplateValueProcessNode): `{{` and `}}` are braces, `{expr}` is
+/// the string value of the expression, with the namespaces in scope at
+/// `inst`; an unmatched brace is an error and stands for itself.
 ///
-/// - `{{` and `}}` escape to literal `{` / `}`.
-/// - `{expr}` evaluates `expr` as an XPath expression and substitutes its
-///   string value.
-/// - An unmatched `{` is copied literally (upstream `xsltEvalAttrValueTemplate`
-///   keeps malformed templates verbatim).
+/// Returns a string the caller frees with `xmlFree`; NULL for a template
+/// that gave nothing at all (it is empty, or every expression in it failed).
 ///
 /// # SAFETY
 ///
-/// - `ctxt` must be a valid transform context.
+/// - `ctxt` must be a valid transform context; `inst` a node of its
+///   stylesheets.
 /// - `value` must be NULL or a valid NUL-terminated C string.
-///
-/// Returns a heap-allocated NUL-terminated string; the caller frees it with
-/// `xmlFree`. Returns NULL only on allocation failure.
 pub(crate) unsafe fn eval_avt(
     ctxt: *mut _xsltTransformContext,
     value: *const xmlChar,
+    inst: *mut _xmlNode,
 ) -> *mut xmlChar {
-    if value.is_null() {
+    let Some(value) = cbytes_of(value) else {
         return ptr::null_mut();
-    }
-    let bytes = core::ffi::CStr::from_ptr(value.cast()).to_bytes();
-    let mut out: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'{' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                out.push(b'{');
-                i += 2;
-                continue;
-            }
-            // Find the closing brace of the embedded XPath expression.
-            if let Some(rel) = bytes[i + 1..].iter().position(|c| *c == b'}') {
-                let close = i + 1 + rel;
-                let expr_bytes = &bytes[i + 1..close];
-                let expr_c = crate::libxml2::xml::string::bytes_to_xmlstr(expr_bytes);
-                if !expr_c.is_null() {
-                    let obj = eval_xpath(ctxt, expr_c);
-                    xmlFreeImpl(expr_c as *mut c_void);
-                    if !obj.is_null() {
-                        let strv = xmlXPathCastToString(obj);
-                        xmlXPathFreeObject(obj);
-                        if !strv.is_null() {
-                            out.extend_from_slice(core::ffi::CStr::from_ptr(strv.cast()).to_bytes());
-                            xmlFreeImpl(strv as *mut c_void);
-                        }
-                    } else {
-                        report_xpath_eval_failure(ctxt, (*ctxt).inst, "attribute-value-template");
-                        return ptr::null_mut();
-                    }
+    };
+    eval_pieces(ctxt, &Avt::new(value), inst).map_or(ptr::null_mut(), |v| {
+        crate::libxml2::xml::string::bytes_to_xmlstr(&v)
+    })
+}
+
+/// [`eval_avt`] for a template taken apart already, as bytes. An expression
+/// that fails stops the transformation (xsltEvalXPathStringNs), and the rest
+/// is evaluated all the same.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be valid; `inst` a node of its stylesheets.
+pub(crate) unsafe fn eval_pieces(
+    ctxt: *mut _xsltTransformContext,
+    avt: &Avt,
+    inst: *mut _xmlNode,
+) -> Option<Vec<u8>> {
+    let mut out: Option<Vec<u8>> = None;
+    for piece in &avt.0 {
+        match piece {
+            Piece::Text(text) => out.get_or_insert_with(Vec::new).extend_from_slice(text),
+            Piece::Expr(expr) => {
+                let done = eval_at(ctxt, inst, |xpath_ctxt| {
+                    expr.string(xpath_ctxt, |value| {
+                        out.get_or_insert_with(Vec::new).extend_from_slice(value);
+                    })
+                });
+                if done.is_none() {
+                    (*ctxt).state = XSLT_STATE_STOPPED;
                 }
-                i = close + 1;
-                continue;
             }
-            // No closing brace: literal '{'.
-            out.push(b'{');
-            i += 1;
-            continue;
+            Piece::Unmatched(brace) => instruction_error(
+                ctxt,
+                inst,
+                &format!(
+                    "xsltAttrTemplateValueProcessNode: unmatched '{}'\n",
+                    char::from(*brace)
+                ),
+            ),
         }
-        if b == b'}' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'}' {
-                out.push(b'}');
-                i += 2;
-                continue;
-            }
-            out.push(b'}');
-            i += 1;
-            continue;
-        }
-        out.push(b);
-        i += 1;
     }
-    crate::libxml2::xml::string::bytes_to_xmlstr(&out)
+    out
+}
+
+/// Evaluate the template `attr`, an attribute of a literal result element,
+/// has as its value (attrvt.c xsltEvalAVT): None for one without any piece,
+/// or when an expression failed, which stops the transformation.
+///
+/// # SAFETY
+///
+/// - `ctxt` and `attr` must be valid, `value` the text of `attr`.
+pub(crate) unsafe fn eval_literal_avt(
+    ctxt: *mut _xsltTransformContext,
+    attr: *mut _xmlAttr,
+    value: *const xmlChar,
+) -> Option<Vec<u8>> {
+    let plan = plan::of(ctxt, attr.cast::<_xmlNode>());
+    let avt = plan.avt(|| cbytes_of(value).map(Avt::literal))?;
+    if avt.0.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for piece in &avt.0 {
+        match piece {
+            Piece::Text(text) => out.extend_from_slice(text),
+            Piece::Expr(expr) => {
+                let done = eval_at(ctxt, (*attr).parent, |xpath_ctxt| {
+                    expr.string(xpath_ctxt, |value| out.extend_from_slice(value))
+                });
+                if done.is_none() {
+                    (*ctxt).state = XSLT_STATE_STOPPED;
+                    return None;
+                }
+            }
+            Piece::Unmatched(_) => {}
+        }
+    }
+    Some(out)
 }
 
 /// Process a literal result element, as the literal result element branch
@@ -4153,8 +4127,8 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
     use crate::libxml2::xml::xpath::types::{NodeSet, XPathValue};
 
     // The XPath 1.0 core function library (count, string, substring, concat,
-    // …) is served by the static lookup_core_function table (Phase 16.5.9);
-    // only the XSLT/EXSLT additions below are registered into the context map.
+    // …) is called directly by the compiled expressions (lower.rs); only the
+    // XSLT/EXSLT additions below are registered into the context map.
 
     // document() — loads an external document (first argument) and returns
     // its root node-set.
@@ -4222,6 +4196,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         let local_c = nul(&local);
         let uri_c = uri.as_deref().map(nul);
         let mut out: Vec<*mut _xmlNode> = Vec::new();
+        let several = values.len() > 1;
         for value in values {
             let value_c = nul(value.as_bytes());
             // SAFETY: tctxt is the live transform context; the strings are
@@ -4239,6 +4214,10 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
                     &mut out,
                 );
             }
+        }
+        if several {
+            let mut seen = std::collections::HashSet::with_capacity(out.len());
+            out.retain(|n| seen.insert(*n));
         }
         let mut set = NodeSet::new();
         for n in out {
@@ -4489,7 +4468,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         let available = match split_qname2(&qname) {
             None => {
                 ctx.functions.contains_key(qname.as_str())
-                    || crate::libxml2::xml::xpath::functions::lookup_core_function(&qname).is_some()
+                    || crate::libxml2::xml::xpath::functions::is_core_function(&qname)
             }
             Some((prefix, local)) => {
                 match qname_prefix_uri(ctx, tctxt, "function-available", prefix) {
@@ -4497,8 +4476,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
                     // namespace, as xmlXPathFunctionLookupNS(name, NULL) does.
                     None => {
                         ctx.functions.contains_key(local)
-                            || crate::libxml2::xml::xpath::functions::lookup_core_function(local)
-                                .is_some()
+                            || crate::libxml2::xml::xpath::functions::is_core_function(local)
                     }
                     Some(uri) => {
                         let (local_c, uri_c) = (nul_terminated(local), nul_terminated(&uri));
@@ -4590,7 +4568,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         let href_str = if prefix == "xml" {
             "http://www.w3.org/XML/1998/namespace".to_string()
         } else {
-            ctx.namespaces.get(prefix)?.clone()
+            ctx.namespaces.get(prefix)?.to_owned()
         };
         let local_c = crate::libxml2::xml::string::bytes_to_xmlstr(local.as_bytes());
         let href_c = crate::libxml2::xml::string::bytes_to_xmlstr(href_str.as_bytes());
@@ -4620,8 +4598,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         }
         // SAFETY: fnptr was stored by xsltRegisterExtFunction as the C
         // xmlXPathFunction callback.
-        let f: Option<unsafe fn(*mut c_void, c_int)> =
-            unsafe { std::mem::transmute(fnptr) };
+        let f: Option<unsafe fn(*mut c_void, c_int)> = unsafe { std::mem::transmute(fnptr) };
         let tctxt_addr = tctxt as usize;
         let local_owned = local.to_string();
         let href_owned = href_str.clone();
@@ -4691,7 +4668,7 @@ fn qname_prefix_uri(
     if prefix == "xml" {
         return Some("http://www.w3.org/XML/1998/namespace".to_string());
     }
-    let uri = ctx.namespaces.get(prefix).cloned();
+    let uri = ctx.namespaces.get(prefix).map(str::to_owned);
     if uri.is_none() {
         let msg = format!("{fname}() : prefix {prefix} is not bound\n");
         crate::libxml2::xslt::errors::transform_error_msg(

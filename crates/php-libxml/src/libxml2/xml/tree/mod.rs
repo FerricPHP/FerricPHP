@@ -2288,11 +2288,11 @@ pub unsafe fn get_ns_list(_doc: *mut _xmlDoc, node: *mut _xmlNode) -> *mut *mut 
 /// - `nameSpace` must be a valid null-terminated string or NULL.
 /// `IS_STR_XML` from upstream tree.c: the string is exactly "xml".
 fn is_str_xml(s: *const xmlChar) -> bool {
-    if s.is_null() {
-        return false;
+    // SAFETY: a NULL or NUL-terminated string. (The whole of it: a prefix
+    // may be shorter, and `xmlns` is another.)
+    unsafe {
+        crate::libxml2::abi::exports_xml2::xmlStrEqual(s, c"xml".as_ptr() as *const xmlChar) != 0
     }
-    let b = unsafe { core::slice::from_raw_parts(s, 3) };
-    b[0] == b'x' && b[1] == b'm' && b[2] == b'l'
 }
 
 /// UPSTREAM-PARITY (tree.c xmlNsInScope): walk from `node` up to (excluding)

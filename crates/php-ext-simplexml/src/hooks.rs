@@ -8,11 +8,13 @@
 use php_runtime::Kind;
 use php_runtime::{CastTarget, Obj, PhpRef, PropertyPurpose, RtResult, Value, ZArray, ZStr};
 use php_simplexml::{CheckKind, FetchMode, PropertyPtr, Sxe, SxeRef};
-use php_vm::ext::{ClassHooks, DimensionCtx, NativeIterator, PropCtx, Throw, VmResult};
+use php_vm::ext::{
+    ClassHooks, DimensionCtx, NativeIterator, PropCtx, QuickMethodFn, Throw, VmResult,
+};
 use php_vm::func::Func;
 use php_vm::Vm;
 
-use crate::host::{rt_throw, set_sxe, sxe_of, VmHost};
+use crate::host::{new_state, rt_throw, set_sxe, sxe_of, VmHost};
 
 /// The hooks of `SimpleXMLElement` (inherited by subclasses).
 pub fn class_hooks() -> ClassHooks {
@@ -52,8 +54,7 @@ pub fn is_user_method(o: &Obj, method: &str) -> bool {
 
 #[allow(clippy::unnecessary_wraps)] // signature fixed by `ClassHooks::create`
 fn create(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
-    let class = php_vm::object::class_of(o).name.clone();
-    set_sxe(o, Sxe::new(class));
+    new_state(o);
     Ok(())
 }
 
@@ -129,23 +130,24 @@ fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
     let Some(st) = sxe_of(o) else {
         return Ok(None);
     };
-    let name = name.as_bytes();
-    let mode = match vm.property_context() {
-        PropCtx::Read | PropCtx::Unset | PropCtx::Exists => FetchMode::Read,
+    let ctx = vm.property_context();
+    let mode = match ctx {
+        PropCtx::Read | PropCtx::Exists => FetchMode::Read,
         PropCtx::Isset => FetchMode::IsSet,
-        ctx @ (PropCtx::Write | PropCtx::ReadWrite | PropCtx::Ref) => {
+        PropCtx::Write | PropCtx::ReadWrite | PropCtx::Ref | PropCtx::Unset => {
             // `get_property_ptr_ptr` (`sxe_property_get_adr`) first: it
-            // creates a missing element, else the VM falls back to
-            // `read_property`.
+            // creates a missing element (for `unset($sxe->p[0])` too),
+            // else the VM falls back to `read_property`.
             match direct(vm, |h| Sxe::property_ptr(&st, h, name))? {
                 PropertyPtr::Value(v) => return Ok(Some(as_ref_if(ctx, v))),
                 PropertyPtr::Error => return Ok(Some(Value::Null)),
-                PropertyPtr::Fallback if ctx == PropCtx::ReadWrite => FetchMode::Read,
+                PropertyPtr::Fallback if matches!(ctx, PropCtx::ReadWrite | PropCtx::Unset) => {
+                    FetchMode::Read
+                }
                 PropertyPtr::Fallback => FetchMode::Write,
             }
         }
     };
-    let ctx = vm.property_context();
     let v = direct(vm, |h| Sxe::read_property(&st, h, name, mode))?;
     Ok(Some(as_ref_if(ctx, v)))
 }
@@ -168,7 +170,7 @@ fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<bool
     if st.node().is_none() && !name.is_empty() && is_complex_write_value(&v) {
         return Err(uninitialized_complex_write(vm, &v));
     }
-    direct(vm, |h| Sxe::write_property(&st, h, name.as_bytes(), &v))?;
+    direct(vm, |h| Sxe::write_property(&st, h, name, &v))?;
     Ok(true)
 }
 
@@ -221,14 +223,14 @@ fn has_property(vm: &mut Vm, o: &Obj, name: &ZStr, check_empty: bool) -> VmResul
     } else {
         check_kind(check_empty)
     };
-    direct(vm, |h| Sxe::has_property(&st, h, name.as_bytes(), kind)).map(Some)
+    direct(vm, |h| Sxe::has_property(&st, h, name, kind)).map(Some)
 }
 
 fn unset_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<bool> {
     let Some(st) = sxe_of(o) else {
         return Ok(false);
     };
-    direct(vm, |h| Sxe::unset_property(&st, h, name.as_bytes()))?;
+    direct(vm, |h| Sxe::unset_property(&st, h, name))?;
     Ok(true)
 }
 
@@ -322,4 +324,30 @@ fn get_iterator(vm: &mut Vm, o: &Obj, by_ref: bool) -> VmResult<Box<dyn NativeIt
         return Err(vm.throw("Error", "SimpleXMLElement is not properly initialized"));
     };
     Ok(Box::new(SxeIter { sxe }))
+}
+
+/// `f` of the object's state.
+fn quick(o: &Obj, f: impl FnOnce(&SxeRef) -> Option<Value>) -> Option<Value> {
+    f(&sxe_of(o)?)
+}
+
+/// The methods answered from the object alone, without a call
+/// ([`php_vm::ext::QuickMethodFn`]). They read the tree and never call
+/// back. `None`, and so the method's own handler, for an object without a
+/// node (the exception and its trace) and an iterator without a current
+/// element; a class that overrides the method does not ask, nor does the
+/// VM while calls are observed.
+pub fn quick_method(class: &[u8], method: &[u8]) -> Option<QuickMethodFn> {
+    if class != b"SimpleXMLElement" {
+        return None;
+    }
+    Some(match method {
+        b"__toString" => |o| quick(o, |s| Sxe::text(s).map(Value::Str)),
+        b"getName" => |o| quick(o, |s| Sxe::get_name(s).ok().map(Value::Str)),
+        b"count" => |o| quick(o, |s| Sxe::count(s).ok().map(Value::Int)),
+        b"valid" => |o| quick(o, |s| Some(Value::Bool(Sxe::valid(s)))),
+        b"current" => |o| quick(o, Sxe::iter_current),
+        b"getChildren" => |o| quick(o, |s| Some(Sxe::get_children(s))),
+        _ => return None,
+    })
 }

@@ -9,9 +9,10 @@ use std::rc::Rc;
 
 use php_dom::classes::{find_method, MethodInfo};
 use php_dom::dispatch::{self, DomObject};
-use php_dom::{ArrayKey as DomKey, DomValue};
+use php_dom::{ArrayKey as DomKey, DomError, DomResult, DomValue, Node};
 use php_runtime::{Obj, Value};
-use php_vm::ext::{Args, VmResult};
+use php_vm::ext::{Args, QuickCallFn, VmResult};
+use php_vm::func::BuiltinFn;
 use php_vm::object::{class_of, display_name};
 use php_vm::Vm;
 
@@ -19,45 +20,28 @@ use crate::errors::{check, Ctx};
 use crate::hooks::{builtin_of, builtin_of_class};
 use crate::host::VmHost;
 use crate::run;
-use crate::state::{bytes, dom_object, set_dom_object, to_dom, to_value};
+use crate::state::{
+    bytes, dom_object, existing_node_object, node_of, set_dom_object, to_dom, to_value,
+};
 
 /// A method declaration: declaring class and method.
 type MethodDecl = Option<(&'static str, &'static MethodInfo)>;
 
 /// What the handler needs to know about one registered native method,
 /// computed once per `Builtin` (keyed by its address).
-#[derive(Clone)]
 struct MethodMeta {
     /// The method name as registered.
-    name: Rc<str>,
+    name: String,
     /// The stub declaration.
     decl: MethodDecl,
     /// Whether the call may reach PHP code or the stream layer (I/O,
     /// `XPath` callbacks, class checks) and must lend the VM.
     needs_vm: bool,
-    /// The [`fast_method`] the method is (`FAST_*`), or `FAST_NONE`.
-    fast: u8,
-}
-
-/// [`MethodMeta::fast`] values.
-const FAST_NONE: u8 = 0;
-const FAST_HAS_ATTRIBUTE: u8 = 1;
-const FAST_GET_ATTRIBUTE: u8 = 2;
-const FAST_HAS_CHILD_NODES: u8 = 3;
-
-/// The [`MethodMeta::fast`] of the method named `lc` (lower case).
-fn fast_of(lc: &str) -> u8 {
-    match lc {
-        "hasattribute" => FAST_HAS_ATTRIBUTE,
-        "getattribute" => FAST_GET_ATTRIBUTE,
-        "haschildnodes" => FAST_HAS_CHILD_NODES,
-        _ => FAST_NONE,
-    }
 }
 
 thread_local! {
     /// `Builtin` address → metadata.
-    static METHODS: std::cell::RefCell<rustc_hash::FxHashMap<usize, MethodMeta>> =
+    static METHODS: std::cell::RefCell<rustc_hash::FxHashMap<usize, Rc<MethodMeta>>> =
         std::cell::RefCell::new(rustc_hash::FxHashMap::default());
 }
 
@@ -90,7 +74,7 @@ pub(crate) fn reset_meta_cache() {
 }
 
 /// The cached metadata of the native method being called.
-fn method_meta(a: &Args, builtin: &'static str) -> MethodMeta {
+fn method_meta(a: &Args, builtin: &'static str) -> Rc<MethodMeta> {
     let key = a.func.as_ref().map_or(0, |f| Rc::as_ptr(f) as usize);
     if key != 0 {
         if let Some(m) = METHODS.with(|m| m.borrow().get(&key).cloned()) {
@@ -99,12 +83,11 @@ fn method_meta(a: &Args, builtin: &'static str) -> MethodMeta {
     }
     let name = a.func_name();
     let lc = name.to_ascii_lowercase();
-    let meta = MethodMeta {
+    let meta = Rc::new(MethodMeta {
         decl: find_method(builtin, &name).map(|(c, m)| (c.name, m)),
         needs_vm: NEEDS_VM.iter().any(|n| lc.contains(n)),
-        fast: fast_of(&lc),
-        name: Rc::from(name),
-    };
+        name,
+    });
     if key != 0 {
         METHODS.with(|m| m.borrow_mut().insert(key, meta.clone()));
     }
@@ -240,12 +223,12 @@ fn static_method(vm: &mut Vm, a: &Args) -> VmResult<Value> {
         }
     }
     let dargs = convert_args(vm, a, &meta)?;
-    let name = meta.name.clone();
+    let name = &*meta.name;
     let r = run::call(vm, a, || {
-        dispatch::call_static(builtin, &name, &dargs, &VmHost)
+        dispatch::call_static(builtin, name, &dargs, &VmHost)
     })?;
     finish(vm, r, || {
-        method_ctx(builtin, &name, meta.decl, builtin.to_string())
+        method_ctx(builtin, name, meta.decl, builtin.to_string())
     })
 }
 
@@ -328,7 +311,7 @@ pub(crate) fn method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Err(vm.throw("Error", &format!("Call to undefined method {name}()")));
     };
     let meta = method_meta(a, builtin);
-    let name = meta.name.clone();
+    let name = &*meta.name;
     if name.eq_ignore_ascii_case("__construct") {
         return construct(vm, a, &this, builtin);
     }
@@ -344,51 +327,286 @@ pub(crate) fn method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         it.ensure(vm)?;
         return Ok(Value::Object(vm.new_internal_iterator(Box::new(it))?));
     }
-    if meta.fast != FAST_NONE {
-        if let Some(v) = fast_method(vm, a, meta.fast, &d)? {
-            return Ok(v);
-        }
-    }
     let dargs = convert_args(vm, a, &meta)?;
-    let r = invoke(vm, a, &meta, || dispatch::call(&d, &name, &dargs, &VmHost))?;
+    let r = invoke(vm, a, &meta, || dispatch::call(&d, name, &dargs, &VmHost))?;
     finish(vm, r, || {
         method_ctx(
             builtin,
-            &name,
+            name,
             meta.decl,
             display_name(&class_of(&this).name).to_string_lossy(),
         )
     })
 }
 
-/// The commonest element and node reads, `hasAttribute()` and
-/// `getAttribute()` of a string and `hasChildNodes()`, without the
-/// generic argument conversion and dispatch by name: the library call
-/// `dispatch::call` makes for them (`call_node`, `call_node_2`), on the
-/// node directly, its diagnostics forwarded as there (`run::direct`).
-/// `None` for another argument shape (a coercion or a deprecation is the
-/// generic path's) and for an error, which the generic path then reports
-/// from the same call (these reads queue no diagnostic before failing).
-fn fast_method(vm: &mut Vm, a: &Args, fast: u8, d: &DomObject) -> VmResult<Option<Value>> {
-    let DomObject::Node(n) = d else {
-        return Ok(None);
-    };
-    let passed = a.passed.iter().rposition(|&p| p).map_or(0, |i| i + 1);
-    let r = match (fast, passed, a.values.first().map(Value::kind)) {
-        (FAST_HAS_ATTRIBUTE, 1, Some(Kind::Str(s))) => {
-            run::direct(vm, || n.has_attribute(s.as_bytes()).map(DomValue::Bool))?
-        }
-        (FAST_GET_ATTRIBUTE, 1, Some(Kind::Str(s))) => {
-            run::direct(vm, || n.get_attribute(s.as_bytes()).map(DomValue::opt_str))?
-        }
-        (FAST_HAS_CHILD_NODES, 0, _) => {
-            run::direct(vm, || n.has_child_nodes().map(DomValue::Bool))?
-        }
-        _ => return Ok(None),
+// The methods [`handler`] registers with a direct call of their own.
+const GET_ATTRIBUTE: u8 = 0;
+const HAS_ATTRIBUTE: u8 = 1;
+const SET_ATTRIBUTE: u8 = 2;
+const REMOVE_ATTRIBUTE: u8 = 3;
+const HAS_ATTRIBUTES: u8 = 4;
+const HAS_CHILD_NODES: u8 = 5;
+const APPEND_CHILD: u8 = 6;
+const INSERT_BEFORE: u8 = 7;
+const REMOVE_CHILD: u8 = 8;
+const REPLACE_CHILD: u8 = 9;
+const CLONE_NODE: u8 = 10;
+const CREATE_ELEMENT: u8 = 11;
+const CREATE_ELEMENT_NS: u8 = 12;
+const CREATE_TEXT_NODE: u8 = 13;
+const GET_ELEMENT_BY_ID: u8 = 14;
+const GET_ELEMENTS_BY_TAG_NAME: u8 = 15;
+const SET_ATTRIBUTE_NS: u8 = 16;
+const ITEM: u8 = 17;
+const COUNT: u8 = 18;
+
+/// The native handler of the method `name`: [`method`], or one that tries
+/// the direct call first.
+pub(crate) fn handler(name: &str) -> BuiltinFn {
+    match name {
+        "getAttribute" => direct_method::<GET_ATTRIBUTE>,
+        "hasAttribute" => direct_method::<HAS_ATTRIBUTE>,
+        "setAttribute" => direct_method::<SET_ATTRIBUTE>,
+        "setAttributeNS" => direct_method::<SET_ATTRIBUTE_NS>,
+        "removeAttribute" => direct_method::<REMOVE_ATTRIBUTE>,
+        "hasAttributes" => direct_method::<HAS_ATTRIBUTES>,
+        "hasChildNodes" => direct_method::<HAS_CHILD_NODES>,
+        "appendChild" => direct_method::<APPEND_CHILD>,
+        "insertBefore" => direct_method::<INSERT_BEFORE>,
+        "removeChild" => direct_method::<REMOVE_CHILD>,
+        "replaceChild" => direct_method::<REPLACE_CHILD>,
+        "cloneNode" => direct_method::<CLONE_NODE>,
+        "createElement" => direct_method::<CREATE_ELEMENT>,
+        "createElementNS" => direct_method::<CREATE_ELEMENT_NS>,
+        "createTextNode" => direct_method::<CREATE_TEXT_NODE>,
+        "getElementById" => direct_method::<GET_ELEMENT_BY_ID>,
+        "getElementsByTagName" => direct_method::<GET_ELEMENTS_BY_TAG_NAME>,
+        "item" => direct_method::<ITEM>,
+        "count" => direct_method::<COUNT>,
+        _ => method,
+    }
+}
+
+/// The commonest methods without the generic argument conversion and
+/// dispatch by name: the library call `dispatch::call` makes for them, on
+/// the object directly, with the script's own strings.
+///
+/// A program can see of a call its result, the objects made for it, the
+/// diagnostics and exceptions and their order, and what an argument's
+/// conversion does (a `__toString()`, a deprecation, a `TypeError`).
+/// [`direct_call`] therefore takes only arguments that are already of the
+/// declared type, passed by value (a reference is left to the generic
+/// path too), on an object with a node; the library call, the
+/// forwarding of its diagnostics (`run::direct`) and the conversion of its
+/// result and error are the generic path's. No PHP code runs between the
+/// check and the call, and a call that was made is never made again: its
+/// error is reported here ([`direct_error`]).
+fn direct_method<const M: u8>(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let r = match a.this.as_ref().and_then(dom_object) {
+        Some(d) => run::direct(vm, || direct_call::<M>(&d, passed(a)))?,
+        None => None,
     };
     match r {
-        Ok(v) => to_value(vm, v).map(Some),
-        Err(_) => Ok(None),
+        Some(Ok(v)) => to_value(vm, v),
+        Some(Err(e)) => direct_error(vm, a, e),
+        None => method(vm, a),
+    }
+}
+
+/// The arguments the call passed: `a.values` holds a value for every
+/// parameter.
+fn passed(a: &Args) -> &[Value] {
+    let n = a.passed.iter().rposition(|&p| p).map_or(0, |i| i + 1);
+    a.values.get(..n).unwrap_or(&a.values)
+}
+
+/// Reports the error of a direct call as [`method`] does.
+#[cold]
+#[inline(never)]
+fn direct_error(vm: &mut Vm, a: &Args, e: DomError) -> VmResult<Value> {
+    let builtin = a.this.as_ref().and_then(builtin_of).unwrap_or("DOMNode");
+    let class = a.this.as_ref().map_or_else(String::new, |o| {
+        display_name(&class_of(o).name).to_string_lossy()
+    });
+    let meta = method_meta(a, builtin);
+    finish(vm, Err(e), || {
+        method_ctx(builtin, &meta.name, meta.decl, class)
+    })
+}
+
+/// The string argument `i`.
+fn str_arg(args: &[Value], i: usize) -> Option<&[u8]> {
+    match args.get(i)?.kind() {
+        Kind::Str(s) => Some(s.as_bytes()),
+        _ => None,
+    }
+}
+
+/// The `?string` argument `i`.
+#[allow(clippy::option_option)] // the outer one is "not of the type"
+fn opt_str_arg(args: &[Value], i: usize) -> Option<Option<&[u8]>> {
+    match args.get(i)?.kind() {
+        Kind::Str(s) => Some(Some(s.as_bytes())),
+        Kind::Null => Some(None),
+        _ => None,
+    }
+}
+
+/// The node argument `i`, of the class family of the method's object
+/// (`DOMNode` or `Dom\Node`, neither of which a `DOMNameSpaceNode` is).
+fn node_arg(args: &[Value], i: usize, modern: bool) -> Option<Node> {
+    let Kind::Object(o) = args.get(i)?.kind() else {
+        return None;
+    };
+    let n = node_of(o)?;
+    let fits = n.family_is_modern() == modern && n.builtin_class() != "DOMNameSpaceNode";
+    fits.then_some(n)
+}
+
+/// A result whose silent failure (a warning was raised) is `v`.
+fn or_silent(r: DomResult<DomValue>, v: DomValue) -> DomResult<DomValue> {
+    match r {
+        Err(DomError::Silent) => Ok(v),
+        r => r,
+    }
+}
+
+/// The call of the method `M`, or `None` for an object or arguments
+/// [`direct_method`] does not take. The results are those of
+/// `php_dom::dispatch` for the method.
+#[allow(clippy::too_many_lines)] // one short arm for each method
+fn direct_call<const M: u8>(d: &DomObject, args: &[Value]) -> Option<DomResult<DomValue>> {
+    let passed = args.len();
+    let n = match (d, M) {
+        (DomObject::Node(n), _) => n,
+        (DomObject::NodeList(l), ITEM) if passed == 1 => {
+            return Some(l.item(int_arg(args, 0)?).map(DomValue::opt_node));
+        }
+        (DomObject::NamedNodeMap(m), ITEM) if passed == 1 => {
+            return Some(m.item(int_arg(args, 0)?).map(DomValue::opt_node));
+        }
+        (DomObject::NodeList(l), COUNT) if passed == 0 => {
+            return Some(Ok(DomValue::Int(l.length())));
+        }
+        (DomObject::NamedNodeMap(m), COUNT) if passed == 0 => {
+            return Some(Ok(DomValue::Int(m.length())));
+        }
+        _ => return None,
+    };
+    let modern = n.family_is_modern();
+    let silent = DomValue::Bool(false);
+    Some(match (M, passed) {
+        (GET_ATTRIBUTE, 1) => n
+            .get_attribute_str(str_arg(args, 0)?)
+            .map(|v| v.map_or(DomValue::Null, DomValue::Shared)),
+        (HAS_ATTRIBUTE, 1) => n.has_attribute(str_arg(args, 0)?).map(DomValue::Bool),
+        (SET_ATTRIBUTE, 2) => or_silent(
+            n.set_attribute(str_arg(args, 0)?, str_arg(args, 1)?),
+            silent,
+        ),
+        (SET_ATTRIBUTE_NS, 3) => {
+            let (ns, name, value) = (opt_str_arg(args, 0)?, str_arg(args, 1)?, str_arg(args, 2)?);
+            let r = n.set_attribute_ns(ns, name, value);
+            or_silent(r.map(|()| DomValue::Null), DomValue::Null)
+        }
+        (REMOVE_ATTRIBUTE, 1) => {
+            let r = or_silent(
+                n.remove_attribute(str_arg(args, 0)?).map(DomValue::Bool),
+                silent,
+            );
+            if modern {
+                r.map(|_| DomValue::Null)
+            } else {
+                r
+            }
+        }
+        (HAS_ATTRIBUTES, 0) => n.has_attributes().map(DomValue::Bool),
+        (HAS_CHILD_NODES, 0) => n.has_child_nodes().map(DomValue::Bool),
+        (APPEND_CHILD, 1) => {
+            let child = node_arg(args, 0, modern)?;
+            n.append_child(&child).map(DomValue::Node)
+        }
+        (INSERT_BEFORE, 1 | 2) => {
+            let child = node_arg(args, 0, modern)?;
+            let before = match args.get(1) {
+                Some(v) if !v.is_null() => Some(node_arg(args, 1, modern)?),
+                _ => None,
+            };
+            n.insert_before(&child, before.as_ref()).map(DomValue::Node)
+        }
+        (REMOVE_CHILD, 1) => {
+            let child = node_arg(args, 0, modern)?;
+            n.remove_child(&child).map(DomValue::Node)
+        }
+        (REPLACE_CHILD, 2) => {
+            let (new, old) = (node_arg(args, 0, modern)?, node_arg(args, 1, modern)?);
+            n.replace_child(&new, &old).map(DomValue::Node)
+        }
+        (CLONE_NODE, 0) => n.clone_node(false).map(DomValue::Node),
+        (CLONE_NODE, 1) => {
+            let Kind::Bool(deep) = args.first()?.kind() else {
+                return None;
+            };
+            n.clone_node(*deep).map(DomValue::Node)
+        }
+        (CREATE_ELEMENT, 1) => n
+            .create_element(str_arg(args, 0)?, None)
+            .map(DomValue::Node),
+        (CREATE_ELEMENT, 2) if !modern => n
+            .create_element(str_arg(args, 0)?, Some(str_arg(args, 1)?))
+            .map(DomValue::Node),
+        (CREATE_ELEMENT_NS, 2) => n
+            .create_element_ns(opt_str_arg(args, 0)?, str_arg(args, 1)?, None)
+            .map(DomValue::Node),
+        (CREATE_TEXT_NODE, 1) => n.create_text_node(str_arg(args, 0)?).map(DomValue::Node),
+        (GET_ELEMENT_BY_ID, 1) => n
+            .get_element_by_id(str_arg(args, 0)?)
+            .map(DomValue::opt_node),
+        (GET_ELEMENTS_BY_TAG_NAME, 1) => {
+            // (A path-like parameter: a null byte is a `ValueError`.)
+            let name = str_arg(args, 0).filter(|s| !s.contains(&0))?;
+            n.get_elements_by_tag_name(name).map(DomValue::NodeList)
+        }
+        _ => return None,
+    })
+}
+
+/// The [`php_vm::ext::QuickCallResolverFn`] of the methods that only read
+/// the tree: a call of one from the script needs no frame.
+pub(crate) fn quick_call(class: &[u8], method: &[u8]) -> Option<QuickCallFn> {
+    if !(class.starts_with(b"DOM") || class.starts_with(b"Dom\\")) {
+        return None;
+    }
+    Some(match method {
+        b"getAttribute" => read_call::<GET_ATTRIBUTE>,
+        b"hasAttribute" => read_call::<HAS_ATTRIBUTE>,
+        b"hasAttributes" => read_call::<HAS_ATTRIBUTES>,
+        b"hasChildNodes" => read_call::<HAS_CHILD_NODES>,
+        b"item" => read_call::<ITEM>,
+        b"count" => read_call::<COUNT>,
+        _ => return None,
+    })
+}
+
+/// [`direct_call`] of a method that changes nothing and has nothing to
+/// report, without the VM. An error, or a node that has no PHP object yet,
+/// is left to the method's handler, which does it over.
+fn read_call<const M: u8>(o: &Obj, args: &[Value]) -> Option<Value> {
+    match direct_call::<M>(&dom_object(o)?, args)?.ok()? {
+        DomValue::Null => Some(Value::Null),
+        DomValue::Bool(b) => Some(Value::Bool(b)),
+        DomValue::Int(i) => Some(Value::Int(i)),
+        DomValue::Shared(s) => Some(Value::Str(s)),
+        DomValue::Node(n) => existing_node_object(&n).map(Value::Object),
+        _ => None,
+    }
+}
+
+/// The integer argument `i`.
+fn int_arg(args: &[Value], i: usize) -> Option<i64> {
+    match args.get(i)?.kind() {
+        Kind::Int(n) => Some(*n),
+        _ => None,
     }
 }
 
@@ -401,12 +619,11 @@ mod meta_cache_tests {
         METHODS.with(|m| {
             m.borrow_mut().insert(
                 1,
-                MethodMeta {
-                    name: Rc::from("loadXML"),
+                Rc::new(MethodMeta {
+                    name: String::from("loadXML"),
                     decl: None,
                     needs_vm: true,
-                    fast: FAST_NONE,
-                },
+                }),
             );
         });
         reset_meta_cache();

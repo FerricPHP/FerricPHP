@@ -11,39 +11,38 @@ use crate::ffi;
 use crate::node::C14nXPath;
 use crate::object::{Handlers, Node};
 use crate::raw::{cs, N};
+use php_runtime::string::{ZStr, ZStrBuilder};
 
-pub(crate) unsafe fn write_vec(
-    ctx: *mut c_void,
-    buf: *const c_char,
-    len: c_int,
-) -> c_int {
+/// `php_libxml_default_dump_*`'s write callback into a `smart_str`: the
+/// text goes from libxml2's buffer into the string PHP gets.
+pub(crate) unsafe fn write_str(ctx: *mut c_void, buf: *const c_char, len: c_int) -> c_int {
     crate::parse::guard(-1, || {
-        // SAFETY: ctx is the `Vec<u8>` passed at creation; buf is valid for len.
-        unsafe {
-            let v = &mut *ctx.cast::<Vec<u8>>();
-            v.extend_from_slice(std::slice::from_raw_parts(
-                buf.cast::<u8>(),
-                usize::try_from(len).unwrap_or(0),
-            ));
+        let n = usize::try_from(len).unwrap_or(0);
+        if n > 0 {
+            // SAFETY: ctx is the `ZStrBuilder` passed at creation, which
+            // nothing else uses during the call; buf is valid for len.
+            unsafe {
+                let s = &mut *ctx.cast::<ZStrBuilder>();
+                s.push_bytes(std::slice::from_raw_parts(buf.cast::<u8>(), n));
+            }
         }
         len
     })
 }
 
-/// An output buffer collecting into a `Vec<u8>`.
-pub(crate) struct VecOutput {
+/// An output buffer collecting into a PHP string.
+pub(crate) struct StrOutput {
     pub(crate) buf: *mut ffi::xmlOutputBuffer,
-    #[allow(clippy::box_collection)]
-    data: Box<Vec<u8>>,
+    data: Box<ZStrBuilder>,
 }
 
-impl VecOutput {
+impl StrOutput {
     pub(crate) fn new(encoder: *mut ffi::xmlCharEncodingHandler) -> Option<Self> {
-        let mut data = Box::new(Vec::new());
+        let mut data = Box::new(ZStrBuilder::new());
         // SAFETY: the context pointer stays valid as long as `data` lives,
         // which outlives the buffer (closed in `finish`).
         let buf = unsafe {
-            ffi::xmlOutputBufferCreateIO(Some(write_vec), None, (&raw mut *data).cast(), encoder)
+            ffi::xmlOutputBufferCreateIO(Some(write_str), None, (&raw mut *data).cast(), encoder)
         };
         if buf.is_null() {
             return None;
@@ -58,7 +57,7 @@ impl VecOutput {
     }
 
     /// Flushes and closes; `None` on error.
-    pub(crate) fn finish(self) -> Option<Vec<u8>> {
+    pub(crate) fn finish(self) -> Option<ZStr> {
         // SAFETY: live buffer, closed exactly once.
         let ok = unsafe {
             let f = ffi::xmlOutputBufferFlush(self.buf);
@@ -67,7 +66,7 @@ impl VecOutput {
         };
         let data = *self.data;
         if ok {
-            Some(data)
+            Some(data.finish())
         } else {
             None
         }
@@ -89,13 +88,13 @@ pub(crate) fn with_no_empty_tags<R>(on: bool, f: impl FnOnce() -> R) -> R {
 }
 
 /// `php_libxml_default_dump_doc_to_str`.
-fn default_dump_doc_to_str(doc: N, options: c_int, encoding: *const c_char) -> Option<Vec<u8>> {
-    let mut data: Box<Vec<u8>> = Box::default();
+fn default_dump_doc_to_str(doc: N, options: c_int, encoding: *const c_char) -> Option<ZStr> {
+    let mut data: Box<ZStrBuilder> = Box::default();
     crate::parse::with_generic_errors(|| {
         // SAFETY: save context writing into `data`.
         unsafe {
             let ctxt = ffi::xmlSaveToIO(
-                Some(write_vec),
+                Some(write_str),
                 None,
                 (&raw mut *data).cast(),
                 encoding,
@@ -112,7 +111,7 @@ fn default_dump_doc_to_str(doc: N, options: c_int, encoding: *const c_char) -> O
             Some(())
         }
     })?;
-    Some(*data)
+    Some(data.finish())
 }
 
 /// `php_libxml_default_dump_node_to_str`.
@@ -121,8 +120,8 @@ fn default_dump_node_to_str(
     node: N,
     format: bool,
     encoding: *const c_char,
-) -> Option<Vec<u8>> {
-    let out = VecOutput::new(ptr::null_mut())?;
+) -> Option<ZStr> {
+    let out = StrOutput::new(ptr::null_mut())?;
     crate::parse::with_generic_errors(|| {
         // SAFETY: live nodes and output buffer.
         unsafe {
@@ -146,9 +145,9 @@ pub(crate) fn node_dump_output(
     level: c_int,
     format: bool,
     encoding: Option<&[u8]>,
-) -> Vec<u8> {
-    let Some(out) = VecOutput::new(ptr::null_mut()) else {
-        return Vec::new();
+) -> ZStr {
+    let Some(out) = StrOutput::new(ptr::null_mut()) else {
+        return ZStr::empty();
     };
     let e = encoding.map(cs);
     // SAFETY: live node and output buffer.
@@ -174,7 +173,7 @@ pub(crate) fn dump_doc_to_str(
     handlers: Handlers,
     doc: N,
     options: c_int,
-) -> DomResult<Option<Vec<u8>>> {
+) -> DomResult<Option<ZStr>> {
     match handlers {
         Handlers::Default => Ok(default_dump_doc_to_str(doc, options, doc_encoding(doc))),
         Handlers::ModernXml => crate::xml_serializer::dump_node_to_str_ex(
@@ -192,7 +191,7 @@ pub(crate) fn dump_node_to_str(
     doc: N,
     node: N,
     format: bool,
-) -> DomResult<Option<Vec<u8>>> {
+) -> DomResult<Option<ZStr>> {
     match handlers {
         Handlers::Default => Ok(default_dump_node_to_str(
             doc,
@@ -236,8 +235,8 @@ pub(crate) fn dump_doc_to_file(
 }
 
 /// `saveHTML($node)` for one node.
-pub(crate) fn html_dump_node(doc: N, node: N, format: bool) -> Option<Vec<u8>> {
-    let Some(out) = VecOutput::new(ptr::null_mut()) else {
+pub(crate) fn html_dump_node(doc: N, node: N, format: bool) -> Option<ZStr> {
+    let Some(out) = StrOutput::new(ptr::null_mut()) else {
         crate::error::warning("Could not fetch output buffer");
         return None;
     };
@@ -279,7 +278,7 @@ pub(crate) fn html_dump_node(doc: N, node: N, format: bool) -> Option<Vec<u8>> {
 }
 
 /// `saveHTML()` of the whole document.
-pub(crate) fn html_dump_doc(doc: N, format: bool) -> Option<Vec<u8>> {
+pub(crate) fn html_dump_doc(doc: N, format: bool) -> Option<ZStr> {
     let mut mem: *mut u8 = ptr::null_mut();
     let mut size: c_int = 0;
     crate::parse::with_generic_errors(|| {
@@ -298,7 +297,8 @@ pub(crate) fn html_dump_doc(doc: N, format: bool) -> Option<Vec<u8>> {
         return None;
     }
     // SAFETY: mem holds `size` bytes.
-    let v = unsafe { std::slice::from_raw_parts(mem, usize::try_from(size).unwrap_or(0)) }.to_vec();
+    let v =
+        ZStr::from(unsafe { std::slice::from_raw_parts(mem, usize::try_from(size).unwrap_or(0)) });
     crate::raw::xml_free(mem.cast());
     Some(v)
 }
