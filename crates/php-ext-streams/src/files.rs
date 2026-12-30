@@ -433,6 +433,13 @@ impl ByteBuf for StrBuf {
         self.0.reserve_exact(b.len());
         self.0.push_bytes(b);
     }
+
+    fn take_tail(&mut self, n: usize) -> Vec<u8> {
+        let at = self.0.len().saturating_sub(n);
+        let tail = self.0.as_bytes()[at..].to_vec();
+        self.0.truncate(at);
+        tail
+    }
 }
 
 fn file_get_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

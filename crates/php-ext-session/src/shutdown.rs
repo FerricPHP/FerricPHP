@@ -52,20 +52,24 @@ pub(crate) fn request_shutdown(vm: &mut Vm) {
     // output and session warnings are written unbuffered.
     php_support::output::end_all(vm);
     set_phase(Phase::Shutdown);
-    // (The handlers run in a `zend_try` each: a fatal error in one ends only
-    // it.)
-    let err = vm.closing_resources(|vm| {
-        with_host(vm, |h| {
-            let r = php_session::request_shutdown(h);
-            php_session::ini::deactivate(h);
-            // The next request's body is parsed before its `RINIT`, with
-            // `PG(modules_activated)` off (a VM that serves several requests:
-            // mod_php).
-            h.session().set_modules_activated(false);
-            let late = h.state().take_exception();
-            r.err().or(late)
-        })
+    let bailouts = vm.bailouts;
+    let err = with_host(vm, |h| {
+        let r = php_session::request_shutdown(h);
+        php_session::ini::deactivate(h);
+        // The next request's body is parsed before its `RINIT`, with
+        // `PG(modules_activated)` off (a VM that serves several requests:
+        // mod_php).
+        h.session().set_modules_activated(false);
+        let late = h.state().take_exception();
+        r.err().or(late)
     });
+    // The handlers run in a `zend_try` each: a fatal error in one ends only
+    // it. One in a destructor or a `stream_close()` of the session's data
+    // ends the process ([`Vm::bailouts`], GHSA-g3vh-838c-65v7), `exit()`
+    // there included.
+    if matches!(err, Some(RuntimeError::Fatal(_))) && vm.bailouts == bailouts {
+        vm.bailouts += 1;
+    }
     crate::headers::reset();
     crate::rewrite::request_shutdown(vm);
     if let Some(e) = err {

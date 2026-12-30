@@ -99,6 +99,7 @@ mod php_cli_tests {
     mod exception_leftovers;
     mod extra_args;
     mod extract_skip;
+    mod failed_filter_reads;
     mod fast_value_builtins;
     mod fastcgi;
     mod fiber_callable_cycles;
@@ -215,6 +216,7 @@ mod php_cli_tests {
     mod server_client_abort;
     mod session_handler_errors;
     mod session_regenerate_throw;
+    mod session_shutdown_errors;
     mod short_circuit_conditions;
     mod short_merges;
     mod single_file_app;

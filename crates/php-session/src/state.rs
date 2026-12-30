@@ -710,6 +710,10 @@ fn close_current(h: &mut dyn SessionHost) {
 pub(crate) fn rshutdown_globals(h: &mut dyn SessionHost) {
     if h.session().http_session_vars.take().is_some() {
         destruct_released(h);
+        // Outside of any `zend_try` here: nothing below runs.
+        if h.session().bailed_out() {
+            return;
+        }
     }
     if module_open(h) {
         close_current(h);
@@ -747,6 +751,9 @@ pub(crate) fn destroy(h: &mut dyn SessionHost) -> bool {
         }
     }
     rshutdown_globals(h);
+    if h.session().bailed_out() {
+        return false;
+    }
     rinit_globals(h);
     ok
 }
@@ -1339,6 +1346,12 @@ pub fn request_shutdown(h: &mut dyn SessionHost) -> RtResult<()> {
         catch_bailout(h);
     }
     rshutdown_globals(h);
+    if h.session().bailed_out() {
+        // C's process is gone before the directives are restored, so
+        // nothing says that the session is still active.
+        h.session().status = SessionStatus::None;
+        return finish(h, ());
+    }
     h.session().user = UserHandlers::default();
     destruct_released(h);
     finish(h, ())

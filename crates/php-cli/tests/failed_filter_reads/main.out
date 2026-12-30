@@ -1,0 +1,148 @@
+ucs-2 616263 memory: 0:0 eof 0 at 0 then 3:431932796 eof 1
+ucs-2 616263 file: 0:0 eof 0 at 0 then 3:431932796 eof 1
+ucs-2 616263 ahead: 3:431932796 eof 1 at 3 then 0:0 eof 1
+ucs-2 616263 data: 0:0 eof 1 at 0 then 0:0 eof 1
+ucs-2 61626364 memory: 6:2987659428 eof 1 at 6 then 0:0 eof 1
+ucs-2 61626364 file: 6:2987659428 eof 1 at 6 then 0:0 eof 1
+ucs-2 61626364 ahead: 0:0 eof 1 at 6 then 0:0 eof 1
+ucs-2 61626364 data: 6:2987659428 eof 1 at 6 then 0:0 eof 1
+ucs-2 6162ff memory: 0:0 eof 0 at 0 then 3:431932796 eof 1
+ucs-2 6162ff file: 0:0 eof 0 at 0 then 3:431932796 eof 1
+ucs-2 6162ff ahead: 3:431932796 eof 1 at 3 then 0:0 eof 1
+ucs-2 6162ff data: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 100 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 100 file: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 100 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 100 data: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 5000 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 5000 file: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 5000 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 5000 data: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 8191 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 8191 file: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 8191 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 8191 data: 0:0 eof 1 at 0 then 0:0 eof 1
+utf-8 bad at 8192 memory: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 8192 file: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 8192 ahead: 8185:1100287394 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 8192 data: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 8193 memory: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 8193 file: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 8193 ahead: 8185:1100287394 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 8193 data: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 12000 memory: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 12000 file: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 12000 ahead: 8185:1100287394 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 12000 data: 8192:225404629 eof 1 at 8192 then 0:0 eof 1
+utf-8 bad at 16384 memory: 16384:3958260987 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 16384 file: 16384:3958260987 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 16384 ahead: 16377:3140897539 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 16384 data: 16384:3958260987 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 20000 memory: 16384:3958260987 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 20000 file: 16384:3958260987 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 20000 ahead: 16377:3140897539 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 20000 data: 16384:3958260987 eof 1 at 16384 then 0:0 eof 1
+utf-8 bad at 30000 memory: 24576:3116876212 eof 1 at 24576 then 0:0 eof 1
+utf-8 bad at 30000 file: 24576:3116876212 eof 1 at 24576 then 0:0 eof 1
+utf-8 bad at 30000 ahead: 24569:517786012 eof 1 at 24576 then 0:0 eof 1
+utf-8 bad at 30000 data: 24576:3116876212 eof 1 at 24576 then 0:0 eof 1
+utf-8 bad at 70001 memory: 65536:3273691647 eof 1 at 65536 then 0:0 eof 1
+utf-8 bad at 70001 file: 65536:3273691647 eof 1 at 65536 then 0:0 eof 1
+utf-8 bad at 70001 ahead: 65529:2926260344 eof 1 at 65536 then 0:0 eof 1
+utf-8 bad at 70001 data: 65536:3273691647 eof 1 at 65536 then 0:0 eof 1
+inflate mixed level 1 bad after 1/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 1 bad after 1/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 1 bad after 1/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 1 bad after 1/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 1 bad after 2/8 memory: 13910:3543799074 eof 1 at 13910 then 0:0 eof 1
+inflate mixed level 1 bad after 2/8 file: 13910:3543799074 eof 1 at 13910 then 0:0 eof 1
+inflate mixed level 1 bad after 2/8 ahead: 13903:313462512 eof 1 at 13910 then 0:0 eof 1
+inflate mixed level 1 bad after 2/8 data: 13910:3543799074 eof 1 at 13910 then 0:0 eof 1
+inflate mixed level 1 bad after 4/8 memory: 41636:1022145890 eof 1 at 41636 then 0:0 eof 1
+inflate mixed level 1 bad after 4/8 file: 41636:1022145890 eof 1 at 41636 then 0:0 eof 1
+inflate mixed level 1 bad after 4/8 ahead: 41629:919756664 eof 1 at 41636 then 0:0 eof 1
+inflate mixed level 1 bad after 4/8 data: 41636:1022145890 eof 1 at 41636 then 0:0 eof 1
+inflate mixed level 1 bad after 5/8 memory: 55597:2267444896 eof 1 at 55597 then 0:0 eof 1
+inflate mixed level 1 bad after 5/8 file: 55597:2267444896 eof 1 at 55597 then 0:0 eof 1
+inflate mixed level 1 bad after 5/8 ahead: 55590:15428457 eof 1 at 55597 then 0:0 eof 1
+inflate mixed level 1 bad after 5/8 data: 55597:2267444896 eof 1 at 55597 then 0:0 eof 1
+inflate mixed level 1 bad after 7/8 memory: 69650:2988373853 eof 1 at 69650 then 0:0 eof 1
+inflate mixed level 1 bad after 7/8 file: 69650:2988373853 eof 1 at 69650 then 0:0 eof 1
+inflate mixed level 1 bad after 7/8 ahead: 69643:225067664 eof 1 at 69650 then 0:0 eof 1
+inflate mixed level 1 bad after 7/8 data: 69650:2988373853 eof 1 at 69650 then 0:0 eof 1
+inflate mixed level 1 good memory: 90000:1882398898 eof 1 at 90000 then 0:0 eof 1
+inflate mixed level 1 good file: 90000:1882398898 eof 1 at 90000 then 0:0 eof 1
+inflate mixed level 1 good ahead: 89993:2991215040 eof 1 at 90000 then 0:0 eof 1
+inflate mixed level 1 good data: 90000:1882398898 eof 1 at 90000 then 0:0 eof 1
+inflate mixed level 6 bad after 1/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 6 bad after 1/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 6 bad after 1/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 6 bad after 1/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate mixed level 6 bad after 2/8 memory: 14076:924742847 eof 1 at 14076 then 0:0 eof 1
+inflate mixed level 6 bad after 2/8 file: 14076:924742847 eof 1 at 14076 then 0:0 eof 1
+inflate mixed level 6 bad after 2/8 ahead: 14069:2050341976 eof 1 at 14076 then 0:0 eof 1
+inflate mixed level 6 bad after 2/8 data: 14076:924742847 eof 1 at 14076 then 0:0 eof 1
+inflate mixed level 6 bad after 4/8 memory: 42231:2063344814 eof 1 at 42231 then 0:0 eof 1
+inflate mixed level 6 bad after 4/8 file: 42231:2063344814 eof 1 at 42231 then 0:0 eof 1
+inflate mixed level 6 bad after 4/8 ahead: 42224:3449450916 eof 1 at 42231 then 0:0 eof 1
+inflate mixed level 6 bad after 4/8 data: 42231:2063344814 eof 1 at 42231 then 0:0 eof 1
+inflate mixed level 6 bad after 5/8 memory: 42224:1906448386 eof 1 at 42224 then 0:0 eof 1
+inflate mixed level 6 bad after 5/8 file: 42224:1906448386 eof 1 at 42224 then 0:0 eof 1
+inflate mixed level 6 bad after 5/8 ahead: 42217:2885147832 eof 1 at 42224 then 0:0 eof 1
+inflate mixed level 6 bad after 5/8 data: 42224:1906448386 eof 1 at 42224 then 0:0 eof 1
+inflate mixed level 6 bad after 7/8 memory: 71039:369963848 eof 1 at 71039 then 0:0 eof 1
+inflate mixed level 6 bad after 7/8 file: 71039:369963848 eof 1 at 71039 then 0:0 eof 1
+inflate mixed level 6 bad after 7/8 ahead: 71032:4277949641 eof 1 at 71039 then 0:0 eof 1
+inflate mixed level 6 bad after 7/8 data: 71039:369963848 eof 1 at 71039 then 0:0 eof 1
+inflate mixed level 6 good memory: 90000:1882398898 eof 1 at 90000 then 0:0 eof 1
+inflate mixed level 6 good file: 90000:1882398898 eof 1 at 90000 then 0:0 eof 1
+inflate mixed level 6 good ahead: 89993:2991215040 eof 1 at 90000 then 0:0 eof 1
+inflate mixed level 6 good data: 90000:1882398898 eof 1 at 90000 then 0:0 eof 1
+inflate flat level 1 bad after 1/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 1/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 1/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 1/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 2/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 2/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 2/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 2/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 4/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 4/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 4/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 4/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 5/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 5/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 5/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 5/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 7/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 7/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 7/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 bad after 7/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 1 good memory: 320000:1101217546 eof 1 at 320000 then 0:0 eof 1
+inflate flat level 1 good file: 320000:1101217546 eof 1 at 320000 then 0:0 eof 1
+inflate flat level 1 good ahead: 319993:1289387890 eof 1 at 320000 then 0:0 eof 1
+inflate flat level 1 good data: 320000:1101217546 eof 1 at 320000 then 0:0 eof 1
+inflate flat level 6 bad after 1/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 1/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 1/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 1/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 2/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 2/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 2/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 2/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 4/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 4/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 4/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 4/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 5/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 5/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 5/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 5/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 7/8 memory: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 7/8 file: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 7/8 ahead: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 bad after 7/8 data: 0:0 eof 1 at 0 then 0:0 eof 1
+inflate flat level 6 good memory: 320000:1101217546 eof 1 at 320000 then 0:0 eof 1
+inflate flat level 6 good file: 320000:1101217546 eof 1 at 320000 then 0:0 eof 1
+inflate flat level 6 good ahead: 319993:1289387890 eof 1 at 320000 then 0:0 eof 1
+inflate flat level 6 good data: 320000:1101217546 eof 1 at 320000 then 0:0 eof 1

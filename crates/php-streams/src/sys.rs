@@ -144,6 +144,9 @@ pub trait ByteBuf {
 
     /// Appends `b`.
     fn push(&mut self, b: &[u8]);
+
+    /// Removes the last `n` bytes and returns them.
+    fn take_tail(&mut self, n: usize) -> Vec<u8>;
 }
 
 /// Whether `memory_limit` allows a block of `n` bytes; when not, the
@@ -189,6 +192,10 @@ impl ByteBuf for Vec<u8> {
 
     fn push(&mut self, b: &[u8]) {
         self.extend_from_slice(b);
+    }
+
+    fn take_tail(&mut self, n: usize) -> Vec<u8> {
+        self.split_off(Vec::len(self).saturating_sub(n))
     }
 }
 

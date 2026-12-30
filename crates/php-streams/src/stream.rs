@@ -635,6 +635,67 @@ fn grow_readbuf_parts(readbuf: &mut Box<[u8]>, by: usize) -> bool {
     true
 }
 
+/// The `php_stream_read()`s that `php_stream_copy_to_mem()` would make. A
+/// filter's fatal error fails the one it happens in: what earlier ones
+/// returned is the result, what this one had put into the read buffer stays
+/// there (`feof()` is `false` then).
+struct CopyReads {
+    /// `buflen`: the size of the result buffer.
+    buflen: usize,
+    chunk_size: usize,
+    /// See [`StreamData::greedy`].
+    greedy: bool,
+    /// Bytes the finished reads returned.
+    len: usize,
+    /// `didread` of the running read.
+    did: usize,
+    /// `size` of the running read: what it may still return.
+    size: usize,
+    /// Bytes in the read buffer, not yet returned.
+    filled: usize,
+}
+
+impl CopyReads {
+    /// Ends the running read and starts the next, which returns the buffered
+    /// bytes first.
+    fn next(&mut self, buffered: usize) {
+        self.filled = buffered;
+        loop {
+            self.len += self.did;
+            if self.len + CHUNK_SIZE / 4 >= self.buflen {
+                self.buflen += CHUNK_SIZE;
+            }
+            self.did = 0;
+            self.size = self.buflen - self.len;
+            self.take();
+            if self.size > 0 {
+                break;
+            }
+        }
+    }
+
+    /// Returns what the read buffer has, as far as there is room.
+    fn take(&mut self) {
+        let n = self.filled.min(self.size);
+        self.filled -= n;
+        self.size -= n;
+        self.did += n;
+    }
+
+    /// The filter put `n` bytes into the read buffer, which is full enough
+    /// (`php_stream_fill_read_buffer()` returns) from `size` or `chunk_size`
+    /// bytes on.
+    fn produced(&mut self, n: usize) {
+        self.filled += n;
+        if self.filled >= self.size.min(self.chunk_size) {
+            self.take();
+            if self.size == 0 || !self.greedy {
+                self.next(self.filled);
+            }
+        }
+    }
+}
+
 /// [`FilterSink`] writing straight into `StreamData`'s `readbuf`.
 struct ReadBufSink<'a> {
     readbuf: &'a mut Box<[u8]>,
@@ -2512,7 +2573,24 @@ impl StreamData {
     /// implement `filter_direct` (with the first chunk already run via the
     /// brigade chain into `self.readbuf`).
     #[allow(clippy::too_many_lines)]
-    fn copy_to_direct_filter(&mut self, out: &mut dyn ByteBuf, len: &mut usize) -> Option<bool> {
+    fn copy_to_direct_filter(
+        &mut self,
+        out: &mut dyn ByteBuf,
+        len: &mut usize,
+        size: Option<i64>,
+    ) -> Option<bool> {
+        let mut reads = CopyReads {
+            buflen: size.map_or(0, |n| {
+                usize::try_from(n.saturating_sub(self.position)).unwrap_or(0)
+            }) + CHUNK_SIZE,
+            chunk_size: self.chunk_size,
+            greedy: self.greedy(),
+            len: 0,
+            did: 0,
+            size: 0,
+            filled: 0,
+        };
+        reads.next(self.writepos - self.readpos);
         if self.writepos > self.readpos {
             let avail = self.writepos - self.readpos;
             if !out.reserve(avail) {
@@ -2598,7 +2676,12 @@ impl StreamData {
                     }
                 }
                 self.apply_filter_requests(&env);
-                return None;
+                // The rest of the read this chunk began, which leaves its data
+                // in the read buffer when it fails.
+                return match self.fill_read_buffer_filtered(reads.size) {
+                    Ok(()) => None,
+                    Err(OpFailed) => Some(*len > 0),
+                };
             };
             match status {
                 FilterStatus::PassOn => {
@@ -2608,6 +2691,7 @@ impl StreamData {
                     if php_memlimit::is_pending() {
                         return Some(false);
                     }
+                    reads.produced(produced);
                 }
                 FilterStatus::FeedMe => {
                     if php_memlimit::is_pending() {
@@ -2618,6 +2702,17 @@ impl StreamData {
                     self.state.eof = true;
                     self.state.fatal_error = true;
                     crate::context::notify_completed(self.context.as_ref());
+                    // What the failed read had so far stays in the read
+                    // buffer.
+                    let kept = reads.filled;
+                    if kept > 0 {
+                        let tail = out.take_tail(kept);
+                        let mut back = Brigade::new();
+                        back.push_back(Bucket::new(tail));
+                        self.append_buckets(back);
+                        *len -= kept;
+                        self.position -= to_i64(kept);
+                    }
                     break;
                 }
             }
@@ -2740,7 +2835,9 @@ impl StreamData {
             }
         }
         if maxlen.is_none() && self.read_filters.len() == 1 {
-            if let Some(ok) = self.copy_to_direct_filter(out, &mut len) {
+            if let Some(ok) =
+                self.copy_to_direct_filter(out, &mut len, stat.map(|sb| sb.size).filter(|n| *n > 0))
+            {
                 return ok;
             }
         }

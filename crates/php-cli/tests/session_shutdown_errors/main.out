@@ -1,0 +1,301 @@
+== files none
+end
+
+exit status 0
+== files ok
+end
+stream_close
+
+exit status 0
+== files fatal
+end
+stream_close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 36
+
+Fatal error: in stream_close in %DIR%/main.php on line 36
+Stack trace:
+#0 %DIR%/main.php(36): trigger_error('in stream_close', 256)
+#1 [internal function]: S->stream_close()
+#2 {main}
+
+exit status 1
+== files exit
+end
+stream_close
+
+exit status 1
+== files throw
+end
+stream_close
+
+Fatal error: Uncaught Exception: in stream_close in %DIR%/main.php:40
+Stack trace:
+#0 [internal function]: S->stream_close()
+#1 {main}
+  thrown in %DIR%/main.php on line 40
+
+exit status 1
+== none none
+open
+read
+end
+write
+close
+
+exit status 0
+== none ok
+open
+read
+end
+write
+close
+stream_close
+
+exit status 0
+== none fatal
+open
+read
+end
+write
+close
+stream_close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 36
+
+Fatal error: in stream_close in %DIR%/main.php on line 36
+Stack trace:
+#0 %DIR%/main.php(36): trigger_error('in stream_close', 256)
+#1 [internal function]: S->stream_close()
+#2 {main}
+
+exit status 1
+== none exit
+open
+read
+end
+write
+close
+stream_close
+
+exit status 1
+== none throw
+open
+read
+end
+write
+close
+stream_close
+
+Fatal error: Uncaught Exception: in stream_close in %DIR%/main.php:40
+Stack trace:
+#0 [internal function]: S->stream_close()
+#1 {main}
+  thrown in %DIR%/main.php on line 40
+
+exit status 1
+== write none
+open
+read
+end
+write
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in write in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in write', 256)
+#1 %DIR%/main.php(19): H->at('write')
+#2 [internal function]: H->write('fixed', '')
+#3 {main}
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+exit status 255
+== write ok
+open
+read
+end
+write
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in write in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in write', 256)
+#1 %DIR%/main.php(19): H->at('write')
+#2 [internal function]: H->write('fixed', 's|i:0;')
+#3 {main}
+stream_close
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+exit status 255
+== write fatal
+open
+read
+end
+write
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in write in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in write', 256)
+#1 %DIR%/main.php(19): H->at('write')
+#2 [internal function]: H->write('fixed', 's|i:0;')
+#3 {main}
+stream_close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 36
+
+Fatal error: in stream_close in %DIR%/main.php on line 36
+Stack trace:
+#0 %DIR%/main.php(36): trigger_error('in stream_close', 256)
+#1 [internal function]: S->stream_close()
+#2 {main}
+
+exit status 1
+== write exit
+open
+read
+end
+write
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in write in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in write', 256)
+#1 %DIR%/main.php(19): H->at('write')
+#2 [internal function]: H->write('fixed', 's|i:0;')
+#3 {main}
+stream_close
+
+exit status 1
+== write throw
+open
+read
+end
+write
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in write in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in write', 256)
+#1 %DIR%/main.php(19): H->at('write')
+#2 [internal function]: H->write('fixed', 's|i:0;')
+#3 {main}
+stream_close
+
+Fatal error: Uncaught Exception: in stream_close in %DIR%/main.php:40
+Stack trace:
+#0 [internal function]: S->stream_close()
+#1 {main}
+  thrown in %DIR%/main.php on line 40
+
+exit status 1
+== close none
+open
+read
+end
+write
+close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in close in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in close', 256)
+#1 %DIR%/main.php(17): H->at('close')
+#2 [internal function]: H->close()
+#3 {main}
+
+exit status 255
+== close ok
+open
+read
+end
+write
+close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in close in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in close', 256)
+#1 %DIR%/main.php(17): H->at('close')
+#2 [internal function]: H->close()
+#3 {main}
+stream_close
+
+exit status 255
+== close fatal
+open
+read
+end
+write
+close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in close in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in close', 256)
+#1 %DIR%/main.php(17): H->at('close')
+#2 [internal function]: H->close()
+#3 {main}
+stream_close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 36
+
+Fatal error: in stream_close in %DIR%/main.php on line 36
+Stack trace:
+#0 %DIR%/main.php(36): trigger_error('in stream_close', 256)
+#1 [internal function]: S->stream_close()
+#2 {main}
+
+exit status 1
+== close exit
+open
+read
+end
+write
+close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in close in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in close', 256)
+#1 %DIR%/main.php(17): H->at('close')
+#2 [internal function]: H->close()
+#3 {main}
+stream_close
+
+exit status 1
+== close throw
+open
+read
+end
+write
+close
+
+Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in %DIR%/main.php on line 12
+
+Fatal error: in close in %DIR%/main.php on line 12
+Stack trace:
+#0 %DIR%/main.php(12): trigger_error('in close', 256)
+#1 %DIR%/main.php(17): H->at('close')
+#2 [internal function]: H->close()
+#3 {main}
+stream_close
+
+Fatal error: Uncaught Exception: in stream_close in %DIR%/main.php:40
+Stack trace:
+#0 [internal function]: S->stream_close()
+#1 {main}
+  thrown in %DIR%/main.php on line 40
+
+exit status 1

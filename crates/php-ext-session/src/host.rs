@@ -223,12 +223,15 @@ fn plain_error(vm: &mut Vm, level: i64, message: &str) -> Result<(), Throw> {
 pub(crate) struct VmHost<'a> {
     pub(crate) vm: &'a mut Vm,
     state: Option<Box<SessionState>>,
+    /// [`Vm::bailouts`] without the ones a `zend_try` caught here.
+    bailouts: u32,
 }
 
 /// Runs `f` with the session state un-parked, then synchronises the VM's
 /// INI registry with the session directives and parks the state again.
 pub(crate) fn with_host<R>(vm: &mut Vm, f: impl FnOnce(&mut VmHost<'_>) -> R) -> R {
     let mut h = VmHost {
+        bailouts: vm.bailouts,
         vm,
         state: Some(take_parked()),
     };
@@ -244,6 +247,7 @@ pub(crate) fn with_host<R>(vm: &mut Vm, f: impl FnOnce(&mut VmHost<'_>) -> R) ->
 /// hooks: the VM stores the value itself afterwards).
 pub(crate) fn with_host_unsynced<R>(vm: &mut Vm, f: impl FnOnce(&mut VmHost<'_>) -> R) -> R {
     let mut h = VmHost {
+        bailouts: vm.bailouts,
         vm,
         state: Some(take_parked()),
     };
@@ -482,10 +486,21 @@ impl SessionHost for VmHost<'_> {
 
     fn bailout_caught(&mut self) {
         self.vm.pending_throw = None;
+        self.vm.bailouts = self.bailouts;
     }
 
     fn run_released_destructors(&mut self) -> RtResult<()> {
-        self.parked(|vm| vm.run_released_destructors().map_err(|t| to_rt(vm, t)))
+        // (A `stream_close()` that ended with a fatal error ran as the stream
+        // was released, where nothing can be returned.)
+        let before = self.bailouts;
+        self.parked(|vm| {
+            let r = if vm.bailouts == before {
+                vm.run_released_destructors()
+            } else {
+                Err(Throw::Fatal)
+            };
+            r.map_err(|t| to_rt(vm, t))
+        })
     }
 
     fn callable_name(&mut self, callable: &Value) -> String {
