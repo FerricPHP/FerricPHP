@@ -8069,6 +8069,19 @@ impl std::fmt::Debug for RawStatement {
     }
 }
 
+/// An engine value as PHP has it, its strings made by `string`.
+#[inline]
+fn zval(v: &tc::Value, string: fn(&[u8]) -> ZStr) -> Value {
+    match v {
+        tc::Value::Null => Value::Null,
+        tc::Value::Numeric(Numeric::Integer(i)) => Value::Int(*i),
+        tc::Value::Numeric(n @ Numeric::Float(_)) => Value::Float(numeric_float(*n)),
+        tc::Value::Text(t) => Value::Str(string(&crate::rawtext::decode_str(t.as_str()))),
+        tc::Value::Blob(b) if b.is_empty() => Value::Str(ZStr::empty()),
+        tc::Value::Blob(b) => Value::Str(string(b)),
+    }
+}
+
 impl RawStatement {
     /// The statement's text without the empty statements before it.
     fn text(&self) -> &[u8] {
@@ -8972,15 +8985,31 @@ impl RawStatement {
     /// short one is interned. An empty `BLOB` is the interned empty string in
     /// both, as `sqlite3_column_blob()` returns `NULL` for it.
     pub fn column_zval(&self, col: i32, string: fn(&[u8]) -> ZStr) -> Value {
-        self.with_value(col, |v| match v {
-            tc::Value::Null => Value::Null,
-            tc::Value::Numeric(Numeric::Integer(i)) => Value::Int(*i),
-            tc::Value::Numeric(n @ Numeric::Float(_)) => Value::Float(numeric_float(*n)),
-            tc::Value::Text(t) => Value::Str(string(&crate::rawtext::decode_str(t.as_str()))),
-            tc::Value::Blob(b) if b.is_empty() => Value::Str(ZStr::empty()),
-            tc::Value::Blob(b) => Value::Str(string(b)),
-        })
-        .unwrap_or(Value::Null)
+        self.with_value(col, |v| zval(v, string))
+            .unwrap_or(Value::Null)
+    }
+
+    /// Gives [`Self::column_zval`] of all columns of the current row to `each`,
+    /// which must not come back to this statement. False when there is no row.
+    pub fn row_zvals(&self, string: fn(&[u8]) -> ZStr, each: &mut dyn FnMut(Value)) -> bool {
+        if self.state.get() != StepState::Row {
+            return false;
+        }
+        if let Some(buf) = self.buffered.borrow().as_ref() {
+            let row = buf.rows.get(buf.cursor);
+            row.into_iter()
+                .flatten()
+                .for_each(|v| each(zval(v, string)));
+            return row.is_some();
+        }
+        let Ok(guard) = self.stmt.try_borrow() else {
+            return false;
+        };
+        let row = guard.as_ref().and_then(tc::Statement::row);
+        if let Some(row) = row {
+            row.get_values().for_each(|v| each(zval(v, string)));
+        }
+        row.is_some()
     }
 
     /// The column number `col` names, if it is in range.
@@ -10893,5 +10922,16 @@ mod tests {
         }
         assert!(s.column_zval(99, stringl).is_null());
         assert!(s.column_zval(-1, stringl).is_null());
+
+        // All in one go are the same.
+        let mut col = 0;
+        assert!(s.row_zvals(stringl_fast, &mut |v| {
+            let one = s.column_zval(col, stringl_fast);
+            assert_eq!(format!("{v:?}"), format!("{one:?}"), "column {col}");
+            col += 1;
+        }));
+        assert_eq!(col, 10);
+        assert_eq!(s.step(), SQLITE_DONE);
+        assert!(!s.row_zvals(stringl, &mut |_| panic!("no row any more")));
     }
 }

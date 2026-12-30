@@ -265,6 +265,10 @@ impl StmtDriver for SqliteStmt {
         })
     }
 
+    fn values(&self, each: &mut dyn FnMut(Value)) -> bool {
+        self.stmt.values(each)
+    }
+
     fn get_col(&self, _cx: &mut DriverCx<'_>, colno: i64) -> Result<Value, DriverError> {
         self.stmt.get_col(colno).map_err(state)
     }

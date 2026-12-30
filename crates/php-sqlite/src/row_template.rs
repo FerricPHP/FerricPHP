@@ -70,6 +70,34 @@ impl RowTemplate {
         Value::Int(i64::try_from(i).unwrap_or(i64::MAX))
     }
 
+    /// A row of the values that `values` gives to the function it gets, one a
+    /// column, in order. None if it gives fewer, or says that there are none.
+    pub fn row_of(&self, values: impl FnOnce(&mut dyn FnMut(Value)) -> bool) -> Option<HashTable> {
+        let mut given = 0;
+        if let Fill::Mapped(_) = self.fill {
+            let mut all = Vec::with_capacity(self.columns);
+            let done = values(&mut |v| all.push(v));
+            return (done && all.len() == self.columns)
+                .then(|| self.row(|i| all.get_mut(i).map_or(Value::Null, std::mem::take)));
+        }
+        let double = matches!(self.fill, Fill::Double);
+        let mut row = self.table.clone();
+        let mut slots = row.values_mut();
+        let done = values(&mut |v| {
+            given += 1;
+            if double {
+                if let Some(slot) = slots.next() {
+                    slot.set(v.clone());
+                }
+            }
+            if let Some(slot) = slots.next() {
+                slot.set(v);
+            }
+        });
+        drop(slots);
+        (done && given == self.columns).then_some(row)
+    }
+
     /// A row: `value` is asked for the value of each column once, in order.
     pub fn row(&self, mut value: impl FnMut(usize) -> Value) -> HashTable {
         let mut row = self.table.clone();
@@ -185,5 +213,23 @@ mod tests {
     #[test]
     fn no_columns() {
         assert!(RowTemplate::new(HashTable::new(), 0).row(cell).is_empty());
+    }
+
+    /// Values given one after the other make the row that asking for each does,
+    /// and none when some are missing.
+    #[test]
+    fn values_in_one_go() {
+        for names in [&["a", "b"][..], &["a", "a"], &["1", "0"]] {
+            let t = RowTemplate::new(assoc(names), 2);
+            let given = |n: usize| {
+                t.row_of(|each| {
+                    (0..n).for_each(|i| each(cell(i)));
+                    n > 0
+                })
+            };
+            let row = given(2).expect("a row");
+            assert_eq!(format!("{row:?}"), format!("{:?}", t.row(cell)));
+            assert!(given(0).is_none() && given(1).is_none());
+        }
     }
 }
