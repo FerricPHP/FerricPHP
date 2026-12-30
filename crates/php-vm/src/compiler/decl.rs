@@ -336,9 +336,6 @@ impl DeclMeta {
                     out.intersections.len(),
                 ));
                 out.intersections.push(g);
-                if !in_union {
-                    out.pure_intersection = true;
-                }
             }
             TypeKind::Named(n) => {
                 let lc = n.name.to_ascii_lowercase();
@@ -1029,7 +1026,7 @@ impl DeclMeta {
                         if let (Some(ty), Some(ConstExpr::Value(value))) = (&ty, &mut default) {
                             if !ty.fit_default(value) {
                                 let type_name = ty.to_php_string();
-                                let message = if value.is_null() && !ty.pure_intersection {
+                                let message = if value.is_null() && !ty.is_pure_intersection() {
                                     let mut nullable = ty.clone();
                                     nullable.mask |= mask::NULL;
                                     format!("Default value for property of type {type_name} may not be null. Use the nullable type {} to allow null default value", nullable.to_php_string())

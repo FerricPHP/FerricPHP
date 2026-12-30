@@ -45,7 +45,7 @@ impl ZType {
             intersection: false,
             iterable: false,
         };
-        if t.pure_intersection && t.mask & mask::NULL == 0 {
+        if t.is_pure_intersection() {
             if let Some(g) = t.intersections.first() {
                 z.names = g.iter().map(|n| TypeElem::Class(n.clone())).collect();
             }
@@ -308,7 +308,7 @@ enum Plain<'a> {
 /// The [`Plain`] shape of `t`, if it has one: no intersection, no
 /// `iterable`, no class or one.
 fn plain(t: &TypeDecl) -> Option<Plain<'_>> {
-    if t.pure_intersection || t.mask & mask::ITERABLE != 0 || !t.intersections.is_empty() {
+    if t.mask & mask::ITERABLE != 0 || !t.intersections.is_empty() {
         return None;
     }
     match (t.classes.as_slice(), t.members.as_slice()) {
@@ -411,7 +411,6 @@ fn to_decl(z: &ZType) -> TypeDecl {
         return t;
     }
     if z.intersection {
-        t.pure_intersection = true;
         t.intersections.push(
             z.names
                 .iter()

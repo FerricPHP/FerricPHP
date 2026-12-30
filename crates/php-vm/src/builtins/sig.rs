@@ -133,8 +133,6 @@ pub(crate) fn parse_type(s: &str) -> TypeDecl {
             None => break,
         }
     }
-    t.pure_intersection =
-        t.intersections.len() == 1 && t.classes.is_empty() && t.mask == 0 && !nullable;
     if nullable {
         t.mask |= mask::NULL;
     }
@@ -1079,8 +1077,6 @@ mod reference {
             }
             t.mask |= m;
         }
-        t.pure_intersection =
-            t.intersections.len() == 1 && t.classes.is_empty() && t.mask == 0 && !nullable;
         if nullable {
             t.mask |= mask::NULL;
         }
@@ -1407,8 +1403,8 @@ mod equivalence_tests {
         assert_eq!(t.classes.len(), 1);
         assert_eq!(t.intersections.len(), 1);
         assert_eq!(t.intersections[0].len(), 2);
-        assert!(!t.pure_intersection);
-        assert!(parse_type("A&B").pure_intersection);
+        assert!(!t.is_pure_intersection());
+        assert!(parse_type("A&B").is_pure_intersection());
     }
 
     #[test]
@@ -1471,7 +1467,11 @@ mod equivalence_tests {
             let ours = parse_type(s);
             let theirs = reference::parse_type(s);
             assert_eq!(ours, theirs, "{s:?}");
-            assert_eq!(ours.pure_intersection, theirs.pure_intersection, "{s:?}");
+            assert_eq!(
+                ours.is_pure_intersection(),
+                theirs.is_pure_intersection(),
+                "{s:?}"
+            );
         }
     }
 }

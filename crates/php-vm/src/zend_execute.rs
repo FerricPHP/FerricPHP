@@ -35593,7 +35593,6 @@ fn is_strictly_scalar_type(ty: &crate::types::TypeDecl) -> bool {
         && (ty.mask & !STRICT_SCALAR_TYPE_MASK) == 0
         && ty.classes.is_empty()
         && ty.intersections.is_empty()
-        && !ty.pure_intersection
         && ty.members.is_empty()
 }
 

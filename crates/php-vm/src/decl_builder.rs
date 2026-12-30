@@ -483,7 +483,6 @@ fn build_fn_host_inner(
                         .err("never can only be used as a standalone type", p.span.line);
                 }
                 t.mask |= mask::NULL;
-                t.pure_intersection = false;
                 forced = true;
                 compiler.warnings.push((
                     8192,
@@ -1868,7 +1867,7 @@ mod tests {
         .expect("builds");
         let ty = host.params[0].ty.as_ref().expect("typed");
         assert!(ty.allows_null(), "Type $s = null widens to ?Type");
-        assert!(!ty.pure_intersection);
+        assert!(!ty.is_pure_intersection());
     }
 
     #[test]

@@ -1447,7 +1447,6 @@ impl Codec for TypeDecl {
         w.u32(self.mask);
         self.classes.encode(w)?;
         self.intersections.encode(w)?;
-        w.bool(self.pure_intersection);
         self.members.encode(w)
     }
     fn decode(r: &mut Reader<'_>) -> DResult<Self> {
@@ -1455,10 +1454,9 @@ impl Codec for TypeDecl {
             mask: r.u32()?,
             classes: Vec::decode(r)?,
             intersections: Few::decode(r)?,
-            pure_intersection: r.bool()?,
             members: one_list(Few::decode(r)?),
             lc_cache: std::cell::OnceCell::new(),
-            alias_ok: std::cell::RefCell::default(),
+            taken: crate::taken::Number::default(),
         })
     }
 }
