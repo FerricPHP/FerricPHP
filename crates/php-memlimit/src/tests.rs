@@ -1526,24 +1526,6 @@ fn a_request_far_above_the_usual_is_collected() {
 }
 
 #[test]
-fn a_heap_that_grew_while_loading_settles_once() {
-    let a = CountingAlloc::new(System);
-    assert!(!a.settle(), "only the heap's owner settles it");
-    assert!(a.bind_to_current_thread());
-    let blocks: Vec<_> = (0..4096).map(|_| alloc(&a, 1024)).collect();
-    let mut kept = Vec::new();
-    for (i, b) in blocks.into_iter().enumerate() {
-        if i % 64 == 0 {
-            kept.push(b);
-        }
-    }
-    assert!(a.settle());
-    assert!(!a.settle(), "nothing came to it since");
-    drop(kept);
-    a.unbind_current_thread();
-}
-
-#[test]
 fn observing_takes_the_owner_off_the_heap_and_gives_it_back() {
     let a = CountingAlloc::new(System);
     assert!(a.bind_to_current_thread());
@@ -1784,6 +1766,34 @@ fn request_end_collects_the_heap_of_a_request_bound_thread() {
     assert_eq!(b.heap_chunks(), 2, "not collected");
     b.unbind_current_thread();
     assert_eq!((a.stats().current, b.stats().current), (0, 0));
+}
+
+#[test]
+fn what_loading_took_goes_back_however_little() {
+    // A worker whose scripts took and freed less than a chunk: once the
+    // scripts are loaded the pages are free for blocks of every size.
+    let a = CountingAlloc::new(System);
+    assert!(a.bind_to_current_thread());
+    let stays = alloc(&a, 3072);
+    let before = a.heap_used_pages();
+    let blocks: Vec<Block<'_>> = (0..200).map(|_| alloc(&a, 3072)).collect();
+    let loaded = a.heap_used_pages();
+    assert!(loaded > before + 100 && a.heap_chunks() == 1);
+    drop(blocks);
+    a.collect_at_request_end(false);
+    assert_eq!(a.heap_used_pages(), loaded, "the next request's");
+    std::thread::scope(|s| {
+        s.spawn(|| a.settle());
+    });
+    assert_eq!(
+        a.heap_used_pages(),
+        loaded,
+        "only the heap's owner settles it"
+    );
+    a.settle();
+    assert_eq!(a.heap_used_pages(), before);
+    drop(stays);
+    a.unbind_current_thread();
 }
 
 #[test]

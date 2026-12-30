@@ -544,6 +544,14 @@ impl<A> CountingAlloc<A> {
         self.heap.chunks()
     }
 
+    /// The pages of those chunks that are in use; the thread owns the heap.
+    #[cfg(test)]
+    pub(crate) fn heap_used_pages(&self) -> usize {
+        assert!(self.is_owner());
+        // SAFETY: just asserted.
+        unsafe { self.heap.used_pages() }
+    }
+
     /// The small-block heap, as chunk headers record it
     /// ([`heap::chunk_heap`]).
     pub(crate) fn heap_addr(&self) -> *const Heap {
@@ -2411,21 +2419,17 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
 
     /// Gives back what the thread's heap holds beyond what is in use, once
     /// the thread has loaded what its requests need ([`crate::note_loading`]):
-    /// the memory of the free pages this request did not take, and those of
-    /// the blocks on its lists if they are many; whether they were.
-    pub(crate) fn settle(&self) -> bool {
+    /// the runs whose blocks are all free, and the memory of the free pages
+    /// this request did not take.
+    pub(crate) fn settle(&self) {
         if !self.is_owner() {
-            return false;
+            return;
         }
         // SAFETY: the calling thread owns the heap, whose chunks all come
         // from `inner`.
         unsafe {
-            let grown = self.heap.has_grown();
-            if grown {
-                self.heap.gc(&self.inner);
-            }
+            self.heap.gc(&self.inner);
             self.heap.trim(self.heap.note_large_pages(false, true));
-            grown
         }
     }
 
