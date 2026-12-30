@@ -717,7 +717,7 @@ fn grow_buffer_size<C>(h: &mut Handler<C>, data_len: usize, free: usize) {
 /// Copies `data` in. The first block has the handler's `buffer_size` at once,
 /// as `php_output_handler_init()` allocates it: a buffer that stays below it
 /// never moves, nor shows in `memory_get_usage()` as it fills.
-#[inline(always)]
+#[inline]
 fn store<C>(h: &mut Handler<C>, data: &[u8]) {
     if h.buffer.capacity() == 0 {
         first_block(h);

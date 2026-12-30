@@ -804,7 +804,7 @@ mod tests {
         let mut native_lens = [99usize; 6];
         let mut native_vals = Vec::new();
         decode_text_row_into(&row, &f, true, Some(&mut st), &mut native_lens, |_, v| {
-            native_vals.push(v)
+            native_vals.push(v);
         })
         .unwrap();
         assert_eq!(

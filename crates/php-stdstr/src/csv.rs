@@ -853,7 +853,7 @@ mod tests {
         let mut lines = vec![b"line2\",tail\n".to_vec()].into_iter();
         let mut out2 = Vec::new();
         let ok2 = fgetcsv_parse_with(b"head,\"line1\n", &opts(), &mut || lines.next(), |f| {
-            out2.push(f.to_vec())
+            out2.push(f.to_vec());
         });
         assert!(ok2);
         assert_eq!(out2, strs(&["head", "line1\nline2", "tail"]));
