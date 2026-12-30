@@ -288,20 +288,16 @@ pub fn unescape_single_quoted(body: &[u8]) -> Cow<'_, [u8]> {
     // Copy each run up to the next backslash in one piece.
     loop {
         out.extend_from_slice(&body[i..bs]);
-        match body.get(bs + 1) {
-            Some(&n) => {
-                if n != b'\\' && n != b'\'' {
-                    out.push(b'\\');
-                }
-                out.push(n);
-                i = bs + 2;
-            }
-            None => {
-                // A trailing lone backslash is kept.
-                out.push(b'\\');
-                return Cow::Owned(out);
-            }
+        let Some(&n) = body.get(bs + 1) else {
+            // A trailing lone backslash is kept.
+            out.push(b'\\');
+            return Cow::Owned(out);
+        };
+        if n != b'\\' && n != b'\'' {
+            out.push(b'\\');
         }
+        out.push(n);
+        i = bs + 2;
         match memchr::memchr(b'\\', &body[i..]) {
             Some(k) => bs = i + k,
             None => break,
@@ -765,10 +761,12 @@ mod tests {
             parse_prefixed_int(bin_max.as_bytes(), 2),
             TokenValue::Int(i64::MAX)
         );
+        // C's zend_bin_strtod adds `value * 2 + c - '0'` in double arithmetic and
+        // so ends one step below 2^63 (checked with PHP 8.5: 0x43dfffffffffffff).
         let bin_over = format!("0b1_{}", "0".repeat(63));
         assert_eq!(
             parse_prefixed_int(bin_over.as_bytes(), 2),
-            TokenValue::Float(9_223_372_036_854_775_808.0)
+            TokenValue::Float(f64::from_bits(0x43df_ffff_ffff_ffff))
         );
         assert_eq!(
             parse_prefixed_int(b"0o777_777_777_777_777_777_777", 8),
@@ -783,7 +781,7 @@ mod tests {
     #[test]
     fn float_literals_stack_and_heap_paths() {
         // Floats: <= 64B (direct & stack buffer) and > 64B (heap fallback).
-        assert_eq!(parse_float_literal(b"3.14").to_bits(), 3.14f64.to_bits());
+        assert_eq!(parse_float_literal(b"3.25").to_bits(), 3.25f64.to_bits());
         assert_eq!(parse_float_literal(b".5_0").to_bits(), 0.5f64.to_bits());
         assert_eq!(parse_float_literal(b"1_0.").to_bits(), 10.0f64.to_bits());
         assert_eq!(
@@ -824,7 +822,7 @@ mod tests {
         let dq = unescape_double_quoted(plain, b'"', true).unwrap();
         assert!(matches!(dq.bytes, Cow::Borrowed(_)));
         assert_eq!(dq.bytes.as_ref(), plain);
-        assert!(dq.warnings.is_empty());
+        assert_eq!(dq.warnings, []);
 
         // Multiline octal warning line counting with `\n`, `\r\n`, and lone `\r`.
         let dq_oct = unescape_double_quoted(b"a\nb\r\nc\rd\\400tail", b'"', true).unwrap();

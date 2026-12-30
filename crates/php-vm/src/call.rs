@@ -5643,15 +5643,6 @@ impl Default for MethodCache {
 }
 
 impl MethodCache {
-    /// A table without entries, which remembers nothing.
-    pub(crate) fn none() -> Self {
-        MethodCache {
-            entries: Vec::new(),
-            filled: Vec::new(),
-            filled_len: 0,
-        }
-    }
-
     /// Forgets every method (the end of a request).
     pub(crate) fn clear(&mut self) {
         let n = std::mem::take(&mut self.filled_len);

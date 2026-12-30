@@ -400,7 +400,7 @@ impl<'a> Lexer<'a> {
     pub fn token_text(&self, token: Token) -> Cow<'a, [u8]> {
         // Common case: no script encoding filter, unfiltered input.
         if let (None, Input::Borrowed(src)) = (&self.encoding, &self.src) {
-            return Cow::Borrowed(token.text(*src));
+            return Cow::Borrowed(token.text(src));
         }
         self.token_text_filtered(token)
     }
@@ -422,7 +422,7 @@ impl<'a> Lexer<'a> {
             return Cow::Owned(bytes);
         }
         match &self.src {
-            Input::Borrowed(src) => Cow::Borrowed(token.text(*src)),
+            Input::Borrowed(src) => Cow::Borrowed(token.text(src)),
             Input::Filtered(_) => Cow::Owned(text.to_vec()),
         }
     }
@@ -1610,9 +1610,9 @@ impl<'a> Lexer<'a> {
     /// errors like `zend_scan_escape_string`. Returns false if an error was
     /// raised.
     fn escape_value(&mut self, start: usize, end: usize, quote: u8) -> bool {
+        input_bytes!(self, src_in, src);
         let line = self.line;
-        let text = &self.src[start..end];
-        match unescape_double_quoted(text, quote, !self.heredoc_scan_ahead) {
+        match unescape_double_quoted(&src[start..end], quote, !self.heredoc_scan_ahead) {
             Ok(u) => {
                 for (msg, nl) in u.warnings {
                     self.warn(WarningKind::CompileWarning, msg, line + nl);

@@ -10,7 +10,7 @@
 
 pub mod feedback;
 
-use php_lexer::{LexMode, Lexer, LexerOptions, TokenKind};
+use php_lexer::{LexMode, LexWarning, Lexer, LexerOptions, TokenKind};
 use php_parser::ast::DiagnosticLevel;
 use php_parser::{ErrorKind, ParseOptions};
 use php_runtime::{HashTable, Obj, Owned, Value, ZArray, ZStr};
@@ -122,7 +122,7 @@ fn stream_tokens<'a, F>(
     opts: LexerOptions,
     ident_offsets: Option<&[usize]>,
     mut emit: F,
-) -> VmResult<()>
+) -> VmResult<Vec<LexWarning>>
 where
     F: FnMut(i64, &'a [u8], u32, usize) -> VmResult<()>,
 {
@@ -180,6 +180,18 @@ where
             need_tokens = Some(3);
         }
     }
+    Ok(lexer.take_warnings())
+}
+
+/// Raises the scanner's warnings (an octal escape above `\377`) at the
+/// running call, as C's scanner does while no file is being compiled. With
+/// `TOKEN_PARSE` the parser has raised them already, at their own lines.
+fn raise_scan_warnings(vm: &mut Vm, parsed: bool, warnings: &[LexWarning]) -> VmResult<()> {
+    if !parsed {
+        for w in warnings {
+            vm.raise(E_COMPILE_WARNING, &w.message)?;
+        }
+    }
     Ok(())
 }
 
@@ -219,7 +231,7 @@ fn token_get_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let opts = lexer_options(vm);
     let ident_offsets = parse_for_token_parse(vm, src, opts, a.int(1))?;
     let mut out = HashTable::with_capacity_packed(estimate_token_capacity(src.len()));
-    stream_tokens(
+    let warnings = stream_tokens(
         src,
         opts,
         ident_offsets.as_deref(),
@@ -236,6 +248,7 @@ fn token_get_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             Ok(())
         },
     )?;
+    raise_scan_warnings(vm, ident_offsets.is_some(), &warnings)?;
     Ok(Value::Array(ZArray::from_table(out)))
 }
 
@@ -373,7 +386,7 @@ fn tokenize_direct_subclass(
     opts: LexerOptions,
     ident_offsets: Option<&[usize]>,
     out: &mut HashTable,
-) -> VmResult<()> {
+) -> VmResult<Vec<LexWarning>> {
     {
         let guard = cls.defaults.borrow();
         if let Some(defaults) = guard.as_deref() {
@@ -436,7 +449,7 @@ fn tokenize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let ident_offsets = parse_for_token_parse(vm, src, opts, a.int(1))?;
     let mut out = HashTable::with_capacity_packed(estimate_token_capacity(src.len()));
 
-    if is_plain_php_token(&cls) {
+    let warnings = if is_plain_php_token(&cls) {
         stream_tokens(
             src,
             opts,
@@ -448,9 +461,9 @@ fn tokenize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 let _ = out.push(Value::Object(o));
                 Ok(())
             },
-        )?;
+        )?
     } else if has_direct_token_slots(&cls) {
-        tokenize_direct_subclass(vm, &cls, src, opts, ident_offsets.as_deref(), &mut out)?;
+        tokenize_direct_subclass(vm, &cls, src, opts, ident_offsets.as_deref(), &mut out)?
     } else {
         stream_tokens(
             src,
@@ -469,8 +482,9 @@ fn tokenize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 let _ = out.push(Value::Object(o));
                 Ok(())
             },
-        )?;
-    }
+        )?
+    };
+    raise_scan_warnings(vm, ident_offsets.is_some(), &warnings)?;
     Ok(Value::Array(ZArray::from_table(out)))
 }
 
@@ -693,6 +707,7 @@ debug_zval_dump($p[1]->text, $p[1]->getTokenName());
     fn token_parse_reclassifies_identifiers_and_preserves_errors_and_halt_compiler() {
         let out = run_php(
             r#"
+function n($a) { $n = 0; foreach ($a as $_) { $n++; } return $n; }
 $code = '<?php namespace list; class A { const FOR = 1; public function array() {} } A::class; A::FOR; f(match: 1); readonly();';
 foreach (PhpToken::tokenize($code, TOKEN_PARSE) as $tok) {
     if ($tok->id === T_STRING) {
@@ -709,7 +724,7 @@ $halt = "<?php __halt_compiler()?>\nabc";
 $t1 = token_get_all($halt);
 $t2 = token_get_all($halt, TOKEN_PARSE);
 $t3 = PhpToken::tokenize($halt);
-echo $t1[count($t1) - 1][2], '|', $t2[count($t2) - 1][2], '|', $t3[count($t3) - 1]->line, "\n";
+echo $t1[n($t1) - 1][2], '|', $t2[n($t2) - 1][2], '|', $t3[n($t3) - 1]->line, "\n";
 "#,
         );
         assert_eq!(
@@ -726,6 +741,7 @@ echo $t1[count($t1) - 1][2], '|', $t2[count($t2) - 1][2], '|', $t3[count($t3) - 
     fn php_token_subclasses_direct_and_fallback_paths() {
         let out = run_php(
             r#"
+function n($a) { $n = 0; foreach ($a as $_) { $n++; } return $n; }
 class SubPlain extends PhpToken {
     public int $extra = 42;
 }
@@ -746,11 +762,11 @@ abstract class SubAbstract extends PhpToken {}
 // First and second calls exercise lazy default evaluation and cached fast path.
 $a1 = SubPlain::tokenize('<?php echo 1;');
 $a2 = SubPlain::tokenize('<?php echo 2;');
-echo count($a1), '|', $a1[0]->extra, '|', $a1[1]->id, '|', $a1[1]->text, '|', $a1[1]->line, '|', $a1[1]->pos, '|', $a2[3]->text, "\n";
+echo n($a1), '|', $a1[0]->extra, '|', $a1[1]->id, '|', $a1[1]->text, '|', $a1[1]->line, '|', $a1[1]->pos, '|', $a2[3]->text, "\n";
 
 $b1 = SubRef::tokenize('<?php echo 1;');
 $b2 = SubRef::tokenize('<?php echo 2;');
-echo count($b1), '|', count($b1[0]->extra), '|', count($b2[3]->extra), '|', $b2[3]->text, '|', $b2[3]->pos, "\n";
+echo n($b1), '|', n($b1[0]->extra), '|', n($b2[3]->extra), '|', $b2[3]->text, '|', $b2[3]->pos, "\n";
 
 $c = SubRedecl::tokenize('<?php echo 1;');
 echo $c[0]->id, '|', $c[1]->id, '|', $c[1]->text, "\n";
@@ -770,7 +786,7 @@ try {
     echo $e::class, ': ', $e->getMessage(), "\n";
 }
 
-echo count(token_get_all('')), '|', count(PhpToken::tokenize('')), "\n";
+echo n(token_get_all('')), '|', n(PhpToken::tokenize('')), "\n";
 "#,
         );
         assert_eq!(
@@ -784,6 +800,36 @@ echo count(token_get_all('')), '|', count(PhpToken::tokenize('')), "\n";
                 "Error: Cannot instantiate abstract class SubAbstract\n",
                 "0|0\n",
             )
+        );
+    }
+
+    // Expected values: /usr/bin/php8.5. Heredoc text is only unescaped for
+    // the parser, so its escape warns with TOKEN_PARSE alone.
+    #[test]
+    fn octal_overflow_warns_at_the_call_or_at_the_tokenized_line() {
+        let out = run_php(
+            r#"
+$c = "<?php\n\$a = \"\\400\n\\777\"; \$b = <<<E\n\\400\nE;";
+$x = token_get_all($c);
+$x = PhpToken::tokenize($c);
+$x = token_get_all($c, TOKEN_PARSE);
+"#,
+        );
+        let at = |n: &str, place: &str| {
+            format!("\nWarning: Octal escape sequence overflow \\{n} is greater than \\377 in {place}\n")
+        };
+        assert_eq!(
+            out,
+            [
+                at("400", "test.php on line 4"),
+                at("777", "test.php on line 4"),
+                at("400", "test.php on line 5"),
+                at("777", "test.php on line 5"),
+                at("400", " on line 2"),
+                at("777", " on line 3"),
+                at("400", " on line 4"),
+            ]
+            .concat()
         );
     }
 }
