@@ -219,3 +219,76 @@ const CHANGED_EXPECTED: &str = r"[2] null
 [8192] [[1],[1]]
 [8192] [1,3]
 ";
+
+/// `unset()` by an offset that warns, with a handler that changes the
+/// array: the element goes from the table the op had when it warned, and
+/// not at all when the handler freed that table or, for a float, threw
+/// (ref: `ZEND_UNSET_DIM`, `slow_index_convert`). Expected output: PHP 8.5.
+#[test]
+fn an_error_handler_changes_the_array_an_offset_is_unset_of() {
+    assert_eq!(run(UNSET), UNSET_EXPECTED);
+}
+
+const UNSET: &str = r#"<?php
+function on($do) { global $k; $k = null; set_error_handler(function ($n, $m) use ($do) { echo "[$n] "; $do(); }); }
+function out() { global $a, $k; echo json_encode([$a, $k]), "\n"; }
+class D { function __destruct() { echo "gone "; } }
+echo "append\n";
+on(function () { global $a; $a[] = 3; });
+$a = [1, 2]; unset($a[1.5]); out();
+$a = [1, 2]; $b = $a; unset($a[1.5]); out();
+$a = [1, [5, 6]]; unset($a[1.5][0]); out();
+on(function () { global $a; $a[0][] = 3; });
+$a = [[1, 2]]; unset($a[0][1.5]); out();
+$a = [[1, [5, 6]]]; unset($a[0][1.5][0]); out();
+$a = [['' => [5, 6]]]; unset($a[0][$u][0]); out();
+$a = [['' => [5, 6]]]; unset($a[0][null][0]); out();
+echo "free\n";
+on(function () { global $a; $a = null; });
+$a = [1, 2]; unset($a[1.5]); out();
+$a = [['' => [5, 6]]]; unset($a[0][$u][0]); out();
+$a = [[1, [5, 6]]]; unset($a[0][1.5][0]); out();
+echo "keep\n";
+on(function () { global $a, $k; $k = $a; });
+$a = [1, 2]; unset($a[1.5]); out();
+$a = ['' => 1, 2]; unset($a[$u]); out();
+$a = [1, [5, 6]]; unset($a[1.5][0]); out();
+echo "throw\n";
+on(function () { throw new Exception('x'); });
+$a = [1, new D]; try { unset($a[1.5]); } catch (Exception $e) { echo $e->getMessage(), ' '; } out();
+$a = ['' => 1, 2]; try { unset($a[$u]); } catch (Exception $e) { echo $e->getMessage(), ' '; } out();
+$a = [1, [5, 6]]; try { unset($a[1.5][0]); } catch (Exception $e) { echo $e->getMessage(), ' '; } out();
+echo "nothing\n";
+on(function () {});
+$a = [1, new D]; unset($a[1.5]); out();
+$a = ['' => new D, 2]; unset($a[$u]); out();
+$a = [1, [5, new D]]; unset($a[1.5][1.5]); out();
+$o = new stdClass; $o->p = [1, 2]; unset($o->p[1.5], $o->p[NAN]); echo json_encode($o), "\n";
+"#;
+
+const UNSET_EXPECTED: &str = r#"append
+[8192] [[1,2,3],null]
+[8192] [[1,2,3],null]
+[8192] [[1,[5,6],3],null]
+[8192] [[[1,2,3]],null]
+[8192] [[[1,[5,6],3]],null]
+[2] [[{"":[5,6],"0":3}],null]
+[8192] [[{"":[5,6],"0":3}],null]
+free
+[8192] [null,null]
+[2] [null,null]
+[8192] [null,null]
+keep
+[8192] [[1],[1]]
+[2] [[2],[2]]
+[8192] [[1,{"1":6}],[1,{"1":6}]]
+throw
+[8192] x [[1,{}],null]
+gone [2] x [[2],null]
+[8192] x [[1,[5,6]],null]
+nothing
+[8192] gone [[1],null]
+[2] gone [[2],null]
+[8192] [8192] gone [[1,[5]],null]
+[8192] [2] [8192] {"p":[]}
+"#;

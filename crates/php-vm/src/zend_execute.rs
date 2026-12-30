@@ -24,7 +24,7 @@ use crate::zend_op::{
 };
 use crate::zend_opcode::OpBlock;
 use php_runtime::value::ty;
-use php_runtime::{ops, FeStep, Value, ZStr};
+use php_runtime::{ops, ArrayKey, FeStep, Value, ZStr};
 use std::ptr;
 
 use crate::run_time_cache::RunTimeCache;
@@ -3673,6 +3673,15 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                             _ => {}
                         }
                     }
+                    if unset_offset_warns(vm, (*zval_deref(dp)).ty()) {
+                        let r = fetch_dim_unset_watched::<T2>(vm, ex, opline, target, dp);
+                        let (out, r) = match r {
+                            Ok(v) => (v, Ok(Flow::Next(opline.add(1)))),
+                            Err(t) => (Value::Null, Err(t)),
+                        };
+                        ptr::write(result, out);
+                        return r;
+                    }
                 } else if tty == ty::NULL {
                     let dp = operand::<T2>(ex, opline, (*opline).op2);
                     if !(T2 == IS_CV && (*dp).is_undef()) {
@@ -7106,6 +7115,11 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
                         _ => {}
                     }
                 }
+                // (Null is the empty key without a word here.)
+                let offset = (*zval_deref(dp)).ty();
+                if unset_offset_warns(vm, offset) && (offset != ty::NULL || (*dp).is_undef()) {
+                    return unset_dim_watched::<T2>(vm, ex, opline, target, dp);
+                }
             }
         }
         (*ex).opline = opline.cast();
@@ -7154,6 +7168,118 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
         // The removed element's destructor runs in this op.
         poll_destructors(vm)?;
         next(opline)
+    }
+}
+
+/// Whether an `unset()`'s offset of this type is converted with a warning
+/// that an error handler sees, which may do anything to the array: then
+/// [`unset_dim_watched`] and [`fetch_dim_unset_watched`] do the op's work.
+#[inline]
+fn unset_offset_warns(vm: &Vm, offset: u8) -> bool {
+    matches!(offset, ty::UNDEF | ty::NULL | ty::DOUBLE | ty::RESOURCE)
+        && !vm.error_handlers.is_empty()
+}
+
+/// `ZEND_UNSET_DIM` of an array by the offset `*dp`, an undefined compiled
+/// variable, a float or a resource, with an error handler set. C removes
+/// the element from the table it had when it warned: not the one the
+/// handler gave the variable meanwhile, and also when the handler kept that
+/// table. It removes none when the handler freed the table, nor from a
+/// float offset's when it threw.
+///
+/// # Safety
+/// The op's operands; `*target` is an array.
+#[cold]
+#[inline(never)]
+unsafe fn unset_dim_watched<const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    target: *mut Value,
+    dp: *mut Value,
+) -> Body {
+    // SAFETY: the caller's; `ht` keeps its table alive, and the borrow of
+    // it ends before any code runs.
+    unsafe {
+        (*ex).opline = opline.cast();
+        // `SEPARATE_ARRAY`.
+        let _ = (*target).as_array_mut();
+        let Some(mut ht) = (*target).as_array().cloned() else {
+            return next(opline);
+        };
+        let float = (*zval_deref(dp)).ty() == ty::DOUBLE;
+        let (key, raised) = if (*dp).is_undef() {
+            let raised = zval_undefined_cv(vm, ex, opline, (*opline).op2);
+            (ArrayKey::Str(ZStr::empty()), raised)
+        } else {
+            let d = (*zval_deref(dp)).clone();
+            free_op::<T2>(dp);
+            let mut diags = Vec::new();
+            match crate::place::key_of(&d, &mut diags, crate::exec::KeyCtx::Unset) {
+                Ok(key) => (key, vm.flush_diags(diags)),
+                Err(e) => return Err(vm.walk_err(e)),
+            }
+        };
+        let thrown = match raised {
+            Ok(()) => None,
+            Err(Throw::Exception(e)) => Some(Throw::Exception(e)),
+            Err(t) => return Err(t),
+        };
+        if ht.refcount() > 1 && !(float && thrown.is_some()) {
+            if let Some(old) = ht.table_mut_shared().and_then(|t| t.remove(&key)) {
+                if old.is_refcounted() {
+                    zval_ptr_dtor(old);
+                    poll_destructors(vm)?;
+                }
+            }
+        }
+        thrown.map_or_else(|| next(opline), Err)
+    }
+}
+
+/// `zend_fetch_dimension_address_UNSET` of an array by the offset `*dp`,
+/// one [`unset_offset_warns`] is true for (`slow_index_convert`): the
+/// element (`IS_INDIRECT`), or `null` when there is none or when the
+/// handler freed the table.
+///
+/// # Safety
+/// As [`unset_dim_watched`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn fetch_dim_unset_watched<const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    target: *mut Value,
+    dp: *mut Value,
+) -> VmResult<Value> {
+    // SAFETY: as in `unset_dim_watched`; the element found is in a table
+    // that somebody beside `ht` holds.
+    unsafe {
+        // `SEPARATE_ARRAY`.
+        let _ = (*target).as_array_mut();
+        let Some(mut ht) = (*target).as_array().cloned() else {
+            return Ok(Value::Null);
+        };
+        if (*dp).is_undef() {
+            zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+            if ht.refcount() == 1 {
+                return Ok(Value::Null);
+            }
+        }
+        let d = (*zval_deref(dp)).clone();
+        free_op::<T2>(dp);
+        let mut diags = Vec::new();
+        let key = crate::place::key_of(&d, &mut diags, crate::exec::KeyCtx::Write)
+            .map_err(|e| vm.walk_err(e))?;
+        vm.flush_diags(diags)?;
+        if ht.refcount() == 1 {
+            return Ok(Value::Null);
+        }
+        let slot = ht.table_mut_shared().and_then(|t| t.get_mut(&key));
+        Ok(slot.map_or(Value::Null, |slot| {
+            Value::indirect(ptr::from_mut(slot).cast())
+        }))
     }
 }
 
