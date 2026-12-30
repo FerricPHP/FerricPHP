@@ -41,6 +41,9 @@ pub(crate) enum ParamKey {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ParamTable {
     entries: Vec<(ParamKey, BoundParam)>,
+    /// Whether the keys are other than positions in ascending order, which they
+    /// are for the parameters `execute()` is given.
+    mixed: bool,
 }
 
 impl ParamTable {
@@ -48,28 +51,72 @@ impl ParamTable {
         self.entries.len()
     }
 
+    /// The place of a key, in the order of binding.
+    fn place(&self, key: &ParamKey) -> Option<usize> {
+        if self.mixed {
+            return self.entries.iter().position(|(k, _)| {
+                #[cfg(test)]
+                tests::LOOKED_AT.set(tests::LOOKED_AT.get() + 1);
+                k == key
+            });
+        }
+        let ParamKey::Index(wanted) = key else {
+            return None;
+        };
+        if self.last_position() < Some(*wanted) {
+            return None;
+        }
+        let position = |(k, _): &(ParamKey, BoundParam)| {
+            #[cfg(test)]
+            tests::LOOKED_AT.set(tests::LOOKED_AT.get() + 1);
+            match k {
+                ParamKey::Index(i) => *i,
+                ParamKey::Name(_) => i64::MAX,
+            }
+        };
+        self.entries.binary_search_by_key(wanted, position).ok()
+    }
+
+    fn last_position(&self) -> Option<i64> {
+        match self.entries.last() {
+            Some((ParamKey::Index(i), _)) => Some(*i),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, key: &ParamKey) -> Option<&BoundParam> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, p)| p)
+        self.at(self.place(key)?)
     }
 
     pub fn get_mut(&mut self, key: &ParamKey) -> Option<&mut BoundParam> {
-        self.entries
-            .iter_mut()
-            .find(|(k, _)| k == key)
-            .map(|(_, p)| p)
+        let i = self.place(key)?;
+        self.at_mut(i)
     }
 
     /// `zend_hash_update`: replaces in place or appends.
     pub fn update(&mut self, key: ParamKey, p: BoundParam) {
         if let Some(slot) = self.get_mut(&key) {
             *slot = p;
-        } else {
-            self.entries.push((key, p));
+            return;
         }
+        self.mixed |= match key {
+            ParamKey::Index(i) => self.last_position() >= Some(i),
+            ParamKey::Name(_) => true,
+        };
+        self.entries.push((key, p));
     }
 
     pub fn remove(&mut self, key: &ParamKey) {
-        self.entries.retain(|(k, _)| k != key);
+        if let Some(i) = self.place(key) {
+            self.entries.remove(i);
+        }
+    }
+
+    /// Takes all parameters out and makes room for `count`.
+    fn clear(&mut self, count: usize) {
+        self.entries.clear();
+        self.entries.reserve(count);
+        self.mixed = false;
     }
 
     /// The parameter in place `i`, in the order of binding.
@@ -369,10 +416,10 @@ impl Stmt {
     fn hook(
         &self,
         cx: &mut Ctx<'_>,
+        d: &dyn StmtDriver,
         param: &mut BoundParam,
         event: ParamEvent,
     ) -> Option<Result<(), DriverError>> {
-        let d = self.driver()?;
         let executed = self.executed.get();
         cx.with_driver(|dcx| d.param_hook(dcx, param, event, executed))
     }
@@ -385,6 +432,9 @@ impl Stmt {
         if dbh.flags.get().skip_param_evt & event.bit() != 0 {
             return true;
         }
+        let Some(d) = self.driver() else {
+            return true;
+        };
         self.in_param_event.set(true);
         let mut ret = true;
         'tables: for table in [&self.bound_params, &self.bound_columns] {
@@ -395,7 +445,7 @@ impl Stmt {
                 let Some(mut p) = table.borrow().as_ref().and_then(|t| t.at(i).cloned()) else {
                     continue;
                 };
-                let r = self.hook(cx, &mut p, event);
+                let r = self.hook(cx, &*d, &mut p, event);
                 if let Some(slot) = table.borrow_mut().as_mut().and_then(|t| t.at_mut(i)) {
                     *slot = p;
                 }
@@ -531,8 +581,8 @@ impl Stmt {
         let hooked = self
             .dbh()
             .is_none_or(|dbh| dbh.flags.get().skip_param_evt & ParamEvent::Alloc.bit() == 0);
-        if hooked {
-            if let Some(Err(e)) = self.hook(cx, &mut param, ParamEvent::Normalize) {
+        if let (true, Some(d)) = (hooked, self.driver()) {
+            if let Some(Err(e)) = self.hook(cx, &*d, &mut param, ParamEvent::Normalize) {
                 self.apply(cx, e);
                 self.handle_err(cx);
                 return false;
@@ -564,7 +614,9 @@ impl Stmt {
         let Some(mut stored) = table.borrow().as_ref().and_then(|t| t.get(&key).cloned()) else {
             return true;
         };
-        let r = self.hook(cx, &mut stored, ParamEvent::Alloc);
+        let r = self
+            .driver()
+            .and_then(|d| self.hook(cx, &*d, &mut stored, ParamEvent::Alloc));
         if let Some(Err(e)) = r {
             if let Some(t) = table.borrow_mut().as_mut() {
                 t.remove(&key);
@@ -678,7 +730,12 @@ impl Stmt {
         self.execute_incomplete.set(true);
         self.clear_err();
         if let Some(params) = params {
-            self.bound_params.borrow_mut().take();
+            // Not borrowed while it is cleared: a destructor may use the statement.
+            let table = self.bound_params.borrow_mut().take();
+            if let (Some(mut table), false) = (table, params.is_empty()) {
+                table.clear(params.len());
+                *self.bound_params.borrow_mut() = Some(table);
+            }
             for (k, v) in params {
                 let (name, paramno) = match k.kind() {
                     KeyRef::Str(s) => (Some(s.clone()), -1),
@@ -1356,5 +1413,84 @@ impl PdoStatement {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How many keys the lookups of this thread compared.
+        pub(super) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn param(paramno: i64, value: i64) -> BoundParam {
+        BoundParam {
+            parameter: Value::Int(value),
+            driver_params: None,
+            paramno,
+            name: None,
+            max_value_len: 0,
+            param_type: PARAM_STR,
+            is_param: true,
+        }
+    }
+
+    /// `execute()` binds each parameter and looks for it again. The table has to find
+    /// 1,500 of them without comparing each with all the others, which made an INSERT
+    /// of 500 rows cost 34 times what it costs in C.
+    #[test]
+    fn parameters_in_ascending_order_are_not_compared_with_all_the_others() {
+        let mut table = ParamTable::default();
+        LOOKED_AT.set(0);
+        for i in 0..1500 {
+            table.update(ParamKey::Index(i), param(i, i));
+            assert!(table.get(&ParamKey::Index(i)).is_some());
+        }
+        for i in 0..1500 {
+            table.update(ParamKey::Index(i), param(i, -i));
+        }
+        // A binary search looks at 12 of 1,500 keys, one after the other these
+        // 3,000 lookups would compare more than two million.
+        assert!(LOOKED_AT.get() <= 3000 * 12, "{}", LOOKED_AT.get());
+    }
+
+    /// The table finds, replaces, removes and orders like a list of pairs, whether
+    /// the keys come as positions in ascending order or not.
+    #[test]
+    fn a_param_table_is_a_list_in_the_order_of_binding() {
+        let index = ParamKey::Index;
+        let name = |n: &str| ParamKey::Name(ZStr::from(n));
+        for keys in [
+            vec![index(0), index(1), index(2), index(1), index(5), index(3)],
+            vec![index(2), index(0), index(1), index(0)],
+            vec![index(0), name(":a"), index(1), name(":b"), name(":a")],
+            vec![name(":a"), index(0)],
+        ] {
+            for removed in [index(-1), index(0), index(1), index(4), name(":a")] {
+                let mut table = ParamTable::default();
+                let mut list: Vec<(ParamKey, i64)> = Vec::new();
+                for (value, key) in (0..).zip(keys.iter().chain(&keys)) {
+                    if value == 4 {
+                        table.remove(&removed);
+                        list.retain(|(k, _)| *k != removed);
+                    }
+                    table.update(key.clone(), param(value, value));
+                    match list.iter_mut().find(|(k, _)| k == key) {
+                        Some(entry) => entry.1 = value,
+                        None => list.push((key.clone(), value)),
+                    }
+                    let got: Vec<_> = table.iter().map(|(k, p)| (k.clone(), p.paramno)).collect();
+                    assert_eq!(got, list);
+                    for key in keys.iter().chain([&removed]) {
+                        let wanted = list.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
+                        assert_eq!(table.get(key).map(|p| p.paramno), wanted, "{key:?}");
+                    }
+                }
+                table.clear(2);
+                assert_eq!((table.len(), table.get(&index(0)).is_none()), (0, true));
+            }
+        }
     }
 }

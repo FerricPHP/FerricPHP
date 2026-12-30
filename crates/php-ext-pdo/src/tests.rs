@@ -103,6 +103,54 @@ fn execute_with_parameters_of_every_kind() {
     );
 }
 
+/// Guards the results of the parameter table, which is searched in one way for positions in
+/// ascending order and in another for all others, and is used again by the next `execute()`.
+/// What a lookup costs is guarded in php-pdo:
+/// `parameters_in_ascending_order_are_not_compared_with_all_the_others`.
+#[test]
+fn execute_with_many_parameters_and_again_with_others() {
+    let out = run(r#"
+        $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $db->exec('CREATE TABLE t(a, b, c)');
+        $sql = 'INSERT INTO t VALUES (?, ?, ?)';
+        for ($i = 1; $i < 500; $i++) { $sql .= ', (?, ?, ?)'; }
+        $s = $db->prepare($sql);
+        $up = $down = [];
+        for ($i = 0; $i < 1500; $i++) { $up[$i] = $i + 1; }
+        for ($i = 1499; $i >= 0; $i--) { $down[$i] = $i + 1; }
+        $s->execute($up);
+        $s->execute($down);
+        echo implode(',', $db->query('SELECT count(*), sum(a), sum(b), sum(c) FROM t')->fetch(PDO::FETCH_NUM)), ';';
+        try { $s->execute([]); echo 'none;'; } catch (PDOException $e) { echo $e->getMessage(), ';'; }
+        $q = $db->prepare('SELECT ?, ?');
+        $q->bindValue(2, 'two');
+        $q->bindValue(1, 'one');
+        $q->execute();
+        echo implode(',', $q->fetch(PDO::FETCH_NUM)), ';';
+        $q->execute(['a', 'b']);
+        echo implode(',', $q->fetch(PDO::FETCH_NUM)), ';';
+        $q->debugDumpParams();
+    "#);
+    assert_eq!(
+        out,
+        concat!(
+            "1000,749500,750500,751500;none;one,two;a,b;",
+            "SQL: [11] SELECT ?, ?\n",
+            "Params:  2\n",
+            "Key: Position #0:\n",
+            "paramno=0\n",
+            "name=[0] \"\"\n",
+            "is_param=1\n",
+            "param_type=2\n",
+            "Key: Position #1:\n",
+            "paramno=1\n",
+            "name=[0] \"\"\n",
+            "is_param=1\n",
+            "param_type=2\n",
+        )
+    );
+}
+
 #[test]
 fn pdo_exception_carries_error_info() {
     let out = run(r#"
