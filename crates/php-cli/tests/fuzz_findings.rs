@@ -55,7 +55,9 @@ echo c1(1), ' ', c2(1), ' '; p(); echo c3();"#;
 
 #[test]
 fn endless_generator_recursion_throws() {
+    // The generators must not use up the memory before the stack ends.
     let code = r#"
+ini_set('memory_limit', '1G');
 function gen() { $g = gen(); $g->current(); yield 1; }
 try { gen()->current(); } catch (Error $e) { echo get_class($e), ' ', substr($e->getMessage(), 0, 26); }
 function ok() { yield 7; } echo ' ', ok()->current();"#;

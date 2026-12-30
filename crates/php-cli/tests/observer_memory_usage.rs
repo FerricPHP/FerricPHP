@@ -63,8 +63,12 @@ echo $m1 - $m0, " ";
 $z = array_map(fn($v) => memory_get_usage(), [1, 2]);
 echo $z[1] - $z[0], "\n";
 "#;
-    // usort() separates the literal array $y holds, in php-src too.
-    let want = "0 0 0 248 0\n";
-    assert_eq!(run(&[], code), want);
-    assert_eq!(run(&OBSERVED, code), want);
+    // usort() separates the literal array $y holds, in php-src too (248
+    // bytes there and in our debug build, 240 in an optimized one).
+    let plain = run(&[], code);
+    assert!(
+        ["0 0 0 248 0\n", "0 0 0 240 0\n"].contains(&plain.as_str()),
+        "{plain}"
+    );
+    assert_eq!(run(&OBSERVED, code), plain);
 }

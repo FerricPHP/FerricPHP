@@ -195,7 +195,7 @@ fn directives_are_restored_at_the_end_without_a_word() {
         "GET",
         b"",
     );
-    assert!(out.ends_with("\n\nout\n"), "{out}");
+    assert!(out.ends_with("\r\n\r\nout\n"), "{out}");
 }
 
 /// `-q`: the headers count as sent, but nothing refuses to change them, and
