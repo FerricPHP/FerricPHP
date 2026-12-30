@@ -236,6 +236,7 @@ mod php_cli_tests {
     mod static_prop_sites;
     mod static_property_writes;
     mod static_props;
+    mod static_typed_writes;
     mod statics_between_requests;
     mod std_stream_descriptors;
     mod stream_read_all_stats;

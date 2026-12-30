@@ -8663,6 +8663,31 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool, const CL
     }
 }
 
+/// [`poll_destructors`] at the end of an op whose result is written: when
+/// one threw, the result goes too (`ZEND_HANDLE_EXCEPTION` frees that of the
+/// op that threw).
+///
+/// # Safety
+/// `opline` is an op of frame `ex` with its result, if used, written.
+#[inline]
+unsafe fn poll_destructors_of_result(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> VmResult<()> {
+    let r = poll_destructors(vm);
+    if r.is_err() {
+        std::hint::cold_path();
+        // SAFETY: the caller's.
+        unsafe {
+            if (*opline).result_type != IS_UNUSED {
+                zval_ptr_dtor_nogc(zval_take(ex_var(ex, (*opline).result)));
+            }
+        }
+    }
+    r
+}
+
 /// [`zend_assign_static_prop_handler`] past its common case.
 #[inline(never)]
 unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
@@ -8715,8 +8740,14 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
         };
         // `ZEND_ASSIGN_STATIC_PROP` of an untyped one with no set
         // visibility: the value stored (`zend_assign_to_variable`) unless
-        // it holds a reference.
-        if !OP && kind == SP_PLAIN && !(T3 == IS_CV && (*vp).is_undef()) {
+        // it holds a reference. So is one of a typed property when the type
+        // takes it as it is (`zend_assign_to_typed_prop`); that one is
+        // initialized, or its site would not have it.
+        if !OP
+            && (T3 != IS_CV || !(*vp).is_undef())
+            && (kind == SP_PLAIN
+                || (kind == SP_TYPED && static_takes(*cache.add(2) & !7, zval_deref(vp))))
+        {
             if let Ok(mut b) = (*cell).try_borrow_mut() {
                 if !b.is_reference() {
                     let v = if T3 == IS_TMP_VAR {
@@ -8737,7 +8768,7 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                     if old.is_refcounted() {
                         (*ex).opline = opline.cast();
                         zval_ptr_dtor(old);
-                        poll_destructors(vm)?;
+                        poll_destructors_of_result(vm, ex, opline)?;
                     }
                     return Ok(Flow::Next(opline.add(2)));
                 }
@@ -8763,7 +8794,7 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
             if (*opline).result_type != IS_UNUSED {
                 ptr::write(ex_var(ex, (*opline).result), v);
             }
-            poll_destructors(vm)?;
+            poll_destructors_of_result(vm, ex, opline)?;
             return Ok(Flow::Next(opline.add(2)));
         }
         let name = match static_prop_name(vm, ex, opline) {
@@ -8825,7 +8856,7 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), v);
         }
-        poll_destructors(vm)?;
+        poll_destructors_of_result(vm, ex, opline)?;
         Ok(Flow::Next(opline.add(2)))
     }
 }
@@ -40376,6 +40407,23 @@ unsafe fn static_prop_found(
             return cell;
         }
         static_prop_kept(vm, ex, opline, cache)
+    }
+}
+
+/// Whether the type of the static property at `sp` ([`SP_KIND`]'s address)
+/// takes `*v` without a conversion, whatever `strict_types` says. Not for
+/// what has to be resolved to tell (`self`, an intersection, `callable`).
+///
+/// # Safety
+/// `sp` is a property of a class in use, `v` a live value.
+#[inline(always)]
+unsafe fn static_takes(sp: usize, v: *const Value) -> bool {
+    // SAFETY: the caller's.
+    unsafe {
+        (*(sp as *const crate::class::StaticProp))
+            .ty
+            .as_ref()
+            .is_some_and(|t| t.took_object(&*v) || crate::call::param_accepts(t, &*v))
     }
 }
 
