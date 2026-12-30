@@ -8,7 +8,8 @@
 //! answers only what that reports nothing and throws nothing about: an
 //! error, a diagnostic or an encoding it would warn about is the handler's.
 
-use super::{str_value, Entry};
+use super::strings::steal_unique_str;
+use super::{str_value, Entry, MutEntry};
 use crate::vm::Vm;
 use php_mbstring::encoding::EncodingNo;
 use php_mbstring::state::EncodingList;
@@ -41,13 +42,17 @@ fn state<R>(enc: Option<&[u8]>, f: impl FnOnce(&mut MbState) -> MbResult<R>) -> 
     .flatten()
 }
 
-/// Whether `enc` (`None`: the internal encoding) is UTF-8.
+/// Whether `enc` (`None`: the internal encoding) resolves cleanly to UTF-8
+/// without touching `REQUEST`'s `RefCell`.
+///
+/// Observability guard: if `enc` is `Some(...)` and `REQUEST.last_used_encoding`
+/// currently holds a deprecated encoding (`Base64`, `QPrint`, `HTML-ENTITIES`,
+/// `Uuencode`), we fall through so `get_encoding` updates `last_used_encoding`
+/// identically to php-src's `php_mb_get_encoding`.
+#[inline]
 fn is_utf8(enc: Option<&[u8]>) -> bool {
-    match enc {
-        Some(e) => e.eq_ignore_ascii_case(b"utf-8") || e.eq_ignore_ascii_case(b"utf8"),
-        None => php_mbstring::state::current_internal_encoding()
-            .is_some_and(php_mbstring::Encoding::is_utf8),
-    }
+    php_mbstring::state::is_utf8_name_fast(enc)
+        && (enc.is_none() || !php_mbstring::state::last_used_is_deprecated())
 }
 
 /// The string argument `i`.
@@ -85,6 +90,15 @@ fn opt_str<'a>(args: &[&'a Value], i: usize) -> Option<Option<&'a [u8]>> {
     }
 }
 
+/// The `?string` argument `i` from owned mutable-slot arguments.
+fn opt_str_val(args: &[Value], i: usize) -> Option<Option<&[u8]>> {
+    match args.get(i).map(Value::kind) {
+        None | Some(Kind::Null) => Some(None),
+        Some(Kind::Str(s)) => Some(Some(s.as_bytes())),
+        _ => None,
+    }
+}
+
 fn int_or_false(n: Option<i64>) -> Value {
     n.map_or(Value::Bool(false), Value::Int)
 }
@@ -98,14 +112,29 @@ fn to_i64(n: usize) -> Option<i64> {
 }
 
 /// `mb_strlen($string, $encoding = null)`.
+///
+/// Observability invariants (UTF-8 lock-free fast path):
+/// - Guarded by `is_utf8(enc)` (lock-free `INTERNAL_IS_UTF8`).
+/// - Valid UTF-8 and ASCII strings cache `F_VALID_UTF8` (matching php-src's
+///   `mb_get_strlen` -> `mb_check_str_encoding`) and count non-continuation
+///   bytes via SSE2/SWAR `fast_strlen_utf8` without touching `REQUEST`.
 fn mb_strlen(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() > 2 {
         return None;
     }
     let s = str_at(args, 0)?;
     let enc = opt_str(args, 1)?;
-    if s.is_valid_utf8() && is_utf8(enc) {
-        return Some(Value::Int(to_i64(strings::fast_strlen_utf8(s.as_bytes()))?));
+    if is_utf8(enc) {
+        if s.is_valid_utf8() {
+            return Some(Value::Int(to_i64(strings::fast_strlen_utf8(s.as_bytes()))?));
+        }
+        if s.as_bytes().is_ascii() {
+            s.mark_valid_utf8();
+            return Some(Value::Int(to_i64(s.len())?));
+        }
+        if s.check_valid_utf8() {
+            return Some(Value::Int(to_i64(strings::fast_strlen_utf8(s.as_bytes()))?));
+        }
     }
     state(enc, |st| st.mb_strlen(s.as_bytes(), enc)).map(Value::Int)
 }
@@ -199,25 +228,18 @@ fn mb_substr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     state(enc, |st| st.mb_substr(s.as_bytes(), start, len, enc)).map(str_value)
 }
 
-/// The arguments of `mb_strpos` and the like; `bounded` for the functions
-/// that fold the case of a copy of both strings.
-fn pos_args<'a>(
-    args: &[&'a Value],
-    bounded: bool,
-) -> Option<(&'a ZStr, &'a ZStr, i64, Option<&'a [u8]>)> {
+/// The arguments of `mb_strpos` and the like.
+fn pos_args<'a>(args: &[&'a Value]) -> Option<(&'a ZStr, &'a ZStr, i64, Option<&'a [u8]>)> {
     if args.len() > 4 || args.len() < 2 {
         return None;
     }
     let (h, n) = (str_at(args, 0)?, str_at(args, 1)?);
-    if bounded && (h.len() > LARGE || n.len() > LARGE) {
-        return None;
-    }
     Some((h, n, int_or(args, 2, 0)?, opt_str(args, 3)?))
 }
 
 /// `mb_strpos($haystack, $needle, $offset = 0, $encoding = null)`.
 fn mb_strpos(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (h, n, off, enc) = pos_args(args, false)?;
+    let (h, n, off, enc) = pos_args(args)?;
     if is_utf8(enc) {
         return match strings::find_strpos_utf8(h.as_bytes(), n.as_bytes(), off, false) {
             Ok(p) => Some(Value::Int(to_i64(p)?)),
@@ -230,7 +252,14 @@ fn mb_strpos(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `mb_strrpos($haystack, $needle, $offset = 0, $encoding = null)`.
 fn mb_strrpos(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (h, n, off, enc) = pos_args(args, false)?;
+    let (h, n, off, enc) = pos_args(args)?;
+    if is_utf8(enc) {
+        return match strings::find_strpos_utf8(h.as_bytes(), n.as_bytes(), off, true) {
+            Ok(p) => Some(Value::Int(to_i64(p)?)),
+            Err(StrposError::NotFound) => Some(Value::Bool(false)),
+            Err(StrposError::Offset) => None,
+        };
+    }
     state(enc, |st| {
         st.mb_strrpos(h.as_bytes(), n.as_bytes(), off, enc)
     })
@@ -238,8 +267,24 @@ fn mb_strrpos(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `mb_stripos($haystack, $needle, $offset = 0, $encoding = null)`.
+///
+/// Observability invariants (UTF-8 ASCII fast path):
+/// - Guarded by `is_utf8(enc)` (lock-free `INTERNAL_IS_UTF8`) and both
+///   `$haystack` and `$needle` being pure ASCII (under UTF-8 `FoldSimple`,
+///   ASCII bytes map 1:1 via ASCII lowercase with zero allocations).
+/// - Out-of-range `$offset` returns `None` so the handler throws `ValueError`.
 fn mb_stripos(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (h, n, off, enc) = pos_args(args, true)?;
+    let (h, n, off, enc) = pos_args(args)?;
+    if is_utf8(enc) && h.as_bytes().is_ascii() && n.as_bytes().is_ascii() {
+        return match strings::find_stripos_ascii(h.as_bytes(), n.as_bytes(), off, false) {
+            Ok(p) => Some(Value::Int(to_i64(p)?)),
+            Err(StrposError::NotFound) => Some(Value::Bool(false)),
+            Err(StrposError::Offset) => None,
+        };
+    }
+    if h.len() > LARGE || n.len() > LARGE {
+        return None;
+    }
     state(enc, |st| {
         st.mb_stripos(h.as_bytes(), n.as_bytes(), off, enc)
     })
@@ -247,8 +292,20 @@ fn mb_stripos(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `mb_strripos($haystack, $needle, $offset = 0, $encoding = null)`.
+///
+/// Observability invariants: same as [`mb_stripos`].
 fn mb_strripos(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (h, n, off, enc) = pos_args(args, true)?;
+    let (h, n, off, enc) = pos_args(args)?;
+    if is_utf8(enc) && h.as_bytes().is_ascii() && n.as_bytes().is_ascii() {
+        return match strings::find_stripos_ascii(h.as_bytes(), n.as_bytes(), off, true) {
+            Ok(p) => Some(Value::Int(to_i64(p)?)),
+            Err(StrposError::NotFound) => Some(Value::Bool(false)),
+            Err(StrposError::Offset) => None,
+        };
+    }
+    if h.len() > LARGE || n.len() > LARGE {
+        return None;
+    }
     state(enc, |st| {
         st.mb_strripos(h.as_bytes(), n.as_bytes(), off, enc)
     })
@@ -317,43 +374,154 @@ fn mb_strrichr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `mb_substr_count($haystack, $needle, $encoding = null)`.
+///
+/// Observability invariants (UTF-8 lock-free fast path):
+/// - Empty `$needle` returns `None` so the handler throws `ValueError`.
+/// - Guarded by `is_utf8(enc)` (lock-free `INTERNAL_IS_UTF8`).
+/// - Both `$haystack` and `$needle` must be valid UTF-8 (`check_valid_utf8`,
+///   caching `F_VALID_UTF8` identically to php-src `mbstring.c:2358-2370`);
+///   invalid UTF-8 bails to `fast_convert(..., ErrorMode::BadUtf8)`.
 fn mb_substr_count(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() > 3 || args.len() < 2 {
         return None;
     }
     let (h, n) = (str_at(args, 0)?, str_at(args, 1)?);
+    let enc = opt_str(args, 2)?;
+    if !n.is_empty() && is_utf8(enc) && h.check_valid_utf8() && n.check_valid_utf8() {
+        let count = if h.len() < n.len() {
+            0
+        } else {
+            strings::count_matches_valid_utf8(h.as_bytes(), n.as_bytes())
+        };
+        return Some(Value::Int(to_i64(count)?));
+    }
     if h.len() > LARGE || n.len() > LARGE {
         return None;
     }
-    let enc = opt_str(args, 2)?;
     state(enc, |st| {
         st.mb_substr_count(h.as_bytes(), n.as_bytes(), enc)
     })
     .map(Value::Int)
 }
 
-/// A function of a string and the encoding that gives a string.
-fn of_string(
-    args: &[&Value],
-    f: impl FnOnce(&mut MbState, &[u8], Option<&[u8]>) -> MbResult<Vec<u8>>,
-) -> Option<Value> {
+/// Fresh ASCII-lowercased or uppercased `ZStr` (never `s.clone()` because
+/// php-src `mb_strtolower`/`mb_strtoupper` at `mbstring.c:3082,3100` always
+/// returns a fresh `zend_string`, observable via `debug_zval_dump()`).
+fn ascii_case_fresh(s: &ZStr, lower: bool) -> Value {
+    let out = if lower && s.is_known_ascii_lowercase() {
+        ZStr::from_ascii(s.as_bytes())
+    } else {
+        let z = if lower {
+            ZStr::from_slice_mapped(s.as_bytes(), php_mbstring::unicode::ascii_to_lower_in_place)
+        } else {
+            ZStr::from_slice_mapped(s.as_bytes(), php_mbstring::unicode::ascii_to_upper_in_place)
+        };
+        if !z.is_valid_utf8() {
+            z.mark_valid_utf8();
+        }
+        z
+    };
+    Value::Str(out)
+}
+
+fn mb_strtoupper(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() > 2 {
         return None;
     }
     let s = str_at(args, 0)?;
     let enc = opt_str(args, 1)?;
+    if is_utf8(enc) && s.as_bytes().is_ascii() {
+        if s.len() > LARGE && !super::strings::fits(super::strings::zstr_size(s.len())) {
+            return None;
+        }
+        return Some(ascii_case_fresh(s, false));
+    }
     if s.len() > LARGE {
         return None;
     }
-    state(enc, |st| f(st, s.as_bytes(), enc)).map(str_value)
-}
-
-fn mb_strtoupper(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    of_string(args, MbState::mb_strtoupper)
+    state(enc, |st| st.mb_strtoupper(s.as_bytes(), enc)).map(str_value)
 }
 
 fn mb_strtolower(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    of_string(args, MbState::mb_strtolower)
+    if args.len() > 2 {
+        return None;
+    }
+    let s = str_at(args, 0)?;
+    let enc = opt_str(args, 1)?;
+    if is_utf8(enc) && s.as_bytes().is_ascii() {
+        if s.len() > LARGE && !super::strings::fits(super::strings::zstr_size(s.len())) {
+            return None;
+        }
+        return Some(ascii_case_fresh(s, true));
+    }
+    if s.len() > LARGE {
+        return None;
+    }
+    state(enc, |st| st.mb_strtolower(s.as_bytes(), enc)).map(str_value)
+}
+
+/// Mutable-slot `mb_strtolower` / `mb_strtoupper` (`rc == 1` in-place ASCII
+/// fast path).
+///
+/// Observability invariants:
+/// - Guarded by `is_utf8(enc)` (lock-free `INTERNAL_IS_UTF8`; non-UTF-8
+///   encodings such as Turkish `ISO-8859-9` fall through to `MbState`) and
+///   `s.as_bytes().is_ascii()` (non-ASCII UTF-8 falls through to Unicode case
+///   mapping, including Greek final sigma `Σ`).
+/// - On `rc == 1` (`ZStr::is_unique_counted`), stealing `args[0]` and mutating
+///   in place via `to_ascii_lowercase_owned` / `to_ascii_uppercase_owned`
+///   preserves `rc == 1` (invisible to `debug_zval_dump()`), invalidates cached
+///   hash & `F_LOWER` on change (setting `F_LOWER` on lowercase), and ensures
+///   `F_VALID_UTF8` is set.
+/// - On `rc >= 2` / interned / inline, returns a fresh `ZStr` via
+///   [`ascii_case_fresh`] (never `s.clone()`, matching php-src
+///   `mbstring.c:3082,3100`).
+/// - Never mutates or steals `args[0]` before every guard succeeds.
+fn case_mut(args: &mut [Value], lower: bool) -> Option<Value> {
+    if args.is_empty() || args.len() > 2 {
+        return None;
+    }
+    let ascii_utf8 = {
+        let s = args[0].as_str()?;
+        let enc = opt_str_val(args, 1)?;
+        is_utf8(enc) && s.as_bytes().is_ascii()
+    };
+    if ascii_utf8 {
+        if let Some(owned) = steal_unique_str(&mut args[0]) {
+            let out = if lower {
+                owned.to_ascii_lowercase_owned()
+            } else {
+                owned.to_ascii_uppercase_owned()
+            };
+            if !out.is_valid_utf8() {
+                out.mark_valid_utf8();
+            }
+            return Some(Value::Str(out));
+        }
+        let s = args[0].as_str()?;
+        if s.len() > LARGE && !super::strings::fits(super::strings::zstr_size(s.len())) {
+            return None;
+        }
+        return Some(ascii_case_fresh(s, lower));
+    }
+    let s = args[0].as_str()?;
+    let enc = opt_str_val(args, 1)?;
+    if s.len() > LARGE {
+        return None;
+    }
+    if lower {
+        state(enc, |st| st.mb_strtolower(s.as_bytes(), enc)).map(str_value)
+    } else {
+        state(enc, |st| st.mb_strtoupper(s.as_bytes(), enc)).map(str_value)
+    }
+}
+
+fn mb_strtolower_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    case_mut(args, true)
+}
+
+fn mb_strtoupper_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    case_mut(args, false)
 }
 
 /// `s` itself where the library's result borrows it (C's
@@ -519,12 +687,22 @@ fn mb_chr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `mb_scrub($string, $encoding = null)`: a string known to be valid UTF-8
 /// is returned itself (`RETURN_STR_COPY`).
+///
+/// Observability invariants (UTF-8 lock-free fast path):
+/// - Guarded by `is_utf8(enc)` and `s.is_valid_utf8()`: php-src
+///   `PHP_FUNCTION(mb_scrub)` (`mbstring.c:6344-6347`) immediately executes
+///   `RETURN_STR_COPY(str)` without allocating or touching `illegalchars`.
+/// - Strings without `F_VALID_UTF8` fall through to conversion because php-src
+///   returns a fresh `zend_string` (observable via `debug_zval_dump()`).
 fn mb_scrub(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() > 2 {
         return None;
     }
     let s = str_at(args, 0)?;
     let enc = opt_str(args, 1)?;
+    if is_utf8(enc) && s.is_valid_utf8() {
+        return Some(Value::Str(s.clone()));
+    }
     if s.len() > LARGE {
         return None;
     }
@@ -573,64 +751,172 @@ fn mb_str_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `mb_check_encoding($value, $encoding = null)` of a string.
+///
+/// Observability invariants (UTF-8 lock-free fast path):
+/// - Guarded by `args.len() <= 2` and `args[0]` being a string (0-arg
+///   deprecated form, `null`, and arrays bail to the framed handler).
+/// - Guarded by `is_utf8(enc)` (lock-free `INTERNAL_IS_UTF8`).
+/// - On valid UTF-8, caches `F_VALID_UTF8` on `s` identically to php-src
+///   `mb_check_str_encoding`, with zero `RefCell` borrows and zero allocations.
 fn mb_check_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() > 2 {
         return None;
     }
     let s = str_at(args, 0)?;
     let enc = opt_str(args, 1)?;
+    if is_utf8(enc) {
+        if s.is_valid_utf8() {
+            return Some(Value::Bool(true));
+        }
+        let ok = std::str::from_utf8(s.as_bytes()).is_ok();
+        if ok {
+            s.mark_valid_utf8();
+        }
+        return Some(Value::Bool(ok));
+    }
     if s.len() > LARGE {
         return None;
     }
-    state(enc, |st| {
-        if st.get_encoding(enc, 2, "encoding")?.is_utf8() {
-            if s.is_valid_utf8() {
-                return Ok(true);
-            }
-            let ok = std::str::from_utf8(s.as_bytes()).is_ok();
-            if ok {
-                s.mark_valid_utf8();
-            }
-            return Ok(ok);
-        }
-        st.mb_check_encoding(s.as_bytes(), enc)
-    })
-    .map(Value::Bool)
+    state(enc, |st| st.mb_check_encoding(s.as_bytes(), enc)).map(Value::Bool)
 }
 
 /// `mb_trim`, `mb_ltrim` and `mb_rtrim($string, $characters = null, $encoding = null)`.
-fn trim(
-    args: &[&Value],
-    f: impl for<'a> FnOnce(
-        &mut MbState,
-        &'a [u8],
-        Option<&[u8]>,
-        Option<&[u8]>,
-    ) -> MbResult<Cow<'a, [u8]>>,
-) -> Option<Value> {
+fn trim_sides(args: &[&Value], left: bool, right: bool) -> Option<Value> {
     if args.len() > 3 {
         return None;
     }
     let s = str_at(args, 0)?;
     let (chars, enc) = (opt_str(args, 1)?, opt_str(args, 2)?);
+    let bytes = s.as_bytes();
+    if is_utf8(enc) && (s.is_valid_utf8() || bytes.is_ascii()) {
+        if let Some((start, end)) = strings::trim_range_valid_utf8_ascii(bytes, chars, left, right)
+        {
+            let new_len = end - start;
+            if new_len == bytes.len() {
+                return Some(Value::Str(s.clone()));
+            }
+            if new_len == 0 {
+                return Some(Value::Str(ZStr::empty()));
+            }
+            if new_len > LARGE && !super::strings::fits(super::strings::zstr_size(new_len)) {
+                return None;
+            }
+            let out = ZStr::new(&bytes[start..end]);
+            if !out.is_valid_utf8() {
+                out.mark_valid_utf8();
+            }
+            return Some(Value::Str(out));
+        }
+    }
     if s.len() > LARGE || chars.is_some_and(|c| c.len() > LARGE) {
         return None;
     }
     state(enc, |st| {
-        f(st, s.as_bytes(), chars, enc).map(|r| shared_or_new(s, r))
+        st.mb_trim_sides(bytes, chars, enc, left, right)
+            .map(|r| shared_or_new(s, r))
     })
 }
 
 fn mb_trim(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    trim(args, MbState::mb_trim)
+    trim_sides(args, true, true)
 }
 
 fn mb_ltrim(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    trim(args, MbState::mb_ltrim)
+    trim_sides(args, true, false)
 }
 
 fn mb_rtrim(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    trim(args, MbState::mb_rtrim)
+    trim_sides(args, false, true)
+}
+
+/// Mutable-slot `mb_trim` / `mb_ltrim` / `mb_rtrim` (`rc == 1` in-place
+/// trailing shrink + zero-`Vec<u32>` ASCII/UTF-8 trim).
+///
+/// Observability invariants:
+/// - Guarded by `is_utf8(enc)` (lock-free `INTERNAL_IS_UTF8`) and
+///   `s.is_valid_utf8() || bytes.is_ascii()` (invalid UTF-8 bails to
+///   `mb_trim_sides` because php-src substitutes invalid sequences when any
+///   trimming occurs).
+/// - Guarded by `trim_range_valid_utf8_ascii`: for `characters == None`, uses
+///   php-src's exact 7 ASCII default whitespace bytes (`\0`, `\t`, `\n`,
+///   `\x0B`, `\x0C`, `\r`, `' '`) and bails (`None`) whenever a trimmed-side
+///   boundary byte is `>= 0x80` (could be Unicode whitespace such as U+00A0,
+///   U+2000..=U+200A, or U+3000); for `Some(chars)`, bails if `!chars.is_ascii()`.
+/// - Nothing trimmed returns `s.clone()` (or steals `rc == 1`), matching
+///   php-src's `zend_string_copy(str)`.
+/// - All trimmed returns `ZStr::empty()`, matching php-src's
+///   `ZSTR_EMPTY_ALLOC()`.
+/// - Trailing-only trim (`start == 0`) on `rc == 1` steals `args[0]` and calls
+///   `shrink_in_place(end)` (preserving `rc == 1`, zero allocs, marking
+///   `F_VALID_UTF8`).
+/// - Never steals or mutates `args[0]` before every guard succeeds.
+fn trim_sides_mut(args: &mut [Value], left: bool, right: bool) -> Option<Value> {
+    if args.is_empty() || args.len() > 3 {
+        return None;
+    }
+    let fast = {
+        let s = args[0].as_str()?;
+        let chars = opt_str_val(args, 1)?;
+        let enc = opt_str_val(args, 2)?;
+        let bytes = s.as_bytes();
+        if is_utf8(enc) && (s.is_valid_utf8() || bytes.is_ascii()) {
+            strings::trim_range_valid_utf8_ascii(bytes, chars, left, right)
+                .map(|(start, end)| (bytes.len(), start, end))
+        } else {
+            None
+        }
+    };
+    if let Some((s_len, start, end)) = fast {
+        let new_len = end - start;
+        if new_len == s_len {
+            return Some(Value::Str(steal_unique_str(&mut args[0]).unwrap_or_else(
+                || args[0].as_str().map_or_else(ZStr::empty, ZStr::clone),
+            )));
+        }
+        if new_len == 0 {
+            return Some(Value::Str(ZStr::empty()));
+        }
+        if start == 0 {
+            if let Some(mut owned) = steal_unique_str(&mut args[0]) {
+                owned.shrink_in_place(end);
+                if !owned.is_valid_utf8() {
+                    owned.mark_valid_utf8();
+                }
+                return Some(Value::Str(owned));
+            }
+        }
+        if new_len > LARGE && !super::strings::fits(super::strings::zstr_size(new_len)) {
+            return None;
+        }
+        let bytes = args[0].as_str()?.as_bytes();
+        let out = ZStr::new(&bytes[start..end]);
+        if !out.is_valid_utf8() {
+            out.mark_valid_utf8();
+        }
+        return Some(Value::Str(out));
+    }
+    let s = args[0].as_str()?;
+    let chars = opt_str_val(args, 1)?;
+    let enc = opt_str_val(args, 2)?;
+    if s.len() > LARGE || chars.is_some_and(|c| c.len() > LARGE) {
+        return None;
+    }
+    state(enc, |st| {
+        st.mb_trim_sides(s.as_bytes(), chars, enc, left, right)
+            .map(|r| shared_or_new(s, r))
+    })
+}
+
+fn mb_trim_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    trim_sides_mut(args, true, true)
+}
+
+fn mb_ltrim_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    trim_sides_mut(args, true, false)
+}
+
+fn mb_rtrim_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    trim_sides_mut(args, false, true)
 }
 
 /// Whether `args` call a getter (no argument, or `null`).
@@ -642,6 +928,9 @@ fn is_getter(args: &[&Value]) -> bool {
 fn mb_internal_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if !is_getter(args) {
         return None;
+    }
+    if php_mbstring::state::internal_is_utf8() {
+        return Some(Value::from("UTF-8"));
     }
     php_mbstring::state::try_with_request(|st| Value::from(st.mb_internal_encoding_get()))
 }
@@ -676,21 +965,17 @@ fn ascii_transparent(enc: &Encoding) -> bool {
     )
 }
 
-/// `mb_convert_encoding($string, $to_encoding, $from_encoding = null)` of a
-/// string, to and from single plain encoding names (ref:
-/// `ext/mbstring/mbstring.c`). A conversion that finds an illegal
-/// character counts it, so it is the handler's.
-fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    if args.len() > 3 {
-        return None;
-    }
-    let s = str_at(args, 0)?;
-    let to = str_at(args, 1)?;
-    let from = match args.get(2).map(|v| v.kind()) {
-        None => None,
-        Some(Kind::Str(f)) => Some(f.as_bytes()),
-        Some(_) => return None,
-    };
+/// Whether `enc` is one of the four deprecated encodings (`Base64`, `QPrint`,
+/// `HTML-ENTITIES`, `Uuencode`), which must bail to the framed handler.
+fn is_deprecated_enc(enc: &Encoding) -> bool {
+    matches!(
+        enc.no,
+        EncodingNo::Base64 | EncodingNo::Qprint | EncodingNo::HtmlEnt | EncodingNo::Uuencode
+    )
+}
+
+/// General non-UTF-8-to-UTF-8 path for `mb_convert_encoding`.
+fn mb_convert_encoding_general(s: &ZStr, to: &ZStr, from: Option<&[u8]>) -> Option<Value> {
     state(Some(to.as_bytes()), |st| {
         if from.is_some_and(|f| !st.encoding_resolves_quietly(f)) {
             return Ok(None);
@@ -698,14 +983,21 @@ fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         let Some((to_enc, from_enc)) = st.convert_encoding_pair(to.as_bytes(), from)? else {
             return Ok(None);
         };
+        if is_deprecated_enc(to_enc) || is_deprecated_enc(from_enc) {
+            return Ok(None);
+        }
         let unchanged = if to_enc.is_utf8() && from_enc.is_utf8() {
-            s.check_valid_utf8()
+            s.is_valid_utf8() || std::str::from_utf8(s.as_bytes()).is_ok()
         } else {
             ascii_transparent(to_enc) && ascii_transparent(from_enc) && s.as_bytes().is_ascii()
         };
         if unchanged {
             // C converts into a new string even when no byte changes.
-            return Ok(Some(Value::Str(ZStr::new(s.as_bytes()))));
+            let out = ZStr::new(s.as_bytes());
+            if to_enc.is_utf8() && !out.is_valid_utf8() {
+                out.mark_valid_utf8();
+            }
+            return Ok(Some(Value::Str(out)));
         }
         let illegal = st.illegalchars;
         let out = st.convert_ex(s.as_bytes(), to_enc, from_enc);
@@ -713,9 +1005,98 @@ fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             st.illegalchars = illegal;
             return Ok(None);
         }
-        Ok(Some(str_value(out)))
+        let z = ZStr::from(out);
+        if to_enc.is_utf8() && !z.is_valid_utf8() {
+            z.mark_valid_utf8();
+        }
+        Ok(Some(Value::Str(z)))
     })
     .flatten()
+}
+
+/// `mb_convert_encoding($string, $to_encoding, $from_encoding = null)` of a
+/// string, to and from single plain encoding names (ref:
+/// `ext/mbstring/mbstring.c`). A conversion that finds an illegal
+/// character counts it, so it is the handler's.
+fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return None;
+    }
+    let s = str_at(args, 0)?;
+    let to = str_at(args, 1)?;
+    let from = opt_str(args, 2)?;
+    if is_utf8(Some(to.as_bytes())) && is_utf8(from) {
+        if !s.is_valid_utf8() && std::str::from_utf8(s.as_bytes()).is_err() {
+            return None;
+        }
+        if s.len() > LARGE && !super::strings::fits(super::strings::zstr_size(s.len())) {
+            return None;
+        }
+        let out = ZStr::new(s.as_bytes());
+        if !out.is_valid_utf8() {
+            out.mark_valid_utf8();
+        }
+        return Some(Value::Str(out));
+    }
+    mb_convert_encoding_general(s, to, from)
+}
+
+/// Mutable-slot `mb_convert_encoding($string, $to_encoding, $from_encoding = null)`.
+///
+/// Observability invariants:
+/// - Guarded by `args.len() == 2 | 3`, string `$string`, string `$to`, and
+///   `null`/omitted/string `$from` (array `$string` or array `$from` bails).
+/// - Lock-free UTF-8 -> UTF-8 fast path requires `is_utf8(Some(to))` and
+///   `is_utf8(from)` (so deprecated `Base64`/`QPrint`/`HTML-ENTITIES`/
+///   `Uuencode`, encoding lists, and `last_used_encoding` deprecation
+///   conflicts all bail) and valid UTF-8 (`s.is_valid_utf8()` or
+///   `from_utf8(s).is_ok()`; invalid UTF-8 bails so `illegalchars` is
+///   incremented by the handler).
+/// - On `rc == 1` (`steal_unique_str`), steals and returns `args[0]` in place
+///   with `F_VALID_UTF8` set (0 allocs; `rc` stays `1`, invisible to
+///   `debug_zval_dump()`).
+/// - On `rc >= 2` / interned / inline, returns a fresh `ZStr::new` with
+///   `F_VALID_UTF8` set (never `s.clone()`, and never mutates input `s`'s
+///   `F_VALID_UTF8`, matching php-src `mbstring.c:3016`).
+fn mb_convert_encoding_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return None;
+    }
+    let utf8_fast = {
+        let s = args[0].as_str()?;
+        let to = args[1].as_str()?;
+        let from = opt_str_val(args, 2)?;
+        if is_utf8(Some(to.as_bytes())) && is_utf8(from) {
+            if !s.is_valid_utf8() && std::str::from_utf8(s.as_bytes()).is_err() {
+                // Invalid UTF-8 must run substitution and update `illegalchars`.
+                return None;
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if utf8_fast {
+        if let Some(owned) = steal_unique_str(&mut args[0]) {
+            if !owned.is_valid_utf8() {
+                owned.mark_valid_utf8();
+            }
+            return Some(Value::Str(owned));
+        }
+        let s = args[0].as_str()?;
+        if s.len() > LARGE && !super::strings::fits(super::strings::zstr_size(s.len())) {
+            return None;
+        }
+        let out = ZStr::new(s.as_bytes());
+        if !out.is_valid_utf8() {
+            out.mark_valid_utf8();
+        }
+        return Some(Value::Str(out));
+    }
+    let s = args[0].as_str()?;
+    let to = args[1].as_str()?;
+    let from = opt_str_val(args, 2)?;
+    mb_convert_encoding_general(s, to, from)
 }
 
 /// `mb_detect_encoding($string, $encodings = null, $strict = false)` with a
@@ -862,6 +1243,15 @@ pub(super) fn mb_convert_kana(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     // A new string even with nothing converted (`jp_kana_convert`).
     Some(Value::Str(ZStr::new(s.as_bytes())))
 }
+
+pub(super) const MUT_ENTRIES: &[MutEntry] = &[
+    (b"mb_strtolower", mb_strtolower_mut),
+    (b"mb_strtoupper", mb_strtoupper_mut),
+    (b"mb_convert_encoding", mb_convert_encoding_mut),
+    (b"mb_trim", mb_trim_mut),
+    (b"mb_ltrim", mb_ltrim_mut),
+    (b"mb_rtrim", mb_rtrim_mut),
+];
 
 pub(super) const ENTRIES: &[Entry] = &[
     (b"mb_strlen", mb_strlen),

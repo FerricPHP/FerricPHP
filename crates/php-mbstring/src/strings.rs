@@ -44,9 +44,79 @@ pub fn is_unsupported_for_ord(enc: &Encoding) -> bool {
         || (N::Cp50220..=N::Cp50222).contains(&n)
 }
 
-/// `mb_fast_strlen_utf8`: number of non-continuation bytes.
+/// Portable 8-byte SWAR + scalar continuation-byte counter for UTF-8.
+#[inline]
+fn count_utf8_cont_swar(mut rest: &[u8]) -> usize {
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let mut cont = 0usize;
+    if rest.len() >= 8 {
+        let (chunks, tail) = rest.as_chunks::<8>();
+        // Sum at most 31 chunks per batch so the sum across all 8 lanes is
+        // <= 31 * 8 = 248 <= 255 and `wrapping_mul(ONES) >> 56` never overflows.
+        for batch in chunks.chunks(31) {
+            let mut acc = 0u64;
+            for chunk in batch {
+                let w = u64::from_ne_bytes(*chunk);
+                // Bit 7 of each byte is 1 iff its top two bits are `10` (`0x80..0xC0`).
+                acc += ((w & !(w << 1)) & HI) >> 7;
+            }
+            let sum = acc.wrapping_mul(ONES) >> 56;
+            cont += usize::try_from(sum).unwrap_or(0);
+        }
+        rest = tail;
+    }
+    for &b in rest {
+        cont += usize::from(b.cast_signed() < -64);
+    }
+    cont
+}
+
+/// `mb_fast_strlen_utf8`: number of non-continuation bytes (`(b & 0xC0) != 0x80`).
+///
+/// Counts UTF-8 continuation bytes (`0x80..0xC0`, i.e. `(b as i8) < -64`) in
+/// 16-byte SSE2 chunks on `x86_64` (and 8-byte SWAR chunks for the remainder
+/// and non-`x86_64` targets), then subtracts from `s.len()`.
 pub fn fast_strlen_utf8(s: &[u8]) -> usize {
-    s.iter().filter(|&&b| !(0x80..0xC0).contains(&b)).count()
+    #[cfg(target_arch = "x86_64")]
+    let (cont, rest) = {
+        use core::arch::x86_64::{
+            _mm_add_epi64, _mm_cmpgt_epi8, _mm_cvtsi128_si32, _mm_loadu_si128, _mm_sad_epu8,
+            _mm_set1_epi8, _mm_setzero_si128, _mm_srli_si128, _mm_sub_epi8,
+        };
+        if s.len() >= 16 {
+            let (chunks, tail) = s.as_chunks::<16>();
+            let mut c = 0usize;
+            // Each lane of `acc` holds up to 255 without overflowing `u8`, so
+            // flush via `_mm_sad_epu8` every 255 chunks (4,080 bytes).
+            // SAFETY: SSE2 is guaranteed on `x86_64`; every `chunk` in `chunks`
+            // is a 16-byte `[u8; 16]`.
+            unsafe {
+                let v_neg64 = _mm_set1_epi8(-64);
+                let zero = _mm_setzero_si128();
+                for batch in chunks.chunks(255) {
+                    let mut acc = zero;
+                    for chunk in batch {
+                        let v = _mm_loadu_si128(chunk.as_ptr().cast());
+                        // `0xFF` (-1) for continuation bytes (`-128..=-65`), `0x00` otherwise.
+                        let is_cont = _mm_cmpgt_epi8(v_neg64, v);
+                        acc = _mm_sub_epi8(acc, is_cont);
+                    }
+                    let sad = _mm_sad_epu8(acc, zero);
+                    let sum = _mm_add_epi64(sad, _mm_srli_si128::<8>(sad));
+                    // `sum <= 255 * 16 = 4080`, always fits in `u32` and `usize`.
+                    c += usize::try_from(_mm_cvtsi128_si32(sum).cast_unsigned()).unwrap_or(0);
+                }
+            }
+            (c, tail)
+        } else {
+            (0, s)
+        }
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let (cont, rest) = (0usize, s);
+
+    s.len() - (cont + count_utf8_cont_swar(rest))
 }
 
 /// `mb_get_strlen`.
@@ -470,6 +540,140 @@ pub fn find_strpos_utf8(
         .ok_or(StrposError::NotFound)
 }
 
+/// Word-at-a-time `memchr` for either `b1` or `b2` (8 bytes per step).
+#[inline]
+fn find_byte2(hay: &[u8], b1: u8, b2: u8) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    if b1 == b2 {
+        return find_byte(hay, b1);
+    }
+    let pat1 = LO * u64::from(b1);
+    let pat2 = LO * u64::from(b2);
+    let (chunks, rest) = hay.as_chunks::<8>();
+    let mut off = 0;
+    for c in chunks {
+        let v = u64::from_le_bytes(*c);
+        let w1 = v ^ pat1;
+        let w2 = v ^ pat2;
+        let z = ((w1.wrapping_sub(LO) & !w1) | (w2.wrapping_sub(LO) & !w2)) & HI;
+        if z != 0 {
+            return Some(off + (z.trailing_zeros() / 8) as usize);
+        }
+        off += 8;
+    }
+    rest.iter()
+        .position(|&c| c == b1 || c == b2)
+        .map(|i| off + i)
+}
+
+/// First ASCII case-insensitive occurrence of `needle` in `hay` (zero alloc).
+fn memnistr_ascii(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    match needle.len() {
+        0 => Some(0),
+        1 => {
+            let lo = needle[0].to_ascii_lowercase();
+            let hi = needle[0].to_ascii_uppercase();
+            find_byte2(hay, lo, hi)
+        }
+        n if n > hay.len() => None,
+        n => {
+            let lo = needle[0].to_ascii_lowercase();
+            let hi = needle[0].to_ascii_uppercase();
+            let last_lo = needle[n - 1].to_ascii_lowercase();
+            let end = hay.len() - n;
+            let mut i = 0;
+            while i <= end {
+                i += find_byte2(&hay[i..=end], lo, hi)?;
+                if hay[i + n - 1].to_ascii_lowercase() == last_lo
+                    && hay[i..i + n].eq_ignore_ascii_case(needle)
+                {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            None
+        }
+    }
+}
+
+/// Last ASCII case-insensitive occurrence of `needle` in `hay` (zero alloc).
+fn memnristr_ascii(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    match needle.len() {
+        0 => Some(hay.len()),
+        1 => {
+            let lo = needle[0].to_ascii_lowercase();
+            let hi = needle[0].to_ascii_uppercase();
+            if lo == hi {
+                hay.iter().rposition(|&c| c == lo)
+            } else {
+                hay.iter().rposition(|&c| c == lo || c == hi)
+            }
+        }
+        n if n > hay.len() => None,
+        n => {
+            let lo = needle[0].to_ascii_lowercase();
+            let hi = needle[0].to_ascii_uppercase();
+            let last_lo = needle[n - 1].to_ascii_lowercase();
+            let mut i = hay.len() - n;
+            loop {
+                let c = hay[i];
+                if (c == lo || c == hi)
+                    && hay[i + n - 1].to_ascii_lowercase() == last_lo
+                    && hay[i..i + n].eq_ignore_ascii_case(needle)
+                {
+                    return Some(i);
+                }
+                if i == 0 {
+                    return None;
+                }
+                i -= 1;
+            }
+        }
+    }
+}
+
+/// Zero-allocation case-insensitive ASCII search for `mb_stripos` / `mb_strripos`.
+///
+/// Precondition: both `h` and `n` are pure ASCII (`is_ascii()`). Under UTF-8,
+/// `CaseMode::FoldSimple` maps every ASCII byte 1:1 via `to_ascii_lowercase()`,
+/// so character offsets equal byte offsets and no case-fold buffer is needed.
+pub fn find_stripos_ascii(
+    h: &[u8],
+    n: &[u8],
+    offset: i64,
+    reverse: bool,
+) -> Result<usize, StrposError> {
+    let len = h.len();
+    let op = if offset >= 0 {
+        let Ok(o) = usize::try_from(offset) else {
+            return Err(StrposError::Offset);
+        };
+        if o > len {
+            return Err(StrposError::Offset);
+        }
+        o
+    } else {
+        let neg = offset.unsigned_abs();
+        if neg > len as u64 {
+            return Err(StrposError::Offset);
+        }
+        len - usize::try_from(neg).unwrap_or(len)
+    };
+    if len < n.len() {
+        return Err(StrposError::NotFound);
+    }
+    let found = if !reverse {
+        memnistr_ascii(&h[op..], n).map(|p| p + op)
+    } else if offset >= 0 {
+        memnristr_ascii(&h[op..], n).map(|p| p + op)
+    } else {
+        let end = op.saturating_add(n.len()).min(len);
+        memnristr_ascii(&h[..end], n)
+    };
+    found.ok_or(StrposError::NotFound)
+}
+
 /// `php_mb_stripos`.
 pub fn stripos(
     reverse: bool,
@@ -478,6 +682,9 @@ pub fn stripos(
     offset: i64,
     enc: &'static Encoding,
 ) -> Result<usize, StrposError> {
+    if is_utf8_family(enc) && haystack.is_ascii() && needle.is_ascii() {
+        return find_stripos_ascii(haystack, needle, offset, reverse);
+    }
     let u8 = encoding::utf8();
     let h = unicode::convert_case(
         CaseMode::FoldSimple,
@@ -514,6 +721,75 @@ fn offset_error() -> MbError {
 
 fn usize_from_i64(v: i64) -> usize {
     usize::try_from(v).unwrap_or(0)
+}
+
+/// Fast byte-range trim for valid UTF-8 `s` under UTF-8 encoding when
+/// `characters` is `None` (PHP 8.4+ default Unicode whitespace) or pure ASCII.
+///
+/// Returns `Some((start, end))` when the exact trimmed slice is `&s[start..end]`,
+/// or `None` when a boundary byte is `>= 0x80` under default whitespace (could
+/// be Unicode whitespace such as U+00A0, U+2000..=U+200A, or U+3000) or when
+/// `characters` contains non-ASCII bytes and the caller must fall back to
+/// [`MbState::mb_trim_sides`].
+///
+/// Precondition: the caller has verified `s` is valid UTF-8 (or pure ASCII).
+#[inline]
+pub fn trim_range_valid_utf8_ascii(
+    s: &[u8],
+    characters: Option<&[u8]>,
+    left: bool,
+    right: bool,
+) -> Option<(usize, usize)> {
+    #[inline]
+    fn is_default_ascii_ws(b: u8) -> bool {
+        matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x00 | 0x0B | 0x0C)
+    }
+    let mut start = 0usize;
+    let mut end = s.len();
+    match characters {
+        None => {
+            if left {
+                while start < end && is_default_ascii_ws(s[start]) {
+                    start += 1;
+                }
+                if start < end && s[start] >= 0x80 {
+                    return None;
+                }
+            }
+            if right {
+                while end > start && is_default_ascii_ws(s[end - 1]) {
+                    end -= 1;
+                }
+                if end > start && s[end - 1] >= 0x80 {
+                    return None;
+                }
+            }
+            Some((start, end))
+        }
+        Some(what) => {
+            if !what.is_ascii() {
+                return None;
+            }
+            if what.is_empty() {
+                return Some((0, end));
+            }
+            let mut mask = 0u128;
+            for &b in what {
+                mask |= 1u128 << b;
+            }
+            if left {
+                while start < end && s[start] < 0x80 && (mask & (1u128 << s[start])) != 0 {
+                    start += 1;
+                }
+            }
+            if right {
+                while end > start && s[end - 1] < 0x80 && (mask & (1u128 << s[end - 1])) != 0 {
+                    end -= 1;
+                }
+            }
+            Some((start, end))
+        }
+    }
 }
 
 impl MbState {
@@ -640,6 +916,17 @@ impl MbState {
             return Err(MbError::must_not_be_empty(2, "needle"));
         }
         let enc = self.get_encoding(encoding, 3, "encoding")?;
+        if enc.is_utf8()
+            && (haystack.is_ascii() || std::str::from_utf8(haystack).is_ok())
+            && (needle.is_ascii() || std::str::from_utf8(needle).is_ok())
+        {
+            let count = if haystack.len() < needle.len() {
+                0
+            } else {
+                count_matches_valid_utf8(haystack, needle)
+            };
+            return Ok(to_i64(count));
+        }
         let u8 = encoding::utf8();
         let h = fast_convert(haystack, enc, u8, 0, ErrorMode::BadUtf8).0;
         let n = fast_convert(needle, enc, u8, 0, ErrorMode::BadUtf8).0;
@@ -1032,6 +1319,14 @@ impl MbState {
             0x3000, 0x85, 0x180E,
         ];
         let enc = self.get_encoding(encoding, 3, "encoding")?;
+        if enc.is_utf8() && (s.is_ascii() || std::str::from_utf8(s).is_ok()) {
+            if let Some((start, end)) = trim_range_valid_utf8_ascii(s, characters, left, right) {
+                if end - start == s.len() {
+                    return Ok(Cow::Borrowed(s));
+                }
+                return Ok(Cow::Owned(s[start..end].to_vec()));
+            }
+        }
         let set: Vec<u32> = match characters {
             None => DEFAULT.to_vec(),
             Some(what) => {
@@ -1450,5 +1745,231 @@ mod substr_tests {
         assert_eq!(first_codepoint_utf8("\u{1D11E}".as_bytes()), Some(119_070));
         assert_eq!(first_codepoint_utf8(b"\xE2\x82"), None);
         assert_eq!(first_codepoint_utf8(b""), None);
+    }
+
+    #[test]
+    fn fast_strlen_utf8_matches_scalar_across_lengths_and_utf8() {
+        use super::{count_utf8_cont_swar, fast_strlen_utf8};
+
+        let scalar = |b: &[u8]| b.iter().filter(|&&c| !(0x80..0xC0).contains(&c)).count();
+        let swar = |b: &[u8]| b.len() - count_utf8_cont_swar(b);
+
+        // Exhaustive lengths 0..=256 plus SSE2 255-chunk (4,080 B) and SWAR 31-chunk (248 B) boundaries.
+        let lengths: Vec<usize> = (0..=256)
+            .chain([300, 511, 512, 513, 4079, 4080, 4081, 4096, 5000])
+            .collect();
+
+        let unit = "aé€\u{1F600}".as_bytes(); // 1 + 2 + 3 + 4 = 10 bytes, 4 chars
+        for &len in &lengths {
+            // Pure ASCII
+            let ascii = vec![b'x'; len];
+            assert_eq!(fast_strlen_utf8(&ascii), len, "ascii len={len}");
+            assert_eq!(swar(&ascii), len, "ascii swar len={len}");
+
+            // All continuation bytes (worst case for accumulator saturation)
+            let cont = vec![0x80u8; len];
+            assert_eq!(fast_strlen_utf8(&cont), 0, "cont len={len}");
+            assert_eq!(swar(&cont), 0, "cont swar len={len}");
+
+            // All 256 byte values cycling
+            let all: Vec<u8> = (0..len)
+                .map(|i| u8::try_from(i & 0xFF).unwrap_or(0))
+                .collect();
+            let want = scalar(&all);
+            assert_eq!(fast_strlen_utf8(&all), want, "cycling len={len}");
+            assert_eq!(swar(&all), want, "cycling swar len={len}");
+
+            // Mixed valid 1/2/3/4-byte UTF-8
+            let mut mixed = Vec::with_capacity(len);
+            while mixed.len() < len {
+                mixed.extend_from_slice(unit);
+            }
+            mixed.truncate(len);
+            let want_mixed = scalar(&mixed);
+            assert_eq!(fast_strlen_utf8(&mixed), want_mixed, "mixed len={len}");
+            assert_eq!(swar(&mixed), want_mixed, "mixed swar len={len}");
+        }
+    }
+
+    #[test]
+    fn ascii_stripos_and_strripos_match_php_oracle() {
+        use super::{find_stripos_ascii, find_strpos_utf8, stripos, StrposError};
+        use crate::convert::ErrorMode;
+        use crate::unicode::{convert_case, CaseMode};
+
+        // Expected values verified against `/usr/bin/php8.5 -d memory_limit=1G`.
+        let cases: &[(&[u8], &[u8], i64, Option<usize>, Option<usize>)] = &[
+            (b"Hello World HELLO", b"hello", 0, Some(0), Some(12)),
+            (b"Hello World HELLO", b"hello", 1, Some(12), Some(12)),
+            (b"Hello World HELLO", b"hello", 12, Some(12), Some(12)),
+            (b"Hello World HELLO", b"hello", 13, None, None),
+            (b"Hello World HELLO", b"hello", 17, None, None),
+            (b"Hello World HELLO", b"hello", -5, Some(12), Some(12)),
+            (b"Hello World HELLO", b"hello", -6, Some(12), Some(0)),
+            (b"Hello World HELLO", b"hello", -17, Some(0), Some(0)),
+            (b"Hello World HELLO", b"", 0, Some(0), Some(17)),
+            (b"Hello World HELLO", b"", 5, Some(5), Some(17)),
+            (b"Hello World HELLO", b"", 17, Some(17), Some(17)),
+            (b"Hello World HELLO", b"", -1, Some(16), Some(16)),
+            (b"Hello World HELLO", b"", -17, Some(0), Some(0)),
+            (b"abcABCabc", b"a", -1, None, Some(6)),
+            (b"abcABCabc", b"a", -3, Some(6), Some(6)),
+            (b"abcABCabc", b"a", -4, Some(6), Some(3)),
+            (b"abcABCabc", b"BC", -2, Some(7), Some(7)),
+            (b"abcABCabc", b"BC", -3, Some(7), Some(4)),
+            (b"abcABCabc", b"BC", -4, Some(7), Some(4)),
+            (b"abcABCabc", b"BC", -7, Some(4), Some(1)),
+            (b"abcABCabc", b"BC", -8, Some(1), Some(1)),
+            (b"abcABCabc", b"BC", -9, Some(1), None),
+            (b"", b"", 0, Some(0), Some(0)),
+            (b"", b"a", 0, None, None),
+            (b"ab", b"abc", 0, None, None),
+            (b"ab", b"abc", -2, None, None),
+            // Non-letter single-byte & multi-byte (case-equal bytes) across 8B chunk boundary
+            (b"0123456789-AbCdEf", b"-aBc", 0, Some(10), Some(10)),
+            (b"0123456789-AbCdEf", b"9", 0, Some(9), Some(9)),
+        ];
+
+        for &(h, n, off, want_fwd, want_rev) in cases {
+            let expected_fwd = want_fwd.ok_or(StrposError::NotFound);
+            let expected_rev = want_rev.ok_or(StrposError::NotFound);
+            assert_eq!(
+                find_stripos_ascii(h, n, off, false),
+                expected_fwd,
+                "fwd {h:?} {n:?} {off}"
+            );
+            assert_eq!(
+                find_stripos_ascii(h, n, off, true),
+                expected_rev,
+                "rev {h:?} {n:?} {off}"
+            );
+            assert_eq!(stripos(false, h, n, off, utf8()), expected_fwd);
+            assert_eq!(stripos(true, h, n, off, utf8()), expected_rev);
+
+            // Cross-check against the folded UTF-8 path.
+            let hf = convert_case(
+                CaseMode::FoldSimple,
+                h,
+                utf8(),
+                utf8(),
+                ErrorMode::BadUtf8,
+                0,
+            );
+            let nf = convert_case(
+                CaseMode::FoldSimple,
+                n,
+                utf8(),
+                utf8(),
+                ErrorMode::BadUtf8,
+                0,
+            );
+            assert_eq!(find_strpos_utf8(&hf, &nf, off, false), expected_fwd);
+            assert_eq!(find_strpos_utf8(&hf, &nf, off, true), expected_rev);
+        }
+
+        // Out-of-range offsets (including i64::MIN / i64::MAX).
+        for off in [18, -18, i64::MIN, i64::MAX] {
+            assert_eq!(
+                find_stripos_ascii(b"Hello World HELLO", b"hello", off, false),
+                Err(StrposError::Offset),
+                "fwd oob {off}"
+            );
+            assert_eq!(
+                find_stripos_ascii(b"Hello World HELLO", b"hello", off, true),
+                Err(StrposError::Offset),
+                "rev oob {off}"
+            );
+        }
+    }
+
+    #[test]
+    fn mb_trim_ascii_fast_path_and_non_ascii_bailout() {
+        use super::trim_range_valid_utf8_ascii;
+        use std::borrow::Cow;
+
+        // Verify all 128 ASCII bytes against php8.5's exact 7-byte default set:
+        // 0x00 (NUL), 0x09 (\t), 0x0A (\n), 0x0B (\v), 0x0C (\f), 0x0D (\r), 0x20 (' ').
+        let mut trimmed_bytes = Vec::new();
+        for b in 0u8..128 {
+            let input = [b, b'x', b];
+            let (s, e) = trim_range_valid_utf8_ascii(&input, None, true, true).unwrap();
+            if &input[s..e] == b"x" {
+                trimmed_bytes.push(b);
+            } else {
+                assert_eq!((s, e), (0, 3), "unexpected partial trim for byte 0x{b:02X}");
+            }
+        }
+        assert_eq!(
+            trimmed_bytes,
+            vec![0x00, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20]
+        );
+
+        // NUL and form-feed trimming, all-whitespace, and unchanged strings.
+        assert_eq!(
+            trim_range_valid_utf8_ascii(b"\0\x0C\t hello \r\n\x0B\0", None, true, true),
+            Some((4, 9))
+        );
+        assert_eq!(
+            trim_range_valid_utf8_ascii(b"\0\t\n\x0B\x0C\r ", None, true, true),
+            Some((7, 7))
+        );
+        assert_eq!(
+            trim_range_valid_utf8_ascii(b"", None, true, true),
+            Some((0, 0))
+        );
+        assert_eq!(
+            trim_range_valid_utf8_ascii(b"hello", None, true, true),
+            Some((0, 5))
+        );
+
+        // Valid UTF-8 with non-ASCII in middle and ASCII boundaries succeeds without bailout.
+        let mid = "  café!  ".as_bytes();
+        let (s, e) = trim_range_valid_utf8_ascii(mid, None, true, true).unwrap();
+        assert_eq!(&mid[s..e], "café!".as_bytes());
+
+        // Custom ASCII characters treat `.` literally (no `a..z` range) and stop safely at UTF-8.
+        let custom = "a.b.café.b.a".as_bytes();
+        let (s, e) = trim_range_valid_utf8_ascii(custom, Some(b"a..z"), true, true).unwrap();
+        assert_eq!(&custom[s..e], "b.café.b".as_bytes());
+        assert_eq!(
+            trim_range_valid_utf8_ascii(b"  hello  ", Some(b""), true, true),
+            Some((0, 9))
+        );
+
+        // Non-ASCII boundary under default whitespace MUST bail out (`None`) so Unicode
+        // whitespace (U+00A0, U+2000..=U+200A, U+3000, U+180E) is handled by `mb_trim_sides`.
+        assert_eq!(
+            trim_range_valid_utf8_ascii(" \u{00A0}hello ".as_bytes(), None, true, true),
+            None
+        );
+        assert_eq!(
+            trim_range_valid_utf8_ascii("hello\u{3000} ".as_bytes(), None, false, true),
+            None
+        );
+        assert_eq!(
+            trim_range_valid_utf8_ascii("  café".as_bytes(), None, true, false),
+            Some((2, 7))
+        );
+        assert_eq!(
+            trim_range_valid_utf8_ascii("  café".as_bytes(), None, false, true),
+            None
+        );
+        assert_eq!(
+            trim_range_valid_utf8_ascii(b"hello", Some("\u{00A0}".as_bytes()), true, true),
+            None
+        );
+
+        // End-to-end `MbState::mb_trim` / `mb_ltrim` / `mb_rtrim` with Unicode whitespace.
+        let mut st = crate::state::MbState::default();
+        assert_eq!(
+            st.mb_trim(" \u{00A0}\u{2003}hello\u{3000}\0".as_bytes(), None, None)
+                .unwrap()
+                .as_ref(),
+            b"hello"
+        );
+        assert!(matches!(
+            st.mb_trim(b"unchanged", None, None).unwrap(),
+            Cow::Borrowed(s) if s == b"unchanged"
+        ));
     }
 }

@@ -371,13 +371,152 @@ fn sigma_is_final(
     }
 }
 
+/// Flip ASCII letters in `first..first + 26` in place (`b'A'` for lowercase,
+/// `b'a'` for uppercase) using 16-byte SSE2 on `x86_64` and 8-byte SWAR
+/// elsewhere. Non-ASCII bytes are left untouched.
+#[inline]
+fn ascii_case_in_place(s: &mut [u8], first: u8) {
+    let mut i = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{
+            _mm_add_epi8, _mm_and_si128, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_set1_epi8,
+            _mm_storeu_si128, _mm_xor_si128,
+        };
+        let len = s.len();
+        let offset = 0x80u8.wrapping_sub(first).cast_signed();
+        // SAFETY: SSE2 is guaranteed on `x86_64`; `i + 16 <= len` guarantees 16
+        // readable and writable bytes at `p.add(i)`.
+        unsafe {
+            let v_off = _mm_set1_epi8(offset);
+            let v_thresh = _mm_set1_epi8(i8::MIN + 26);
+            let v_flip = _mm_set1_epi8(0x20);
+            let p = s.as_mut_ptr();
+            while i + 16 <= len {
+                let v = _mm_loadu_si128(p.add(i).cast());
+                let is_letter = _mm_cmpgt_epi8(v_thresh, _mm_add_epi8(v, v_off));
+                let folded = _mm_xor_si128(v, _mm_and_si128(is_letter, v_flip));
+                _mm_storeu_si128(p.add(i).cast(), folded);
+                i += 16;
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        const HIGH: u64 = 0x8080_8080_8080_8080;
+        let lo_bias = (0x80 - u64::from(first)) * ONES;
+        let hi_bias = (0x80 - u64::from(first + 26)) * ONES;
+        let (chunks, _) = s.as_chunks_mut::<8>();
+        for chunk in chunks {
+            let w = u64::from_ne_bytes(*chunk);
+            let hept = w & (0x7f * ONES);
+            let ge = hept + lo_bias;
+            let gt = hept + hi_bias;
+            let mask = ge & !gt & !w & HIGH;
+            *chunk = (w ^ (mask >> 2)).to_ne_bytes();
+            i += 8;
+        }
+    }
+    for b in &mut s[i..] {
+        *b ^= u8::from(b.wrapping_sub(first) < 26) << 5;
+    }
+}
+
+/// Lowercase ASCII `A..=Z` bytes in place using SSE2/SWAR.
+#[inline]
+pub fn ascii_to_lower_in_place(s: &mut [u8]) {
+    ascii_case_in_place(s, b'A');
+}
+
+/// Uppercase ASCII `a..=z` bytes in place using SSE2/SWAR.
+#[inline]
+pub fn ascii_to_upper_in_place(s: &mut [u8]) {
+    ascii_case_in_place(s, b'a');
+}
+
+/// Append the longest ASCII prefix of `src` to `out`, flipping ASCII letters
+/// in `first..first + 26` (`b'A'` for lower/fold, `b'a'` for upper). Returns
+/// the number of leading ASCII bytes copied (ref: `php_unicode.c`
+/// `convert_case_ascii_prefix`).
+fn convert_case_ascii_prefix_into(src: &[u8], out: &mut Vec<u8>, first: u8) -> usize {
+    out.reserve(src.len());
+    let len = src.len();
+    let base = out.len();
+    let mut i = 0usize;
+    let spare = out.spare_capacity_mut();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{
+            _mm_add_epi8, _mm_and_si128, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_movemask_epi8,
+            _mm_set1_epi8, _mm_storeu_si128, _mm_xor_si128,
+        };
+        let offset = 0x80u8.wrapping_sub(first).cast_signed();
+        // SAFETY: SSE2 is guaranteed on `x86_64`; `out.reserve(len)` ensures
+        // `spare.len() >= len`, so `i + 16 <= len` guarantees 16 readable bytes
+        // at `src_ptr.add(i)` and 16 writable bytes at `dst_ptr.add(i)`.
+        unsafe {
+            let v_off = _mm_set1_epi8(offset);
+            let v_thresh = _mm_set1_epi8(i8::MIN + 26);
+            let v_flip = _mm_set1_epi8(0x20);
+            let src_ptr = src.as_ptr();
+            let dst_ptr = spare.as_mut_ptr().cast::<u8>();
+            while i + 16 <= len {
+                let v = _mm_loadu_si128(src_ptr.add(i).cast());
+                if _mm_movemask_epi8(v) != 0 {
+                    break;
+                }
+                let is_letter = _mm_cmpgt_epi8(v_thresh, _mm_add_epi8(v, v_off));
+                let folded = _mm_xor_si128(v, _mm_and_si128(is_letter, v_flip));
+                _mm_storeu_si128(dst_ptr.add(i).cast(), folded);
+                i += 16;
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        const HIGH: u64 = 0x8080_8080_8080_8080;
+        let lo_bias = (0x80 - u64::from(first)) * ONES;
+        let hi_bias = (0x80 - u64::from(first + 26)) * ONES;
+        let (src_chunks, _) = src.as_chunks::<8>();
+        for chunk in src_chunks {
+            let w = u64::from_ne_bytes(*chunk);
+            if w & HIGH != 0 {
+                break;
+            }
+            let ge = w + lo_bias;
+            let gt = w + hi_bias;
+            let mask = ge & !gt & HIGH;
+            let folded = (w ^ (mask >> 2)).to_ne_bytes();
+            for (k, &b) in folded.iter().enumerate() {
+                spare[i + k].write(b);
+            }
+            i += 8;
+        }
+    }
+    while i < len {
+        let c = src[i];
+        if c >= 0x80 {
+            break;
+        }
+        spare[i].write(c ^ (u8::from(c.wrapping_sub(first) < 26) << 5));
+        i += 1;
+    }
+    // SAFETY: `spare[..i]` was initialized above and `base + i <= out.capacity()`.
+    unsafe {
+        out.set_len(base + i);
+    }
+    i
+}
+
 /// [`convert_case`] in place for ASCII `s` in UTF-8: no code point of ASCII
 /// has a special or locale-dependent mapping.
 pub fn convert_case_ascii(mode: CaseMode, s: &mut [u8]) {
     match mode {
-        CaseMode::Upper | CaseMode::UpperSimple => s.make_ascii_uppercase(),
+        CaseMode::Upper | CaseMode::UpperSimple => ascii_to_upper_in_place(s),
         CaseMode::Lower | CaseMode::LowerSimple | CaseMode::Fold | CaseMode::FoldSimple => {
-            s.make_ascii_lowercase();
+            ascii_to_lower_in_place(s);
         }
         CaseMode::Title | CaseMode::TitleSimple => {
             let mut title_mode = false;
@@ -407,10 +546,8 @@ pub fn convert_case(
     illegal_mode: ErrorMode,
     illegal_substchar: u32,
 ) -> Vec<u8> {
-    if src_enc.no == EncodingNo::Utf8 && dst_enc.no == EncodingNo::Utf8 && src.is_ascii() {
-        let mut out = src.to_vec();
-        convert_case_ascii(mode, &mut out);
-        return out;
+    if src.is_empty() && src_enc.no == EncodingNo::Utf8 && dst_enc.no == EncodingNo::Utf8 {
+        return Vec::new();
     }
     let mut wchar_buf = [0u32; 64];
     let mut converted = [0u32; 192];
@@ -419,6 +556,51 @@ pub fn convert_case(
     let mut input = src;
     let mut converted_end: Option<usize> = None;
     let mut buf = ConvertBuf::new(src.len() + 1, illegal_substchar, illegal_mode);
+
+    // For UTF-8 -> UTF-8 (never Turkish `ISO-8859-9`), optimistically convert
+    // the leading ASCII prefix in a tight SSE2/SWAR loop before handing over to
+    // the general codepoint loop (ref: `php_unicode.c:337-377`).
+    if src_enc.no == EncodingNo::Utf8 && dst_enc.no == EncodingNo::Utf8 {
+        let first = match mode {
+            CaseMode::Upper | CaseMode::UpperSimple => Some(b'a'),
+            CaseMode::Lower | CaseMode::LowerSimple | CaseMode::Fold | CaseMode::FoldSimple => {
+                Some(b'A')
+            }
+            CaseMode::Title | CaseMode::TitleSimple => None,
+        };
+        if let Some(first) = first {
+            let ascii_len = convert_case_ascii_prefix_into(src, &mut buf.out, first);
+            if ascii_len == src.len() {
+                return buf.into_bytes();
+            }
+            // In `CaseMode::Lower`, Greek final sigma (`Σ`) scans back up to 64
+            // codepoints in `converted`. Hand over at a multiple of 64 bytes
+            // with the last 64 converted ASCII bytes copied into `converted`,
+            // giving bit-for-bit parity with the general loop (`php_unicode.c:366-375`).
+            let handover = if mode == CaseMode::Lower {
+                ascii_len & !63
+            } else {
+                ascii_len
+            };
+            buf.out.truncate(handover);
+            if handover > 0 {
+                if mode == CaseMode::Lower {
+                    for (dst, &b) in converted[..64]
+                        .iter_mut()
+                        .zip(&buf.out[handover - 64..handover])
+                    {
+                        *dst = u32::from(b);
+                    }
+                    converted_end = Some(64);
+                }
+                input = &src[handover..];
+            }
+        } else if src.is_ascii() {
+            let mut out = src.to_vec();
+            convert_case_ascii(mode, &mut out);
+            return out;
+        }
+    }
 
     while !input.is_empty() {
         let out_len = (src_enc.to_wchar)(&mut input, &mut wchar_buf, &mut state);
@@ -615,5 +797,114 @@ mod tests {
                 assert_eq!(String::from_utf8(b).unwrap(), cc(mode, s), "{mode:?} {s:?}");
             }
         }
+    }
+
+    #[test]
+    fn ascii_simd_swar_case_in_place_all_bytes_and_lengths() {
+        let all: Vec<u8> = (0u8..=255).collect();
+        let mut lo = all.clone();
+        let mut hi = all.clone();
+        ascii_to_lower_in_place(&mut lo);
+        ascii_to_upper_in_place(&mut hi);
+        assert_eq!(lo, all.to_ascii_lowercase());
+        assert_eq!(hi, all.to_ascii_uppercase());
+
+        for len in 0..=80 {
+            let src: Vec<u8> = (0..len)
+                .map(|i| u8::try_from((i * 17 + 31) & 0x7F).unwrap_or(0))
+                .collect();
+            let mut got_lo = src.clone();
+            let mut got_hi = src.clone();
+            ascii_to_lower_in_place(&mut got_lo);
+            ascii_to_upper_in_place(&mut got_hi);
+            assert_eq!(got_lo, src.to_ascii_lowercase(), "lower len={len}");
+            assert_eq!(got_hi, src.to_ascii_uppercase(), "upper len={len}");
+        }
+    }
+
+    #[test]
+    fn convert_case_leading_ascii_mixed_utf8_and_final_sigma() {
+        // Greek final sigma (`Σ` -> `ς` vs `σ`) across the 64-byte handover
+        // boundary (oracle-verified against `/usr/bin/php8.5`).
+        for n in [0, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129] {
+            let with_letter = format!("{}Σ", "A".repeat(n));
+            let expected = if n == 0 {
+                "σ".to_string()
+            } else {
+                format!("{}ς", "a".repeat(n))
+            };
+            assert_eq!(cc(CaseMode::Lower, &with_letter), expected, "n={n}");
+
+            let with_space = format!("{}Σ", " ".repeat(n));
+            assert_eq!(
+                cc(CaseMode::Lower, &with_space),
+                format!("{}σ", " ".repeat(n)),
+                "space n={n}"
+            );
+
+            let followed_by_letter = format!("{}ΣA", "A".repeat(n));
+            assert_eq!(
+                cc(CaseMode::Lower, &followed_by_letter),
+                format!("{}σa", "a".repeat(n)),
+                "non-final n={n}"
+            );
+
+            let mixed_upper = format!("{}straße ǆ", "a".repeat(n));
+            assert_eq!(
+                cc(CaseMode::Upper, &mixed_upper),
+                format!("{}STRASSE Ǆ", "A".repeat(n)),
+                "upper n={n}"
+            );
+            assert_eq!(
+                cc(CaseMode::UpperSimple, &mixed_upper),
+                format!("{}STRAßE Ǆ", "A".repeat(n)),
+                "upper_simple n={n}"
+            );
+            assert_eq!(
+                cc(CaseMode::Fold, &format!("{}Straße", "A".repeat(n))),
+                format!("{}strasse", "a".repeat(n)),
+                "fold n={n}"
+            );
+        }
+
+        // Exact 64-codepoint lookback window for case-ignorable `'` before `Σ`
+        // (oracle-verified against `/usr/bin/php8.5`).
+        let apos_63 = format!("A{}Σ", "'".repeat(63));
+        assert_eq!(
+            cc(CaseMode::Lower, &apos_63),
+            format!("a{}ς", "'".repeat(63))
+        );
+        let apos_64 = format!("A{}Σ", "'".repeat(64));
+        assert_eq!(
+            cc(CaseMode::Lower, &apos_64),
+            format!("a{}σ", "'".repeat(64))
+        );
+
+        // Combining mark (case-ignorable) right after 64-byte ASCII prefix.
+        let comb = format!("{}\u{0301}Σ", "A".repeat(64));
+        assert_eq!(
+            cc(CaseMode::Lower, &comb),
+            format!("{}\u{0301}ς", "a".repeat(64))
+        );
+
+        // Turkish `ISO-8859-9` must NEVER take the UTF-8 ASCII prefix shortcut:
+        // `'I'` -> 0xFD (`ı`) and `'i'` -> 0xDD (`İ`).
+        let tr = by_name(b"ISO-8859-9").unwrap();
+        assert_eq!(
+            convert_case(CaseMode::Lower, b"I", tr, tr, ErrorMode::Char, 0x3F),
+            vec![0xFD]
+        );
+        assert_eq!(
+            convert_case(CaseMode::Upper, b"i", tr, tr, ErrorMode::Char, 0x3F),
+            vec![0xDD]
+        );
+        let mut tr_long = vec![b'A'; 64];
+        tr_long.push(b'I');
+        let mut tr_expected = vec![b'a'; 64];
+        tr_expected.push(0xFD);
+        assert_eq!(
+            convert_case(CaseMode::Lower, &tr_long, tr, tr, ErrorMode::Char, 0x3F),
+            tr_expected
+        );
     }
 }

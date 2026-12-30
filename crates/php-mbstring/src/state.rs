@@ -9,6 +9,8 @@
 //! Ref: `ext/mbstring/mbstring.c` (INI handlers, `PHP_GINIT`, `PHP_RINIT`),
 //! `libmbfl/mbfl/mbfl_language.c`, `libmbfl/nls/*.c`.
 
+use std::cell::Cell;
+
 use crate::convert::ErrorMode;
 use crate::encoding::{self, Encoding, EncodingNo};
 use crate::error::{Diagnostic, Level, MbError, MbResult};
@@ -17,24 +19,97 @@ thread_local! {
     /// The request's `MBSTRG(...)` state, shared by the `php-ext-mbstring`
     /// binding and the VM's direct calls (which read the internal encoding).
     static REQUEST: std::cell::RefCell<MbState> = std::cell::RefCell::new(MbState::new());
+    /// Lock-free mirror of `REQUEST.current_internal_encoding.is_utf8()`,
+    /// updated on every replacement or mutable access to `REQUEST`.
+    /// Initialized to `true` because `MbState::new()` defaults to `UTF-8`.
+    static INTERNAL_IS_UTF8: Cell<bool> = const { Cell::new(true) };
+    /// Lock-free mirror of whether `REQUEST.last_used_encoding` currently holds
+    /// one of the four deprecated encodings (`Base64`, `Qprint`, `HtmlEnt`,
+    /// `Uuencode`). When `true`, explicit `"UTF-8"`/`"utf8"` lookups must still
+    /// go through [`MbState::get_encoding`] so `last_used_encoding` is
+    /// overwritten identically to php-src's `php_mb_get_encoding`.
+    static LAST_USED_DEPRECATED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[inline]
+fn sync_request_flags(st: &MbState) {
+    INTERNAL_IS_UTF8.set(st.current_internal_encoding.is_utf8());
+    LAST_USED_DEPRECATED.set(st.last_used_encoding.as_ref().is_some_and(|(_, e)| {
+        matches!(
+            e.no,
+            EncodingNo::Base64 | EncodingNo::Qprint | EncodingNo::HtmlEnt | EncodingNo::Uuencode
+        )
+    }));
+}
+
+struct RequestGuard<'a>(std::cell::RefMut<'a, MbState>);
+
+impl Drop for RequestGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        sync_request_flags(&self.0);
+    }
 }
 
 /// Runs `f` with the request's [`MbState`]. Must not be re-entered from `f`.
 pub fn with_request<R>(f: impl FnOnce(&mut MbState) -> R) -> R {
-    REQUEST.with(|s| f(&mut s.borrow_mut()))
+    REQUEST.with(|s| {
+        let mut guard = RequestGuard(s.borrow_mut());
+        f(&mut guard.0)
+    })
 }
 
 /// Like [`with_request`], but `None` while the state is already borrowed.
 pub fn try_with_request<R>(f: impl FnOnce(&mut MbState) -> R) -> Option<R> {
     REQUEST
-        .try_with(|s| s.try_borrow_mut().ok().map(|mut s| f(&mut s)))
+        .try_with(|s| {
+            s.try_borrow_mut().ok().map(|st| {
+                let mut guard = RequestGuard(st);
+                f(&mut guard.0)
+            })
+        })
         .ok()
         .flatten()
 }
 
 /// Replaces the request's [`MbState`] (MINIT/RINIT).
 pub fn replace_request(st: MbState) {
-    REQUEST.with(|s| *s.borrow_mut() = st);
+    REQUEST.with(|s| {
+        let mut slot = s.borrow_mut();
+        *slot = st;
+        sync_request_flags(&slot);
+    });
+}
+
+/// Lock-free check for whether the request's current internal encoding is
+/// UTF-8 (`MBSTRG(current_internal_encoding) == &mbfl_encoding_utf8`).
+#[inline]
+pub fn internal_is_utf8() -> bool {
+    INTERNAL_IS_UTF8.get()
+}
+
+/// Lock-free check for whether `REQUEST.last_used_encoding` currently holds
+/// one of the four deprecated encodings (`Base64`, `Qprint`, `HtmlEnt`,
+/// `Uuencode`).
+#[inline]
+pub fn last_used_is_deprecated() -> bool {
+    LAST_USED_DEPRECATED.get()
+}
+
+/// Lock-free check for whether an optional PHP `$encoding` argument names
+/// UTF-8 (`ENC_UTF8`, whose only name, MIME name, and alias are `"UTF-8"` and
+/// `"utf8"`).
+///
+/// Returns [`internal_is_utf8`] for `None`, `true` for ASCII case-insensitive
+/// `"utf-8"` / `"utf8"`, and `false` for everything else (including unknown
+/// names, NUL-containing names, and mobile UTF-8 variants) so callers fall
+/// through to [`MbState::get_encoding`].
+#[inline]
+pub fn is_utf8_name_fast(enc: Option<&[u8]>) -> bool {
+    match enc {
+        None => internal_is_utf8(),
+        Some(e) => e.eq_ignore_ascii_case(b"utf-8") || e.eq_ignore_ascii_case(b"utf8"),
+    }
 }
 
 /// The current internal encoding (`MBSTRG(current_internal_encoding)`), or
@@ -1321,5 +1396,104 @@ mod tests {
             .is_err());
         assert!(s.ini_set_substitute_character(Some(b"0x3013")));
         assert_eq!(s.illegal_substchar(), 0x3013);
+    }
+
+    #[test]
+    fn internal_is_utf8_tracks_all_updates_and_reset() {
+        replace_request(MbState::new());
+        assert!(internal_is_utf8());
+        assert!(is_utf8_name_fast(None));
+        assert!(is_utf8_name_fast(Some(b"UTF-8")));
+        assert!(is_utf8_name_fast(Some(b"utf-8")));
+        assert!(is_utf8_name_fast(Some(b"UtF8")));
+        assert!(is_utf8_name_fast(Some(b"UTF8")));
+        assert!(!is_utf8_name_fast(Some(b"ISO-8859-1")));
+        assert!(!is_utf8_name_fast(Some(b"UTF-8-DOCOMO")));
+        assert!(!is_utf8_name_fast(Some(b"UTF-8\0")));
+        assert!(!is_utf8_name_fast(Some(b"")));
+        assert!(!last_used_is_deprecated());
+
+        // `mb_internal_encoding()` setter updates the fast flag.
+        assert!(with_request(|st| st
+            .mb_internal_encoding_set(b"ISO-8859-1")
+            .unwrap()));
+        assert!(!internal_is_utf8());
+        assert!(!is_utf8_name_fast(None));
+        assert!(is_utf8_name_fast(Some(b"UTF-8")));
+
+        // `try_with_request` updates the fast flag as well.
+        assert!(try_with_request(|st| st.mb_internal_encoding_set(b"utf8").unwrap()).unwrap());
+        assert!(internal_is_utf8());
+        assert!(is_utf8_name_fast(None));
+
+        // INI `mbstring.internal_encoding` updates the fast flag.
+        with_request(|st| {
+            assert!(st.ini_set("mbstring.internal_encoding", Some(b"SJIS"), true));
+        });
+        assert!(!internal_is_utf8());
+
+        // Clearing `mbstring.internal_encoding` falls back to PHP `internal_encoding` / UTF-8.
+        with_request(|st| {
+            assert!(st.ini_set("mbstring.internal_encoding", None, true));
+        });
+        assert!(internal_is_utf8());
+
+        // Core `internal_encoding` INI hook updates the fast flag.
+        with_request(|st| {
+            assert!(st.ini_set("internal_encoding", Some(b"EUC-JP"), true));
+        });
+        assert!(!internal_is_utf8());
+
+        // `replace_request` from INI startup settings updates the fast flag.
+        replace_request(MbState::with_ini(&[("default_charset", b"ISO-8859-1")]));
+        assert!(!internal_is_utf8());
+
+        // Constructing a standalone `MbState` must NOT clobber the active request flag.
+        let standalone = MbState::new();
+        assert_eq!(standalone.mb_internal_encoding_get(), "UTF-8");
+        assert!(!internal_is_utf8());
+
+        // `restore_ini` / `restart_from` resets the fast flag back to UTF-8.
+        with_request(|st| st.restore_ini(&[]));
+        assert!(internal_is_utf8());
+
+        // `request_startup` resets a runtime `mb_internal_encoding()` change.
+        assert!(with_request(|st| st
+            .mb_internal_encoding_set(b"ISO-8859-9")
+            .unwrap()));
+        assert!(!internal_is_utf8());
+        with_request(MbState::request_startup);
+        assert!(internal_is_utf8());
+
+        // `LAST_USED_DEPRECATED` tracks deprecated encodings in `get_encoding`.
+        with_request(|st| st.get_encoding(Some(b"BASE64"), 2, "encoding").unwrap());
+        assert!(last_used_is_deprecated());
+        with_request(|st| st.get_encoding(Some(b"UTF-8"), 2, "encoding").unwrap());
+        assert!(!last_used_is_deprecated());
+        with_request(|st| st.get_encoding(Some(b"QPrint"), 2, "encoding").unwrap());
+        assert!(last_used_is_deprecated());
+        with_request(MbState::request_shutdown);
+        assert!(!last_used_is_deprecated());
+
+        // Verify `is_utf8_name_fast` matches every registered UTF-8 name/MIME/alias.
+        for e in encoding::ENCODINGS {
+            let names = std::iter::once(e.name)
+                .chain(e.mime_name)
+                .chain(e.aliases.iter().copied());
+            if e.is_utf8() {
+                for n in names {
+                    assert!(is_utf8_name_fast(Some(n.as_bytes())), "missing alias {n}");
+                }
+            } else {
+                for n in std::iter::once(e.name).chain(e.aliases.iter().copied()) {
+                    assert!(
+                        !is_utf8_name_fast(Some(n.as_bytes())),
+                        "non-UTF-8 encoding matched fast name: {n}"
+                    );
+                }
+            }
+        }
+
+        replace_request(MbState::new());
     }
 }

@@ -103,7 +103,11 @@ pub(crate) fn fn_of_name(lc: &[u8]) -> Option<DirectFn> {
 
 /// The mutable-slot direct function pointer for `lc`, if there is one.
 pub(crate) fn mut_fn_of_name(lc: &[u8]) -> Option<DirectMutFn> {
-    for entries in [strings::MUT_ENTRIES, extra::MUT_ENTRIES] {
+    for entries in [
+        strings::MUT_ENTRIES,
+        extra::MUT_ENTRIES,
+        mbstring::MUT_ENTRIES,
+    ] {
         if let Some((_, f)) = entries.iter().find(|(name, _)| *name == lc) {
             return Some(*f);
         }
