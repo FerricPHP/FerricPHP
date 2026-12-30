@@ -1,0 +1,91 @@
+f: []
+later function: []
+F: []
+\f: []
+conditional function: {"a":1}
+strrpos: []
+internal static: []
+internal method: {"year":1}
+Bound::stat: []
+later class: []
+Impl::s outside: {"a":1}
+En::s outside: {"a":1}
+CondC::s: {"a":1}
+UsesT::ts: {"a":1}
+Kid::stat: []
+$closure: {"fn":{},"a":1}
+$closure->__invoke: {"a":1}
+$name: []
+$n: {"a":1}
+constant expression: {"a":"k"}
+(function)(): {"fn":{},"a":1}
+$cl::stat: {"a":1}
+[array]: {"a":1}
+self::stat: []
+self::prot: []
+static::stat: {"a":1}
+Bound::prot in Bound: []
+$o->m: {"a":1}
+$this->m: []
+$this->priv: []
+$this->fin: []
+$this->later: []
+$this->magic: {"arguments":1}
+self::m: []
+$this->{m}: []
+$this->$n: {"a":1}
+$t->m: {"a":1}
+$this->m in a closure: {"a":1}
+self::stat in a closure: {"a":1}
+f in a closure: []
+Bound::stat in a closure: []
+Bound::prot in a closure: {"a":1}
+inherited $this->m: []
+inherited $this->fin: []
+parent::m: {"a":1}
+self::stat inherited: []
+self::prot inherited: {"a":1}
+Bound::prot from Kid: {"a":1}
+static::stat of a final class: []
+Last::stat: []
+own $this->i: []
+own self::s: []
+own self::p: []
+own Impl::s: []
+own $this->i: []
+own self::s: []
+own self::p: []
+own Impl::s: []
+$this->i of an unbound parent: {"a":1}
+Impl::s: {"a":1}
+self::s of an unbound parent: {"a":1}
+trait $this->t: {"a":1}
+trait self::ts: {"a":1}
+trait f: []
+$this->u with a trait: []
+$this->t, a trait's: {"a":1}
+self::ts: {"a":1}
+abstract $this->a: []
+enum self::s: []
+enum $this->on2: []
+$this->m in a hook: []
+$this->m2 of a conditional class: []
+literals: []
+array literal: []
+null: []
+expression: []
+named: {"b":5}
+named, position: []
+constant: []
+new: {"a":{}}
+extra: []
+nested: {"a":[1,2,[]]}
+f in the argument: {"a":{}}
+in a function with try: {"a":1}
+beside $$n: {"a":1}
+beside extract(): {"a":1}
+beside compact(): {"a":1}
+in a generator: []
+beside global: []
+beside f(...): []
+in an arrow function: []

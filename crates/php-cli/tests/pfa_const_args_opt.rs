@@ -26,7 +26,7 @@
 //! non-matching declared return type (that needs a `VERIFY_RETURN_TYPE`, which
 //! no `RETURN` carries), not a generator (its `GENERATOR_CREATE` is not a
 //! constant) and not variadic (`RECV_VARIADIC` is not a `RECV`); every arg the
-//! callee requires must be sent as a positional literal, and a callee param
+//! callee requires must be sent (whatever it is), and a callee param
 //! left unsent must carry a literal default (a named-constant default is an
 //! `IS_CONSTANT_AST`, which C's `IS_CONST` test rejects); an arg bound to a
 //! by-ref param is never burned in (the caller can see the write). One rule is
@@ -342,32 +342,31 @@ fn const_arg_opt_rejects_too_few_args() {
     assert!(out.contains("g2(1)"), "{out}");
 }
 
-/// The inner call's own args must be positional literals: a *named* inner arg
-/// (`gn(b: 1)`) is not a plain positional literal, so the whole thing is
-/// refused and the inner call runs normally.
+/// How the inner call's own args are sent plays no part: one with a *named*
+/// arg (`gn(b: 1)`) is inlined too (php-src master prints the same).
 #[test]
-fn const_arg_opt_rejects_named_inner_arg() {
+fn const_arg_opt_named_inner_arg_ok() {
     let script = format!(
         "{PRELUDE}function gn($b = 2) {{ return 9; }}\n$x = f(gn(b: 1), ?);\nobs($x);\nprint_r($x(2));\n"
     );
     let (code, out, err) = run(&script, true);
     assert_eq!(
         (code, out.as_str(), err.as_str()),
-        (0, ("lexical: a\n".to_owned() + &two("9", "2")).as_str(), "")
+        (0, ("inlined\n".to_owned() + &two("9", "2")).as_str(), "")
     );
 }
 
-/// A non-literal inner arg (`getenv("HOME")`) is not a constant, so the
-/// burn-in declines and the call runs normally.
+/// A non-literal inner arg (`getenv("HOME")`) is still evaluated, and the call
+/// it was for is inlined (php-src master prints the same).
 #[test]
-fn const_arg_opt_rejects_non_literal_inner_arg() {
+fn const_arg_opt_non_literal_inner_arg_ok() {
     let script = format!(
         "{PRELUDE}function gl2($a) {{ return 9; }}\n$x = f(gl2(getenv(\"HOME\")), ?);\nobs($x);\nprint_r($x(2));\n"
     );
     let (code, out, err) = run(&script, true);
     assert_eq!(
         (code, out.as_str(), err.as_str()),
-        (0, ("lexical: a\n".to_owned() + &two("9", "2")).as_str(), "")
+        (0, ("inlined\n".to_owned() + &two("9", "2")).as_str(), "")
     );
 }
 

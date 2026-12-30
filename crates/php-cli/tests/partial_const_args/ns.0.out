@@ -1,0 +1,7 @@
+own function: {"a":1}
+later function: {"a":1}
+own qualified: {"a":1}
+global by fallback: {"haystack":"a"}
+global: {"haystack":"a"}
+own class: {"a":1}
+namespace\f: {"a":1}

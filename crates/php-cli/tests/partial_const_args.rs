@@ -31,3 +31,12 @@ fn a_method_of_a_builtin_object_is_applied_partially() {
         matches_php("internal_method", "internal_method.out", opcache);
     }
 }
+
+#[test]
+fn literals_are_compiled_in_where_opcache_knows_the_callee() {
+    for name in ["callees", "file_scope", "ns"] {
+        for opcache in ["0", "1"] {
+            matches_php(name, &format!("{name}.{opcache}.out"), opcache);
+        }
+    }
+}

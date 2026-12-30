@@ -68,6 +68,7 @@ mod op_pairs;
 pub mod opcode;
 mod persistence;
 mod pfa;
+mod pfa_const_args;
 mod place;
 mod props;
 mod reflection;

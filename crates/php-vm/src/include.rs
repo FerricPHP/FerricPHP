@@ -1946,6 +1946,7 @@ impl Vm {
         let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
         if let Some(c) = self.zend_compile_file(src, path, unit, true, parsed, false) {
             let _ = crate::zend_execute::attach_unit_op_arrays(c, path, unit);
+            self.mark_const_args(unit, self.optimization_level());
         }
     }
 
@@ -2377,6 +2378,9 @@ impl Vm {
         )
         .map(|r| {
             r.map(|mut u| {
+                if for_cache {
+                    self.mark_const_args(&u, self.optimization_level());
+                }
                 u.ct_asked = ct_asked.take();
                 u
             })
