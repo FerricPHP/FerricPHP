@@ -55,14 +55,47 @@ impl DbEncoding {
     }
 }
 
-/// Fast check for whether UTF-8 bytes might contain `U+F0080..=U+F0100`
-/// (whose UTF-8 encoding always starts with `0xF3, 0xB0`).
+/// Whether all of `bytes` are below 0x80, as nearly every text of a database is.
+/// Most are short: the first and the last bytes are looked at in one step each,
+/// which may have some between them twice.
+#[inline]
+pub(crate) fn is_ascii(bytes: &[u8]) -> bool {
+    const HIGH: u128 = u128::from_ne_bytes([0x80; 16]);
+    if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        let ends = u128::from_ne_bytes(*first) | u128::from_ne_bytes(*last);
+        return ends & HIGH == 0 && (bytes.len() <= 32 || is_long_ascii(bytes));
+    }
+    if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        let all = u64::from_ne_bytes(*first) | u64::from_ne_bytes(*last);
+        return all & u64::from_ne_bytes([0x80; 8]) == 0;
+    }
+    bytes.iter().fold(0, |any, b| any | b) < 0x80
+}
+
+/// [`is_ascii`] of what isn't at the end. No byte makes it stop, so that many are
+/// looked at in one step.
+fn is_long_ascii(bytes: &[u8]) -> bool {
+    let (blocks, _) = bytes.as_chunks::<16>();
+    let any = blocks.iter().fold([0; 16], |mut any, block| {
+        any.iter_mut().zip(block).for_each(|(a, b)| *a |= b);
+        any
+    });
+    any.iter().all(|&b| b < 0x80)
+}
+
+/// Whether UTF-8 bytes might contain `U+F0080..=U+F0100` (whose UTF-8 encoding
+/// always starts with `0xF3, 0xB0`).
 #[inline]
 pub(crate) fn has_sentinel_bytes(bytes: &[u8]) -> bool {
-    // Each block is looked at to its end, which is many bytes in one step: every
-    // text that is bound or compared comes here, and hardly any has the first byte.
-    let first = |block: &[u8]| block.iter().fold(0, |any, &b| any | u8::from(b == 0xF3)) != 0;
-    bytes.chunks(256).any(first) && bytes.windows(2).any(|w| w == [0xF3, 0xB0])
+    !is_ascii(bytes) && has_sentinel_lead(bytes)
+}
+
+/// [`has_sentinel_bytes`] of a text that isn't ASCII.
+fn has_sentinel_lead(bytes: &[u8]) -> bool {
+    // No character that anybody has given a meaning begins with 0xF3. (Again all
+    // of them are looked at, many in one step.)
+    let any = bytes.iter().fold(0, |any, &b| any | u8::from(b == 0xF3)) != 0;
+    any && bytes.windows(2).any(|w| w == [0xF3, 0xB0])
 }
 
 #[inline]

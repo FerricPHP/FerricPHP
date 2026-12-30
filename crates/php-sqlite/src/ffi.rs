@@ -1546,6 +1546,11 @@ fn arg_value(v: &tc::Value) -> ArgValue {
 /// `bytes` as an engine `TEXT` value, preserving arbitrary non-UTF-8 bytes
 /// losslessly via [`crate::rawtext`].
 pub(crate) fn text_value(bytes: &[u8]) -> tc::Value {
+    if crate::rawtext::is_ascii(bytes) {
+        // SAFETY: ASCII is UTF-8.
+        let text = unsafe { std::str::from_utf8_unchecked(bytes) };
+        return tc::Value::build_text(text.to_string());
+    }
     tc::Value::build_text(crate::rawtext::encode_bytes(bytes).into_owned())
 }
 
