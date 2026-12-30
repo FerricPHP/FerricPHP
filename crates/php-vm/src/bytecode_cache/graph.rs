@@ -376,11 +376,14 @@ impl<'w> Encoder<'w> {
             w.count(checks.len());
             w.records(&checks, |i| i.to_le_bytes());
             let literals = block.literals();
-            w.count(literals.len());
-            for v in literals {
-                v.encode(w)?;
-                w.u32(u32::from(v.extra()));
-            }
+            w.sized(|w| {
+                w.count(literals.len());
+                for v in literals {
+                    v.encode(w)?;
+                    w.u32(u32::from(v.extra()));
+                }
+                Ok(())
+            })?;
             vars.encode(w)?;
             w.u32(*last_var);
             w.u32(*t);
@@ -889,7 +892,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 statics_of: std::ptr::null(),
             })
         } else {
-            let oa = decode_op_array(self.r, shared)?;
+            let oa = decode_op_array(self.r, shared, None)?;
             if self.r.position() != at + len {
                 return Err(DecodeError("length of a C op array"));
             }
@@ -1114,6 +1117,27 @@ impl<'r, 'a> Decoder<'r, 'a> {
     }
 }
 
+/// The block of `ops` and `literals`, ready to run: the ops have their
+/// handlers, those numbered in `checks` a constant expression's.
+fn new_block(ops: &[ZendOp], literals: Vec<Value>, checks: &[u32]) -> DResult<OpBlock> {
+    let block = {
+        let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
+        OpBlock::from_parts(ops, literals)
+    };
+    // SAFETY: the block's ops, written only through this view, before
+    // anything runs them.
+    let ops = unsafe {
+        std::slice::from_raw_parts_mut(block.ops().as_ptr().cast_mut(), block.ops().len())
+    };
+    if !crate::zend_execute::set_handlers(ops) {
+        return Err(DecodeError("C op without a handler"));
+    }
+    if !crate::zend_execute::set_const_expr_checks(ops, checks) {
+        return Err(DecodeError("constant expression's op out of its op array"));
+    }
+    Ok(block)
+}
+
 /// Reads the part of an op array [`Encoder::zend_op_array`] wrote for
 /// itself, `shared` being the rest: the ops laid out as
 /// `pass_two` lays them out, each given its handler again
@@ -1121,10 +1145,20 @@ impl<'r, 'a> Decoder<'r, 'a> {
 /// interned as the compiler interns it (`zend_insert_literal`), the
 /// run-time cache empty.
 #[allow(clippy::too_many_lines)] // every field, in the order written
-pub(super) fn decode_op_array(r: &mut Reader<'_>, shared: Shared) -> DResult<Box<ZendOpArray>> {
+///
+/// `block`: its ops and literals, if they were read before.
+pub(super) fn decode_op_array(
+    r: &mut Reader<'_>,
+    shared: Shared,
+    block: Option<OpBlock>,
+) -> DResult<Box<ZendOpArray>> {
     let Shared { decls, arg_info } = shared;
     let ty = r.u8()?;
-    let n = r.count()?;
+    let mut n = r.count()?;
+    if block.is_some() {
+        r.skip(n.saturating_mul(24))?;
+        n = 0;
+    }
     let mut ops: Vec<ZendOp> = prealloc(n);
     for _ in 0..n {
         let opcode = r.u8()?;
@@ -1154,7 +1188,13 @@ pub(super) fn decode_op_array(r: &mut Reader<'_>, shared: Shared) -> DResult<Box
     for _ in 0..n {
         checks.push(r.u32()?);
     }
-    let n = r.count()?;
+    let len = r.sized()?;
+    let n = if block.is_some() {
+        r.skip(len)?;
+        0
+    } else {
+        r.count()?
+    };
     let mut literals: Vec<Value> = prealloc(n);
     for _ in 0..n {
         let v = Value::decode(r)?;
@@ -1216,27 +1256,17 @@ pub(super) fn decode_op_array(r: &mut Reader<'_>, shared: Shared) -> DResult<Box
     let returns_ref = r.bool()?;
     if ty != crate::zend_execute::ZEND_USER_FUNCTION
         || vars.len() != last_var as usize
-        || !zend_ops_in_range(&ops, &literals, last_var, t, &try_catch, &live_range)
+        || (block.is_none()
+            && !zend_ops_in_range(&ops, &literals, last_var, t, &try_catch, &live_range))
     {
         return Err(DecodeError(
             "C op operand, jump or range out of its op array",
         ));
     }
-    let block = {
-        let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
-        OpBlock::from_parts(&ops, literals)
+    let block = match block {
+        Some(block) => block,
+        None => new_block(&ops, literals, &checks)?,
     };
-    // SAFETY: the block's ops, written only through this view, before
-    // anything runs them.
-    let ops = unsafe {
-        std::slice::from_raw_parts_mut(block.ops().as_ptr().cast_mut(), block.ops().len())
-    };
-    if !crate::zend_execute::set_handlers(ops) {
-        return Err(DecodeError("C op without a handler"));
-    }
-    if !crate::zend_execute::set_const_expr_checks(ops, &checks) {
-        return Err(DecodeError("constant expression's op out of its op array"));
-    }
     let oa = ZendOpArray {
         ty,
         block,

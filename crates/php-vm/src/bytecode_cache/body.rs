@@ -48,6 +48,7 @@ use super::graph;
 use crate::func::UserFunction;
 use crate::opcode::{Code, DeclTable, ParamInfo};
 use crate::zend_execute::OpArray;
+use crate::zend_opcode::{Blocks, OpBlock};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::num::NonZeroUsize;
 use std::ptr::NonNull;
@@ -61,6 +62,8 @@ pub struct Place {
     pub image: NonNull<[u8]>,
     /// The generation of the memory while `image` is what it was.
     pub generation: i64,
+    /// Where its readers share what they make of it, if they do.
+    pub blocks: Option<Blocks>,
     /// Whether that generation is still the memory's: from before the first
     /// of the bytes is written again it answers `false`.
     pub is_current: fn(i64) -> bool,
@@ -86,6 +89,16 @@ thread_local! {
 #[derive(Debug)]
 pub struct ImageCopies(Vec<(Rc<SharedImage>, Box<[u8]>)>);
 
+/// Told of the child processes of requests.
+static FORKED: std::sync::OnceLock<fn(i32)> = std::sync::OnceLock::new();
+
+/// Has the owner of the images' memory know of each child process a request
+/// makes ([`ImageCopies::discard`]): the code it runs lies there
+/// ([`Place::blocks`]).
+pub fn set_forked_hook(told: fn(i32)) {
+    let _ = FORKED.set(told);
+}
+
 /// Copies the images still needed: called before a `fork()`, while the
 /// request holds the segment's reader lock, which the child will not have.
 #[must_use]
@@ -109,9 +122,12 @@ impl ImageCopies {
         }
     }
 
-    /// In the parent.
-    pub fn discard(self) {
+    /// In the parent, of the child `pid` if there is one.
+    pub fn discard(self, pid: Option<i64>) {
         php_memlimit::persistent(|| drop(self));
+        if let (Some(pid), Some(told)) = (pid, FORKED.get()) {
+            told(i32::try_from(pid).unwrap_or(0));
+        }
     }
 }
 
@@ -223,8 +239,22 @@ impl Stored {
                 .get(at..at.saturating_add(len))
                 .ok_or(DecodeError("truncated"))?;
             let mut r = Reader::asking(table, bytes, counted, false);
-            let mut oa = graph::decode_op_array(&mut r, shared)?;
+            // (A copy of the image has none: it outlives the generation.)
+            let blocks = image.place.blocks.filter(|_| image.own.get().is_none());
+            let key = bytes.as_ptr().addr();
+            let block = blocks.and_then(|b| (b.find)(key));
+            // SAFETY: `find` gives what `share` made of the same bytes, which
+            // stays as the image does.
+            let block = block.and_then(|b| unsafe { OpBlock::shared(b) });
+            let mut oa = graph::decode_op_array(&mut r, shared, block)?;
             r.expect_end()?;
+            if let Some(memory) = blocks.filter(|_| !oa.block.is_shared()) {
+                if let Some(shared) = oa.block.share(image.place.generation, key, memory) {
+                    let own = std::mem::replace(&mut oa.block, shared);
+                    // SAFETY: nothing has seen the op array yet.
+                    unsafe { own.free() };
+                }
+            }
             oa.statics_of = statics_of;
             Ok(oa)
         })

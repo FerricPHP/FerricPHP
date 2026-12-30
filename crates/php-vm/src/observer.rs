@@ -54,6 +54,19 @@ pub(crate) fn has_user_opcode_handler(opcode: u8) -> bool {
     USER_OPCODES.with(|u| u.get()[usize::from(opcode >> 6)] >> (opcode & 63) & 1 != 0)
 }
 
+/// What the handlers of ops depend on besides the ops
+/// ([`crate::zend_execute::set_handlers`]), as a number: ops made ready under
+/// another run elsewhere.
+pub(crate) fn handler_forms() -> u32 {
+    let user = USER_OPCODES.with(std::cell::Cell::get);
+    let user = user.iter().fold(0_u64, |n, &u| {
+        (n ^ u).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
+    });
+    #[allow(clippy::cast_possible_truncation)] // a mix of all bits
+    let user = (user >> 32) as u32 & !3;
+    user | u32::from(spec_observer()) | u32::from(crate::op_pairs::wanted()) << 1
+}
+
 /// No opcode has a user handler (a new VM, whose extensions start up next).
 pub(crate) fn clear_user_opcodes() {
     USER_OPCODES.with(|u| u.set([0; 4]));

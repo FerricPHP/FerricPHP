@@ -355,6 +355,73 @@ mod tests {
             image: std::ptr::NonNull::from(Vec::leak(image)),
             generation: 7,
             is_current,
+            blocks: None,
+        }
+    }
+
+    /// What one reader makes of a function, its ops, literals and constant
+    /// arrays, is every later one's.
+    #[test]
+    fn op_blocks_are_made_once_for_all_readers() {
+        use crate::zend_opcode::Blocks;
+        use std::ptr::NonNull;
+        static MADE: std::sync::Mutex<Vec<(usize, usize, usize)>> =
+            std::sync::Mutex::new(Vec::new());
+        fn find(key: usize) -> Option<NonNull<u8>> {
+            let made = MADE.lock().unwrap();
+            let &(_, at, _) = made.iter().find(|m| m.0 == key)?;
+            NonNull::new(std::ptr::with_exposed_provenance_mut(at))
+        }
+        fn share(
+            _: i64,
+            key: usize,
+            len: usize,
+            write: &mut dyn FnMut(NonNull<u8>),
+        ) -> Option<NonNull<u8>> {
+            let block = Vec::leak(vec![0_u128; len.div_ceil(16)]);
+            let block = NonNull::from(block).cast::<u8>();
+            write(block);
+            let at = block.as_ptr().expose_provenance();
+            MADE.lock().unwrap().push((key, at, len));
+            Some(block)
+        }
+        let source = "<?php function f($a) {
+            $x = ['one' => [1, 2, 'a longer string'], 'the second key' => [], 3 => 1.5];
+            return $a . 'a string of the function' . count($x);
+        }";
+        let image = encode(&compile_src(source, 0)).expect("encode");
+        let mut place = placed(image, |g| g == 7);
+        place.blocks = Some(Blocks {
+            find,
+            share,
+            same: |_| true,
+        });
+        let read = || {
+            // SAFETY: the image was leaked, and nothing writes it.
+            let unit = unsafe { decode_in_place(place) }.expect("decode");
+            let f = unit.decls.functions.borrow()[0].clone();
+            let block = &f.zend_op_array().expect("on C's ops").block;
+            assert!(block.is_shared());
+            let array = |v: &php_runtime::Value| v.as_array().cloned();
+            let array = block.literals().iter().find_map(array).expect("an array");
+            (block.ops().as_ptr(), array, encode(&unit).expect("encode"))
+        };
+        let (first, second) = (read(), read());
+        assert_eq!(first.0, second.0);
+        assert_eq!(first.2, second.2);
+        let within = |a: &php_runtime::ZArray| {
+            let at = std::ptr::from_ref(&**a).addr();
+            let made = MADE.lock().unwrap();
+            made.iter()
+                .any(|&(_, from, len)| (from..from + len).contains(&at))
+        };
+        for a in [first.1, second.1] {
+            assert!(a.is_immutable() && within(&a));
+            assert_eq!(a.len(), 3);
+            let one = a.iter().next().and_then(|(_, v)| v.as_array().cloned());
+            let one = one.expect("the array in it");
+            assert!(one.is_immutable() && within(&one));
+            assert_eq!(one.len(), 3);
         }
     }
 

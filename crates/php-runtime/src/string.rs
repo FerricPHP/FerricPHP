@@ -1278,6 +1278,13 @@ impl ZStr {
             || (!self.is_counted() && unsafe { flags_of(self.0.as_ptr()) } & F_PERMANENT != 0)
     }
 
+    /// Whether this handle is the same string in every process that `same`
+    /// answers for: it is one that lies in the handle, or not counted and at
+    /// an address `same` holds for.
+    pub fn is_same_at(&self, same: &dyn Fn(usize) -> bool) -> bool {
+        self.is_inline() || (!self.is_counted() && same(self.bits() & !TAG_MASK))
+    }
+
     /// `zend_string_refcount`: 1 for a string that is not counted.
     #[inline]
     #[must_use]
@@ -4097,6 +4104,17 @@ pub fn permanent_interned_strings() -> Vec<(u64, Vec<u8>)> {
         }
         out
     })
+}
+
+/// Where the calling thread's permanent strings are, in ascending order.
+#[must_use]
+pub fn permanent_string_addresses() -> Vec<usize> {
+    let mut at: Vec<usize> = with_interner(|i| {
+        let blocks = i.perm.slots.iter().map(|e| e.block.addr());
+        blocks.filter(|&a| a != 0).collect()
+    });
+    at.sort_unstable();
+    at
 }
 
 /// Forgets what is known of strings by their address in opcache's segment,
