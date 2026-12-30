@@ -955,8 +955,7 @@ impl Dialect for PhpDialect {
         args: &[tc::Value],
     ) -> tc::Result<tc::Value> {
         if name.contains("rtree") {
-            let own = rules_of(std::ptr::from_ref(conn) as usize)
-                .and_then(|r| r.conn.borrow().upgrade());
+            let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.connection());
             if let Some(done) = own.and_then(|conn| crate::rtree::call(&conn, name, args)) {
                 return done;
             }

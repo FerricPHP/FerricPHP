@@ -675,35 +675,23 @@ fn rewritten(command: &mut TriggerCmd, target: &Target) -> tc::Result<()> {
     Ok(())
 }
 
-/// The statements that create or rename an R*Tree table, with their values.
+/// The statements that create or rename an R*Tree table of `database`, with
+/// their values.
 pub(crate) fn steps(
     conn: &Arc<Connection>,
     stmt: &Stmt,
     sql: &[u8],
-    own: impl Fn(&Name) -> String,
-) -> Option<tc::Result<Vec<Step>>> {
+    database: &str,
+) -> tc::Result<Vec<Step>> {
     let text = |t: &str| Value::build_text(t.to_string());
+    if !has_steps(conn, stmt, sql, database)? {
+        return Ok(Vec::new());
+    }
+    let (schema, prefix) = schema_of(Some(database));
     match stmt {
-        Stmt::CreateVirtualTable(t) if rtree::is_module(t.module_name.as_str()) => {
-            let database = t.tbl_name.namespace.as_ref().map(own);
-            let database = Some(database.as_deref().unwrap_or("main"));
+        Stmt::CreateVirtualTable(t) => {
             let name = t.tbl_name.name.as_str();
-            let all = tokens(sql);
-            let using = all.iter().position(|t| t.is(sql, "using"))?;
-            let written = all.get(using.checked_sub(1)?)?;
-            if crate::dialect::find(conn, database, name).is_some() {
-                let written = String::from_utf8_lossy(written.bytes(sql));
-                return Some(match t.if_not_exists {
-                    true => Ok(Vec::new()),
-                    false => error(format!("table {written} already exists")),
-                });
-            }
-            if let Err(e) = rtree::columns(&t.args) {
-                return Some(Err(LimboError::SqlError(e)));
-            }
-            let (schema, prefix) = schema_of(database);
-            let end = all.iter().rfind(|t| t.is(sql, ")"))?.end;
-            let own = String::from_utf8_lossy(&sql[written.start..end]);
+            let own = String::from_utf8_lossy(definition(sql).unwrap_or(sql));
             let row = format!("INSERT INTO {schema} VALUES('table',?1,?1,0,?2)");
             let stored = text(&format!("CREATE VIRTUAL TABLE {own}"));
             let mut steps = vec![(row, vec![text(name), stored])];
@@ -719,29 +707,17 @@ pub(crate) fn steps(
                 }
             }
             steps.push(refresh(&prefix, &[], &[name.to_string()]));
-            Some(Ok(steps))
+            Ok(steps)
         }
         Stmt::AlterTable(t) => {
-            let database = t.name.namespace.as_ref().map(own);
-            let (database, target) = named(conn, database.as_deref(), t.name.name.as_str())?;
-            let (schema, prefix) = schema_of(Some(&database));
-            let old = &target.name;
-            let new = match &t.body {
-                AlterTableBody::RenameTo(new) => new.as_str(),
-                AlterTableBody::RenameColumn { .. } => {
-                    let what = "cannot rename columns of virtual table";
-                    return Some(error(format!("{what} \"{old}\"")));
-                }
-                AlterTableBody::DropColumn(_) => {
-                    let what = "cannot drop column from virtual table";
-                    return Some(error(format!("{what} \"{old}\"")));
-                }
-                _ => return Some(error("virtual tables may not be altered".to_string())),
+            let given = t.name.name.as_str();
+            let Some((database, target)) = named(conn, Some(database), given) else {
+                return error(format!("no such table: {given}"));
             };
-            if crate::dialect::find(conn, Some(&database), new).is_some() {
-                let what = "there is already another table or index with this name";
-                return Some(error(format!("{what}: {new}")));
-            }
+            let AlterTableBody::RenameTo(new) = &t.body else {
+                return Ok(Vec::new());
+            };
+            let (old, new) = (&target.name, new.as_str());
             // CREATE VIRTUAL TABLE name, and CREATE TABLE name of the others.
             let renamed = |from: &str, to: &str, at: usize| -> tc::Result<String> {
                 let mut sql = crate::pragmas::table_text(conn, &quoted(&database), from)?;
@@ -794,9 +770,65 @@ pub(crate) fn steps(
                 steps.push(refresh(&prefix, &gone, &made));
                 Ok(steps)
             };
-            Some(all())
+            all()
         }
-        _ => None,
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// `name USING module(..)` of a CREATE VIRTUAL TABLE, as it is written.
+fn definition(sql: &[u8]) -> Option<&[u8]> {
+    let all = tokens(sql);
+    let using = all.iter().position(|t| t.is(sql, "using"))?;
+    let name = all.get(using.checked_sub(1)?)?;
+    let end = all.iter().rfind(|t| t.is(sql, ")"))?.end;
+    sql.get(name.start..end)
+}
+
+/// Whether there is something to do for a statement on a table of ours in
+/// `database`, and why it can't be done, as far as the schema that is known
+/// says that: no file is read, and none has to be locked.
+pub(crate) fn has_steps(
+    conn: &Arc<Connection>,
+    stmt: &Stmt,
+    sql: &[u8],
+    database: &str,
+) -> tc::Result<bool> {
+    let find = |name: &str| crate::dialect::find(conn, Some(database), name).is_some();
+    match stmt {
+        Stmt::CreateVirtualTable(t) if !find(t.tbl_name.name.as_str()) => {
+            rtree::columns(&t.args).map_err(LimboError::SqlError)?;
+            Ok(true)
+        }
+        Stmt::CreateVirtualTable(t) if t.if_not_exists => Ok(false),
+        Stmt::CreateVirtualTable(_) => {
+            let sql = definition(sql).unwrap_or(sql);
+            let name = tokens(sql).first().map_or(sql, |t| t.bytes(sql));
+            let name = String::from_utf8_lossy(name);
+            error(format!("table {name} already exists"))
+        }
+        Stmt::AlterTable(t) => {
+            let what = match &t.body {
+                AlterTableBody::RenameTo(new) if find(new.as_str()) => {
+                    let what = "there is already another table or index with this name";
+                    format!("{what}: {}", new.as_str())
+                }
+                AlterTableBody::RenameTo(_) => return Ok(true),
+                body => {
+                    let what = match body {
+                        AlterTableBody::RenameColumn { .. } => "rename columns of",
+                        AlterTableBody::DropColumn(_) => "drop column from",
+                        _ => return error("virtual tables may not be altered".to_string()),
+                    };
+                    let given = t.name.name.as_str();
+                    let table = named(conn, Some(database), given).map(|(_, t)| t.name);
+                    let table = table.unwrap_or_else(|| given.to_string());
+                    format!("cannot {what} virtual table \"{table}\"")
+                }
+            };
+            error(what)
+        }
+        _ => Ok(true),
     }
 }
 

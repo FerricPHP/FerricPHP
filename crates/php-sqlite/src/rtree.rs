@@ -95,6 +95,16 @@ enum Reads {
 /// The number the last table got.
 static LAST: AtomicU64 = AtomicU64::new(0);
 
+/// Whether a column is the hidden one of an R*Tree table.
+pub(crate) fn is_mark(column: &tc::schema::Column) -> bool {
+    column.name.as_deref() == Some(MARK)
+}
+
+/// Whether `func` is `rtreecheck()`.
+pub(crate) fn reads(func: &tc::function::FuncCtx) -> bool {
+    matches!(&func.func, tc::Func::Dialect(name) if name == "rtreecheck")
+}
+
 /// Whether an R*Tree table was seen.
 pub(crate) fn any() -> bool {
     LAST.load(Relaxed) > 0
