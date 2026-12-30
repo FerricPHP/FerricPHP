@@ -125,6 +125,7 @@ gaps! {
     rtree_texts,
     rtree_beside_others,
     virtual_tables_in_savepoints,
+    virtual_tables_wait,
     rtree_rename_in_triggers,
     #[ignore = "OR FAIL and OR ROLLBACK are OR ABORT for an R*Tree table"]
     rtree_or_fail,

@@ -1753,6 +1753,9 @@ pub(crate) struct Connection {
     writes: Together,
     /// The savepoints the engine was not told of yet.
     savepoints: RefCell<Savepoints>,
+    /// The names of the R*Tree tables a statement of this connection was about
+    /// (`sqlite3VtabCallConnect()`).
+    rtrees: RefCell<HashSet<String>>,
     /// The level a `synchronous` pragma set: the engine has no `EXTRA`.
     synchronous: Cell<Option<u8>>,
     /// Configured `PRAGMA auto_vacuum` mode (`0` = none, `1` = full, `2` = incremental).
@@ -2904,6 +2907,19 @@ fn is_rtree(stmt: &tc::Statement, cursor: usize) -> bool {
     matches!(cursors.get(cursor), Some((_, tc::CursorType::VirtualTable(t))) if is(t))
 }
 
+/// The names of the R*Tree tables `stmt` is about.
+fn rtrees_of(stmt: &tc::Statement) -> impl Iterator<Item = String> + '_ {
+    let cursors = &stmt.get_program().prepared().cursor_ref;
+    let name = |t: &tc::vtab::VirtualTable| {
+        let is = t.columns.iter().any(crate::rtree::is_mark);
+        is.then(|| t.name.to_ascii_lowercase())
+    };
+    cursors.iter().filter_map(move |(_, kind)| match kind {
+        tc::CursorType::VirtualTable(t) => name(t),
+        _ => None,
+    })
+}
+
 /// Whether `stmt` works in other databases only. The engine begins to read
 /// `main` with every statement.
 fn leaves_main_alone(stmt: &tc::Statement) -> bool {
@@ -3191,6 +3207,7 @@ impl Connection {
             engines: Cell::new(0),
             writes: Together::default(),
             savepoints: RefCell::default(),
+            rtrees: RefCell::default(),
             auto_vacuum_mode: Cell::new(None),
             synchronous: Cell::new(None),
             writable_schema: Cell::new(false),
@@ -3819,6 +3836,18 @@ impl Connection {
         })
     }
 
+    /// Takes the lock to write the database `db` for a statement that is made of
+    /// several, before the first of them reads it: see [`Self::take`].
+    fn wait_to_write(&self, db: &str) -> Result<(), Failure> {
+        let files = self.files.borrow();
+        let file = files.iter().find(|f| f.name.eq_ignore_ascii_case(db));
+        let taken = file.map_or(Ok(()), |f| self.take(f, Need::Write));
+        taken.map_err(|(code, message)| {
+            self.settle();
+            (code, Some(message))
+        })
+    }
+
     /// Takes the lock on `file` a statement needs, waiting for it as long as
     /// `sqlite3_busy_timeout()` said (`sqlite3BtreeBeginTrans()`). A
     /// connection that reads already does not wait to write: the one it would
@@ -4043,7 +4072,7 @@ impl Connection {
     /// tables, `beside` open queries or not. Returns `Ok(true)` if `sql` does
     /// that.
     fn exec_vtab_ddl(&self, sql: &[u8], beside: bool) -> Result<bool, Failure> {
-        use turso_core::ast::Stmt;
+        use turso_core::ast::{AlterTable, Stmt};
         let Some((stmt, _)) = vtab_ddl(sql) else {
             return Ok(false);
         };
@@ -4074,6 +4103,21 @@ impl Connection {
         // If one fails, those before it are undone.
         let whole = ("COMMIT", &["ROLLBACK"][..]);
         let (begin, (end, undo)) = if !conn.get_auto_commit() {
+            // To drop or rename a table it did not know, `SQLite` reads it
+            // first, and one that reads does not wait for those that write.
+            let name = match &stmt {
+                Stmt::DropTable { tbl_name, .. } => Some(&tbl_name.name),
+                Stmt::AlterTable(alter) => Some(&alter.name.name),
+                _ => None,
+            };
+            let known = |name: &tc::ast::Name| {
+                let name = name.as_str();
+                let known = self.rtrees.borrow().contains(&name.to_ascii_lowercase());
+                known || crate::rtree::named(&conn, Some(&db), name).is_none()
+            };
+            if name.is_none_or(known) {
+                self.wait_to_write(&db)?;
+            }
             // The engine has to know the savepoints of the caller before ours.
             look()?;
             let undo = &["ROLLBACK TO \"\u{1}\"", "RELEASE \"\u{1}\""][..];
@@ -4102,6 +4146,17 @@ impl Connection {
         }
         if let Stmt::DropTable { tbl_name, .. } = &stmt {
             self.rules.drop_table_meta(tbl_name.name.as_str());
+        }
+        let mut known = self.rtrees.borrow_mut();
+        match &stmt {
+            Stmt::CreateVirtualTable(made) => {
+                known.insert(made.tbl_name.name.as_str().to_ascii_lowercase());
+            }
+            Stmt::DropTable { tbl_name: gone, .. }
+            | Stmt::AlterTable(AlterTable { name: gone, .. }) => {
+                known.remove(&gone.name.as_str().to_ascii_lowercase());
+            }
+            _ => {}
         }
         Ok(true)
     }
@@ -6042,7 +6097,11 @@ impl Connection {
     /// Prepares the first statement of `sql`, returning it (`None` when the
     /// text holds no statement) and the number of bytes it used.
     fn prepare_engine(&self, sql: &[u8]) -> Result<(Option<tc::Statement>, usize), i32> {
-        self.following(|| self.prepare_known(sql))
+        let made = self.following(|| self.prepare_known(sql))?;
+        if let Some(stmt) = made.0.as_ref().filter(|_| crate::rtree::any()) {
+            self.rtrees.borrow_mut().extend(rtrees_of(stmt));
+        }
+        Ok(made)
     }
 
     /// [`Self::prepare_engine`] with the databases that are open.
