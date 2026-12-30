@@ -9412,6 +9412,18 @@ impl IntoIterator for HashTable {
 // ZArray
 // ---------------------------------------------------------------------------
 
+/// The table size of an array literal of `size` elements, and the flags that
+/// record it ([`HashTable::with_capacity`]).
+#[inline(always)]
+fn literal_size(size: usize) -> (u32, u32) {
+    if size <= MIN_SIZE as usize {
+        (MIN_SIZE, 0)
+    } else {
+        let cap = size_for(size);
+        (cap, cap.trailing_zeros() << HINT_SHIFT)
+    }
+}
+
 /// `zend_array`: the count and `GC_INFO`, then the table.
 #[repr(C)]
 pub(crate) struct ArrBox {
@@ -9522,6 +9534,83 @@ impl ZArray {
     #[must_use]
     pub fn init() -> ZArray {
         ZArray::boxed(HashTable::new())
+    }
+
+    /// The array of an array literal (`ZEND_INIT_ARRAY`) for `size` elements
+    /// whose first is `value`, without a key: a list with room for them all
+    /// (`zend_new_array`, `zend_hash_real_init_packed`,
+    /// `zend_hash_next_index_insert`), made as it is to be, not empty first.
+    #[inline(never)]
+    #[must_use]
+    pub fn literal_list(size: usize, value: Value) -> ZArray {
+        let (cap, hint) = literal_size(size);
+        let layout = packed_layout(cap);
+        // SAFETY: the layout is not zero-sized: two heads, then `cap` slots,
+        // of which the first is written.
+        let data = unsafe {
+            let p = alloc::alloc(layout);
+            if p.is_null() {
+                alloc::handle_alloc_error(layout);
+            }
+            p.cast::<[u32; 2]>().write([INVALID; 2]);
+            let slots = p.add(8);
+            slots.cast::<Value>().write(value);
+            NonNull::new_unchecked(slots)
+        };
+        ZArray::boxed(HashTable {
+            data,
+            mask: MIN_MASK,
+            flags: PACKED | STATIC_KEYS | hint,
+            used: 1,
+            count: 1,
+            pos: 0,
+            cap,
+            next_free: 1,
+        })
+    }
+
+    /// [`literal_list`](Self::literal_list) of a first element with the
+    /// string key `s`: a hash (`zend_hash_real_init_mixed`,
+    /// `zend_hash_update`). `numeric_check`: a key like an integer is that
+    /// integer (`ZEND_HANDLE_NUMERIC_STR`; a literal key was handled when
+    /// it was compiled).
+    #[inline(never)]
+    #[must_use]
+    pub fn literal_hash(size: usize, s: &ZStr, numeric_check: bool, value: Value) -> ZArray {
+        let Some((h, bits, _)) = s.sym_key_fast() else {
+            std::hint::cold_path();
+            let (mut a, mut value) = (ZArray::new_mutable(size, true), value);
+            let new = a
+                .make_mut()
+                .insert_sym_if_not_ref(s, numeric_check, &mut value);
+            debug_assert!(new && value.is_undef());
+            return a;
+        };
+        let (cap, hint) = literal_size(size);
+        let mut flags = STATIC_KEYS | hint;
+        if bits & 3 == 0 {
+            // SAFETY: a counted string's block, which the key holds now.
+            unsafe {
+                let rc = bits as *mut u32;
+                *rc = (*rc).wrapping_add(1);
+            }
+            flags &= !STATIC_KEYS;
+        }
+        let mut t = HashTable {
+            data: HashTable::hash_alloc(cap),
+            #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // as `hash_first_block`
+            mask: (cap as i32).wrapping_neg() as u32,
+            flags,
+            used: 0,
+            count: 0,
+            pos: 0,
+            cap: next_check_cap(0, cap),
+            next_free: i64::MIN,
+        };
+        let value = std::mem::ManuallyDrop::new(value);
+        // SAFETY: the table is empty, with room; `value` is its now.
+        unsafe { t.append_in_room(h, bits, &raw const *value) };
+        ZArray::boxed(t)
     }
 
     /// `zend_new_array(size)`: allocates a fresh unshared (`refcount == 1`)

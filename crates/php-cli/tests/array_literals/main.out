@@ -1,0 +1,127 @@
+-- lists
+["x"] 1 next 1
+["x",[1]] 2 next 2
+["x","xy",3,null,[1]] 5 next 5
+["x",1,2,3,4,5,6,7,"x"] 9 next 9
+["x",1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,"x"] 18 next 18
+[["x"],[["x",[1]]],[]] 3 next 3
+-- keys
+{"a":"x"} 1 next 0
+{"a":1,"b":[1]} 2 next 0
+{"key":[1]} 1 next 0
+{"0":"x","a":"x","1":[1]} 3 next 2
+{"a":"x","0":"x"} 2 next 1
+{"12":"x"} 1 next 13
+{"12":2,"z":"12"} 2 next 13
+{"-5":"x"} 1 next -4
+{"-5":2,"z":"-5"} 2 next -4
+{"-0":"x"} 1 next 0
+{"-0":2,"z":"-0"} 2 next 0
+{"007":"x"} 1 next 0
+{"007":2,"z":"007"} 2 next 0
+{"9223372036854775807":"x"} 1 next Cannot add element to the array as the next element is already occupied
+{"9223372036854775807":2,"z":"9223372036854775807"} 2 next Cannot add element to the array as the next element is already occupied
+{"9223372036854775808":"x"} 1 next 0
+{"9223372036854775808":2,"z":"9223372036854775808"} 2 next 0
+{"-9223372036854775808":"x"} 1 next -9223372036854775807
+{"-9223372036854775808":2,"z":"-9223372036854775808"} 2 next -9223372036854775807
+{"":"x"} 1 next 0
+{"":2,"z":""} 2 next 0
+{" 1":"x"} 1 next 0
+{" 1":2,"z":" 1"} 2 next 0
+{"1 ":"x"} 1 next 0
+{"1 ":2,"z":"1 "} 2 next 0
+{"1.5":"x"} 1 next 0
+{"1.5":2,"z":"1.5"} 2 next 0
+{"-":"x"} 1 next 0
+{"-":2,"z":"-"} 2 next 0
+{"12":"x","012":"x","-5":"x"} 3 next 13
+{"7":"x"} 1 next 8
+{"a":1,"7":2} 2 next 8
+{"-7":"x"} 1 next -6
+{"a":1,"-7":2} 2 next -6
+{"9223372036854775807":"x"} 1 next Cannot add element to the array as the next element is already occupied
+{"a":1,"9223372036854775807":2} 2 next Cannot add element to the array as the next element is already occupied
+{"1":"x"} 1 next 2
+{"a":1,"1":2} 2 next 2
+["x"] 1 next 1
+{"a":1,"0":2} 2 next 1
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in main.php on line 53
+{"":"x"} 1 next 0
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in main.php on line 54
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in main.php on line 54
+{"a":1,"":2} 2 next 0
+
+Deprecated: Implicit conversion from float 1.7 to int loses precision in main.php on line 53
+{"1":"x"} 1 next 2
+
+Deprecated: Implicit conversion from float 1.7 to int loses precision in main.php on line 54
+
+Deprecated: Implicit conversion from float 1.7 to int loses precision in main.php on line 54
+{"a":1,"1":2} 2 next 2
+
+Deprecated: Implicit conversion from float -1.7 to int loses precision in main.php on line 53
+{"-1":"x"} 1 next 0
+
+Deprecated: Implicit conversion from float -1.7 to int loses precision in main.php on line 54
+
+Deprecated: Implicit conversion from float -1.7 to int loses precision in main.php on line 54
+{"a":1,"-1":2} 2 next 0
+bool(true)
+string(80) "longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong"
+int(2)
+-- replaced values
+~1 ~2 made
+~3 
+~4 (in 4) {"k":5} 1 next 0
+-- references
+int(1)
+array(1) {
+  ["k"]=>
+  int(2)
+}
+int(9)
+array(2) {
+  ["k"]=>
+  int(3)
+  ["q"]=>
+  &int(9)
+}
+{"0":"x","1":"x","v":"x"} 3 next 2
+{"ref key":1} 1 next 0
+-- unpacking
+["other",1,2,"other"] 4 next 4
+{"a":1,"b":[1]} 2 next 0
+[1,"other"] 2 next 2
+{"0":"other","g":1,"1":2,"h":1} 4 next 2
+-- undefined variables
+[Undefined variable $u1] [null] 1 next 1
+[Undefined variable $u1] [null,"late","other"] 3 next 3
+[Undefined variable $u1] {"a":null,"b":"late"} 2 next 0
+[Undefined variable $u3] [Undefined variable $u2] {"":1} 1 next 0
+Undefined variable $u1
+~freed Undefined variable $u1
+~value Undefined variable $u2
+-- keys that are none
+Cannot access offset of type array on array
+~dropped Cannot access offset of type array on array
+Cannot access offset of type D on array
+~dropped Cannot access offset of type D on array
+
+Warning: Resource ID#1 used as offset, casting to integer (1) in main.php on line 121
+{"1":"other"} 1 next 2
+
+Warning: Resource ID#1 used as offset, casting to integer (1) in main.php on line 126
+{"a":"other","1":{"n":"dropped","f":null}} 2 next 2
+~dropped ~obj Cannot add element to the array as the next element is already occupied
+-- copies
+{"a":"other","b":[1]} 2 next 0
+{"a":"changed","b":[1],"c":1} 3 next 0
+[{"i":0,"sq":0,"0":"other"},{"i":1,"sq":1,"1":"other"},{"i":2,"sq":4,"2":"other"}] 3 next 3
+[[1],"other"] 2 next 2
+{"a":"other","b":"sent","c":["other","again"]} 3 next 0
+~in a generator 
+end

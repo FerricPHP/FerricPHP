@@ -1,0 +1,40 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! `ZEND_INIT_ARRAY` with a first element that has no key or a string for
+//! one makes the array with the element in it (`ZArray::literal_list`,
+//! `ZArray::literal_hash`), and `ZEND_ADD_ARRAY_ELEMENT` looks a string key
+//! up once (`Zend/zend_vm_def.h`). Expected: php-src master and
+//! `/usr/bin/php8.5 -n`.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// The output of `script`, with the JIT on and off and through opcache.
+fn check(script: &str, expected: &str) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/array_literals");
+    for (jit, opcache) in [("1", "0"), ("0", "0"), ("0", "1")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_php"))
+            .args(["-n", "-d", "display_errors=1", "-d", "html_errors=0"])
+            .args(["-d", &format!("opcache.enable_cli={opcache}")])
+            .arg(dir.join(script))
+            .env("BUZZS_JIT", jit)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run php");
+        let shown =
+            String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", dir.display()), "");
+        let how = format!("{script}, BUZZS_JIT={jit}, opcache {opcache}");
+        for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(a, b, "{how}, line {}", n + 1);
+        }
+        assert_eq!(shown, expected, "{how}");
+    }
+}
+
+/// Lists and hashes across their size steps, integer-like and other keys,
+/// replaced values with destructors, references, unpacking, undefined
+/// variables, keys of wrong types, copies, generators.
+#[test]
+fn literals_are_as_c_s() {
+    check("main.php", include_str!("array_literals/main.out"));
+}
