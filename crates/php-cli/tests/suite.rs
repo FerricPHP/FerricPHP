@@ -182,6 +182,7 @@ mod php_cli_tests {
     mod own_callables_and_traces;
     mod pack_conversions;
     mod partial_application;
+    mod partial_const_args;
     mod pfa_const_args_opt;
     mod preg_in_place;
     mod preload_as_another_user;
