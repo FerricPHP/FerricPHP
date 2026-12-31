@@ -300,6 +300,65 @@ fn abandoned_destructor_fiber_is_destroyed_detached() {
     );
 }
 
+/// The collector keeps one destructor fiber (`GC_G(dtor_fiber)`) from the first
+/// run inside a fiber to the end of the request, and so the handle of its
+/// object: the next object gets the number it gets in php-src. A program with
+/// a handle to it finds it suspended, may resume it, and it goes on with the
+/// next run; one a destructor suspended is not the collector's any more.
+/// Expected from php8.5 -n and master.
+#[test]
+fn the_destructor_fiber_is_kept() {
+    let out = run(r#"<?php
+class D { public $a; public static $f = []; public static $s = 0; function __construct(public $n) { $this->a = $this; }
+  function __destruct() { $c = Fiber::getCurrent(); self::$f[$this->n] = $c; echo "d{$this->n}", $c ? '#' . spl_object_id($c) : ' main', ' ';
+    if ($this->n == 7) echo "trace\n", (new Exception)->getTraceAsString(), "\n"; if ($this->n === self::$s) echo '[got ', Fiber::suspend("s{$this->n}"), '] '; if ($this->n == 9) throw new Exception('nine'); } }
+function run(int ...$n) { foreach ($n as $i) new D($i); try { echo '=', gc_collect_cycles(); } catch (Exception $e) { echo $e->getMessage(); }
+  $o = new stdClass; echo ' next #', spl_object_id($o), "\n"; }
+$main = new Fiber(function () {
+  run(1); run(2, 3); $g = D::$f[1]; var_dump($g === D::$f[3], $g->isSuspended());
+  var_dump($g->resume('x'), $g->isSuspended()); run(4); var_dump($g === D::$f[4]);
+  run(7);
+  D::$s = 5; run(5, 6); var_dump($g === D::$f[5], $g === D::$f[6]); $h = D::$f[6]; D::$s = 0;
+  var_dump($g->resume('y'), $g->isTerminated()); run(8); var_dump($h === D::$f[8]);
+  run(9); run(10); var_dump($h === D::$f[10]); D::$f = []; $g = $h = null; run(11); D::$f = [];
+});
+$main->start(); $main = null; run(12);
+$main = new Fiber(function () { run(13); D::$f = []; Fiber::suspend(); }); $main->start(); echo "end\n";"#);
+    let expected = r"=d1#4 1 next #3
+=d2#4 d3#4 2 next #5
+bool(true)
+bool(true)
+NULL
+bool(true)
+=d4#4 1 next #5
+bool(true)
+=d7#4 trace
+#0 [internal function]: D->__destruct()
+#1 [internal function]: gc_destructor_fiber()
+#2 t.php(5): gc_collect_cycles()
+#3 t.php(10): run(7)
+#4 [internal function]: {closure:t.php:7}()
+#5 t.php(15): Fiber->start()
+#6 {main}
+1 next #5
+=d5#4 [got d6#6 1 next #3
+bool(true)
+bool(false)
+y] NULL
+bool(true)
+=d8#6 2 next #3
+bool(true)
+=d9#6 nine next #3
+=d10#6 1 next #3
+bool(true)
+=d11#6 1 next #4
+=d12 main 1 next #1
+=d13#6 1 next #4
+end
+";
+    assert_eq!(out, expected);
+}
+
 /// `[A::class, 'm']` is a compile-time literal (`A::class` folds to a
 /// string), so the collector counts only the object and the fiber of a
 /// cycle through a fiber's callable.

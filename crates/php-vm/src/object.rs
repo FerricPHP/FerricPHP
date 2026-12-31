@@ -1478,6 +1478,7 @@ pub(crate) fn prewarm_store() {
 /// the cycles of arrays and references alone.
 pub(crate) fn free_object_storage() {
     crate::closure::drop_cached_closures();
+    crate::gc::forget_dtor_fiber();
     let live = live_objects();
     let arrays = php_runtime::ref_roots::take();
     if live.is_empty() && arrays.is_empty() {
