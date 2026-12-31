@@ -1,0 +1,27 @@
+0 2 4 6 8 
+[1,"integer",0]
+["a","string",0]
+[2.5,"double",0]
+[null,"NULL",0]
+[[1],"array",1]
+A11AA1 A12BA2 A11AA3 A12BA4 A11AA5 A12BA6 A11AA7 A12BA8 
+B2B2 B2B2 B2B2 
+Error:Call to undefined function late() Error:Undefined constant "LATE" Error:Class "Late" not found Error:Class "Late" not found  
+Error:Call to undefined function late() Error:Undefined constant "LATE" Error:Class "Late" not found Error:Class "Late" not found  
+Error:Call to undefined function late() Error:Undefined constant "LATE" Error:Class "Late" not found Error:Class "Late" not found  
+late1 constant 1 Late::m 111 
+late1 constant 1 Late::m 111 
+late1 constant 1 Late::m 111 
+[[1,1,2,2,3,3],[1,1,2,2,3,3],{"code":"sort($a); $n = ($n ?? 0) + 1; $GLOBALS[\"seen\"][$n] = count($a); $a[] = $n; unset($code2);","a":[1,1,2,2,3,3],"b":[1,1,2,2,3,3],"i":3,"n":3}]{"1":3,"2":4,"3":5}
+{"0":1,"1":[2,"x",0],"k":"v","2":0}0ext of a literal{"0":1,"1":[2,"x",1],"k":"v","2":1}1ext of a literal{"0":1,"1":[2,"x",2],"k":"v","2":2}2ext of a literal{"0":1,"1":[2,"x",3],"k":"v","2":3}3ext of a literal
+array(3) packed refcount(5){ [0]=> int(1) [1]=> int(2) [2]=> int(3) } string(16) "a string literal" interned array(0) interned { } 
+array(3) packed refcount(5){ [0]=> int(1) [1]=> int(2) [2]=> int(3) } string(16) "a string literal" interned array(0) interned { } 
+array(3) packed refcount(5){ [0]=> int(1) [1]=> int(2) [2]=> int(3) } string(16) "a string literal" interned array(0) interned { } 
+pi 3.1415926535898 true pi 3.1415926535898 AE:assert(false) pi 3.1415926535898 true pi 3.1416 AE:assert(false) pi 3.1416 true pi 3.1416 AE:assert(false) 
+n03again.php(4) : eval()'d code n13again.php(4) : eval()'d code n23again.php(4) : eval()'d code n33again.php(4) : eval()'d code 
+15 210
+[Undefined variable $undefined]a[Undefined variable $undefined]a[Undefined variable $undefined]a
+zero+-onemore+-more+-
+smallmidbig
+0,7,8 1,7,8 2,7,8 
+33mine 33mine 33mine 

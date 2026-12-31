@@ -23,10 +23,12 @@ use std::rc::Rc;
 
 mod evals;
 mod hoisted;
+mod plain_eval;
 mod reuse;
 pub(crate) use hoisted::{Declared, HoistedFunctions};
 
 pub(crate) use evals::{Asked, EvalCache};
+pub(crate) use plain_eval::PlainEvals;
 
 /// The types of constant the compiler substitutes.
 const CT_CONSTANT_TYPES: u16 = php_runtime::tymask::UNDEF
@@ -344,6 +346,21 @@ enum OtherFiles {
     Told(Rc<std::cell::RefCell<Vec<evals::Fact>>>),
 }
 
+/// What [`Vm::compile_lookups`] gives a compile to ask. The closures read the
+/// VM's tables: they go before anything changes there.
+struct CompileLookups {
+    internal: crate::zend_compile::InternalLookup,
+    user_fns: Option<crate::zend_compile::UserLookup>,
+    ct_constants: Option<compiler::CtConstants>,
+    classes: crate::zend_compile::ClassLookup,
+    class_const: Option<crate::zend_compile::ClassConstLookup>,
+    others: crate::zend_compile::OtherClassMethods,
+    ct_class_table: Option<compiler::ct_eval::CtClassTable>,
+    internal_const: Option<crate::zend_opt::class_consts::InternalConst>,
+    /// What the lookups answered, noted as they are asked.
+    ct_asked: Rc<std::cell::RefCell<Vec<compiler::ct_eval::CtAsked>>>,
+}
+
 /// Records lookup `l` in `record` (once per name).
 fn note_lookup(record: Option<&Rc<std::cell::RefCell<Vec<reuse::Lookup>>>>, l: reuse::Lookup) {
     if let Some(r) = record {
@@ -575,17 +592,15 @@ impl Vm {
         if !self.user_opcodes().is_empty() || self.ini.get_bool("zend.multibyte") {
             return None;
         }
-        let builtin = |vm: &Self, name: &[u8]| {
-            matches!(vm.functions.get(name), Some(crate::func::Func::Builtin(_)))
-        };
+        let builtins = self.compile_builtins();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.ini.get_long("zend.assertions").hash(&mut h);
         self.optimization_level().hash(&mut h);
         self.ini.get_bool("short_open_tag").hash(&mut h);
-        builtin(self, b"sprintf").hash(&mut h);
-        builtin(self, b"array_map").hash(&mut h);
-        builtin(self, b"strlen").hash(&mut h);
-        self.special_builtins().hash(&mut h);
+        builtins.sprintf.hash(&mut h);
+        builtins.array_map.hash(&mut h);
+        builtins.strlen.hash(&mut h);
+        builtins.special.hash(&mut h);
         self.compile_no_builtins.hash(&mut h);
         Some(h)
     }
@@ -885,6 +900,7 @@ impl Vm {
                 };
             }
         };
+        let builtins = self.compile_builtins();
         let mut opts = CompileOptions {
             filename: filename.clone(),
             is_eval,
@@ -893,19 +909,10 @@ impl Vm {
             eval_parent: None,
             closure_name: None,
             strict_types: false,
-            sprintf_builtin: matches!(
-                self.functions.get(b"sprintf".as_slice()),
-                Some(crate::func::Func::Builtin(_))
-            ),
-            array_map_builtin: matches!(
-                self.functions.get(b"array_map".as_slice()),
-                Some(crate::func::Func::Builtin(_))
-            ),
-            strlen_builtin: matches!(
-                self.functions.get(b"strlen".as_slice()),
-                Some(crate::func::Func::Builtin(_))
-            ),
-            special_builtins: self.special_builtins(),
+            sprintf_builtin: builtins.sprintf,
+            array_map_builtin: builtins.array_map,
+            strlen_builtin: builtins.strlen,
+            special_builtins: builtins.special,
             no_builtins: self.compile_no_builtins,
             precision: Some(self.precision),
             anon_base: self.anon_counter,
@@ -2173,8 +2180,49 @@ impl Vm {
         for_cache: bool,
         other_files: OtherFiles,
     ) -> Option<compiler::CResult<CompiledUnit>> {
-        // SAFETY: `compile_source_standalone` only reads `self.classes` and
-        // drops `env` (holding these lookup closures) before returning.
+        let found = self.compile_lookups(opts.ct_constants.as_ref(), for_cache, other_files);
+        let ct_asked = found.ct_asked;
+        compile_standalone_core(
+            program,
+            src,
+            path,
+            opts,
+            for_cache,
+            self.optimization_level(),
+            self.anon_counter,
+            self.ini.get_long("zend.assertions"),
+            Some(found.internal),
+            found.user_fns,
+            found.ct_constants,
+            Some(found.classes),
+            found.class_const,
+            Some(found.others),
+            found.ct_class_table,
+            found.internal_const,
+        )
+        .map(|r| {
+            r.map(|mut u| {
+                if for_cache {
+                    self.mark_const_args(&u, self.optimization_level());
+                }
+                u.ct_asked = ct_asked.take();
+                u
+            })
+        })
+    }
+
+    /// How a compile asks about the code there is: the function, class and
+    /// constant tables of the VM as `other_files` says it sees them.
+    /// `ct_constants` are the internal constants it may substitute.
+    #[allow(clippy::too_many_lines)]
+    fn compile_lookups(
+        &mut self,
+        ct_constants: Option<&compiler::CtConstants>,
+        for_cache: bool,
+        other_files: OtherFiles,
+    ) -> CompileLookups {
+        // SAFETY: `compile_lookups` only reads `self.classes` and
+        // its callers drop them before anything changes there.
         let classes_ptr: *const crate::class::NameMap<Rc<crate::class::Class>> =
             std::ptr::from_ref(&*self.classes);
         // Other files' functions and classes ([`OtherFiles`]): those of code
@@ -2263,7 +2311,7 @@ impl Vm {
         // The user constants defined before the file, which a compile
         // without opcache's `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`
         // substitutes (`can_ct_eval_const`).
-        let ct_constants = opts.ct_constants.as_ref().map(|table| {
+        let ct_constants = ct_constants.map(|table| {
             if !seen {
                 return table.clone();
             }
@@ -2351,7 +2399,7 @@ impl Vm {
                 c.decl.is_none().then(|| ct_class_constant(c, name))?
             }) as crate::zend_opt::class_consts::InternalConst
         });
-        let internal = Some(self.zend_internal_lookup());
+        let internal = self.zend_internal_lookup();
         let functions_ptr: *const crate::class::NameMap<crate::func::Func> =
             std::ptr::from_ref(&self.functions);
         let user_fns = seen.then(|| {
@@ -2367,33 +2415,17 @@ impl Vm {
                 known
             }))
         });
-        compile_standalone_core(
-            program,
-            src,
-            path,
-            opts,
-            for_cache,
-            self.optimization_level(),
-            self.anon_counter,
-            self.ini.get_long("zend.assertions"),
+        CompileLookups {
             internal,
             user_fns,
             ct_constants,
-            Some(classes),
+            classes,
             class_const,
-            Some(others),
+            others,
             ct_class_table,
             internal_const,
-        )
-        .map(|r| {
-            r.map(|mut u| {
-                if for_cache {
-                    self.mark_const_args(&u, self.optimization_level());
-                }
-                u.ct_asked = ct_asked.take();
-                u
-            })
-        })
+            ct_asked,
+        }
     }
 
     /// Whether the class table still gives what compiling `unit` found
@@ -4026,11 +4058,7 @@ impl Vm {
         let s = self.to_zstr(v)?;
         if kind == IncludeKind::Eval {
             let (file, line) = self.current_location();
-            let fname = ZStr::from_message(&format!(
-                "{}({}) : eval()'d code",
-                file.to_string_lossy(),
-                line
-            ));
+            let fname = plain_eval::eval_name(&file, line);
             if let Some(unit) = self.kept_eval(s.as_bytes(), &fname) {
                 self.declare_hoisted(&unit)?;
                 self.push_include_frame(&unit, FrameKind::Eval, dst, None);

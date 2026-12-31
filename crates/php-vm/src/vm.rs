@@ -4943,6 +4943,8 @@ pub struct Vm {
     pub(crate) script_cache: HashMap<ZStr, crate::include::CachedScript, rustc_hash::FxBuildHasher>,
     /// The kept units of `eval()`'d code, for this request and later ones.
     pub(crate) eval_cache: crate::include::EvalCache,
+    /// The op arrays of `eval()`'d code that declares nothing.
+    pub(crate) plain_evals: crate::include::PlainEvals,
     /// What the last eval's compile asked for.
     pub(crate) eval_asked: Option<crate::include::Asked>,
     /// Registered class loaders, in call order

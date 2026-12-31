@@ -334,6 +334,7 @@ impl Vm {
             included_set: name_map::NameSet::default(),
             script_cache: HashMap::default(),
             eval_cache: crate::include::EvalCache::default(),
+            plain_evals: crate::include::PlainEvals::default(),
             eval_asked: None,
             autoloaders: Vec::new(),
             autoloading: Vec::new(),

@@ -41,7 +41,19 @@ const MAX_PER_PLACE: usize = 32;
 /// [`Vm::compile_settings`], the generations of the internal functions and
 /// classes, and `precision` (the text of the float constants converted
 /// while compiling).
-type Inputs = (u64, u64, u64, i64);
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub(super) struct Inputs(u64, u64, u64, i64);
+
+impl Inputs {
+    /// Whether the functions, the classes and the precision are still those
+    /// (what is left, [`Vm::compile_settings`], changes with an INI entry).
+    pub(super) fn same_code(&self, vm: &Vm) -> bool {
+        (self.1, self.2, self.3) == (vm.internal_fn_gen, vm.internal_class_gen, vm.precision)
+    }
+}
+
+/// Where a compile notes what it was told.
+pub(super) type Told = Rc<RefCell<Vec<Fact>>>;
 
 /// What a compile asked about the code declared before it.
 #[derive(PartialEq, Eq)]
@@ -168,6 +180,11 @@ impl Fact {
     }
 
     /// Whether the compiler would get the same answer now.
+    /// Whether the answer is in the code and may not outlive the request.
+    pub(super) fn is_of_request(&self) -> bool {
+        self.1.is_none()
+    }
+
     fn holds(&self, vm: &Vm) -> bool {
         let class = |lc: &[u8]| vm.classes.get(lc);
         let now = match &self.0 {
@@ -205,6 +222,26 @@ pub(crate) struct Asked {
     pub(super) constants: Vec<CtLookup>,
     /// Everything else.
     pub(super) facts: Vec<Fact>,
+}
+
+/// Whether the constants substituted and everything else a compile was told are
+/// what it would be told now.
+fn answers_hold(constants: &[CtLookup], facts: &[Fact], vm: &Vm) -> bool {
+    constants
+        .iter()
+        .all(|(name, was)| match (vm.ct_constant(name), was) {
+            (None, None) => true,
+            (Some(now), Some(was)) => same_constant(&now, was),
+            _ => false,
+        })
+        && facts.iter().all(|f| f.holds(vm))
+}
+
+impl Asked {
+    /// [`answers_hold`].
+    pub(super) fn holds(&self, vm: &Vm) -> bool {
+        answers_hold(&self.constants, &self.facts, vm)
+    }
 }
 
 struct Entry {
@@ -259,13 +296,13 @@ fn same_constant(a: &Value, b: &Value) -> bool {
 }
 
 impl Vm {
-    fn eval_inputs(&self) -> Option<Inputs> {
+    pub(super) fn eval_inputs(&self) -> Option<Inputs> {
         // (An observer sees each compiled op array begin for the first
         // time.)
         if crate::observer::spec_observer() {
             return None;
         }
-        Some((
+        Some(Inputs(
             self.compile_settings()?,
             self.internal_fn_gen,
             self.internal_class_gen,
@@ -286,15 +323,7 @@ impl Vm {
         let e = &self.eval_cache.places.get(filename)?[at];
         let fresh = e.request != self.request_id;
         if e.inputs != inputs
-            || !e
-                .constants
-                .iter()
-                .all(|(name, was)| match (self.ct_constant(name), was) {
-                    (None, None) => true,
-                    (Some(now), Some(was)) => same_constant(&now, was),
-                    _ => false,
-                })
-            || !e.facts.iter().all(|f| f.holds(self))
+            || !answers_hold(&e.constants, &e.facts, self)
             || (!fresh
                 && e.unit
                     .decls

@@ -15820,7 +15820,16 @@ unsafe fn zend_include_or_eval_handler<const T1: u8>(
         let ci = (*ex).call_info();
         let in_function = ci & crate::vm_stack::call_info::CODE == 0
             || ci & crate::vm_stack::call_info::HAS_SYMBOL_TABLE != 0;
-        let r = if php_runtime::hint::unexpected(vm.include_setup.running) {
+        let plain = if kind == K::Eval {
+            vm.eval_plain(&v, ex, in_function)
+        } else {
+            None
+        };
+        let r = if let Some(r) = plain {
+            // (The string is held until the code has run, as the op's operand.)
+            drop(v);
+            r?
+        } else if php_runtime::hint::unexpected(vm.include_setup.running) {
             // (By an error handler, a class loader or the like that an
             // include being set up called.)
             vm.in_new_include_setup(|vm| {

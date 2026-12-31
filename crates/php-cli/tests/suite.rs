@@ -103,6 +103,7 @@ mod php_cli_tests {
     mod empty_array_results;
     mod empty_cdata_section;
     mod enum_from_strictness;
+    mod eval_code;
     mod exception_file_string;
     mod exception_leftovers;
     mod extra_args;

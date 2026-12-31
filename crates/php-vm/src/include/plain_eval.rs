@@ -1,0 +1,380 @@
+// Derived from php-src Zend/zend_language_scanner.l, Zend/zend_execute.c, Zend/zend_vm_def.h.
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+//! `eval()` of code that declares nothing, as `compile_string()` and
+//! `ZEND_INCLUDE_OR_EVAL` do it: the string is parsed where it is, compiled in
+//! one pass to an op array, and that is run. No compiled unit is made (its
+//! declarations, its host function, the records to use it again): code with a
+//! function, a closure, a class or a static variable, code that warns while it
+//! compiles, and code that does not compile go the way of a file
+//! ([`Vm::op_include`]), which starts over and is the one that reports.
+//!
+//! php-src compiles the string each time. Here a string evaluated a second
+//! time at the same place is kept as its op array, outside
+//! `memory_get_usage()`, and later evals run that as long as a compile would
+//! give the same ([`evals::Asked`]).
+
+use super::evals::{self, Asked, Inputs};
+use super::{LiteralCompile, OtherFiles};
+use crate::func::Func;
+use crate::vm::{Vm, VmResult};
+use crate::zend_execute::OpArray;
+use crate::zend_op::{op, rt_constant, IS_CONST};
+use php_runtime::{Kind, Value, ZStr};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// The most evals kept, and the longest source of one: past the first, all
+/// are dropped.
+const MAX_KEPT: usize = 256;
+const MAX_SOURCE: usize = 64 << 10;
+
+/// How many places are remembered for a second eval of the same string.
+const SEEN: usize = 256;
+
+/// An op array kept for one string evaluated at one place.
+struct Kept {
+    file: ZStr,
+    line: u32,
+    src: ZStr,
+    code: Rc<OpArray>,
+    inputs: Inputs,
+    /// [`php_support::ini::registry::IniRegistry::generation`] as `inputs` was
+    /// last compared.
+    settings_as_of: Cell<u64>,
+    asked: Asked,
+}
+
+/// The evals seen and kept, for as long as the VM.
+pub(crate) struct PlainEvals {
+    /// Hashes of the last evals not kept, each at its low bits.
+    seen: Box<[u64]>,
+    kept: HashMap<u64, Kept, rustc_hash::FxBuildHasher>,
+    /// What the compiler is told of the builtins, and the generation of the
+    /// internal functions it was asked under.
+    builtins: Cell<Option<(u64, Builtins)>>,
+}
+
+impl Default for PlainEvals {
+    fn default() -> Self {
+        PlainEvals {
+            seen: Box::default(),
+            kept: HashMap::default(),
+            builtins: Cell::new(None),
+        }
+    }
+}
+
+/// Which of the functions the compiler has ops for are the engine's own.
+#[derive(Clone, Copy)]
+pub(super) struct Builtins {
+    pub(super) sprintf: bool,
+    pub(super) array_map: bool,
+    pub(super) strlen: bool,
+    pub(super) special: u32,
+}
+
+/// `eval()`'d code ready to run.
+pub(super) enum Plain {
+    /// It is `return` of a constant, which is all a run would give (the
+    /// `new_op_array->last == 1` case of `ZEND_INCLUDE_OR_EVAL`).
+    Constant(Value),
+    /// Its op array.
+    Code(Rc<OpArray>),
+}
+
+/// The value of `oa` when all it does is to return a constant.
+fn returned_constant(oa: &OpArray) -> Option<Value> {
+    let [ret] = oa.block.ops() else { return None };
+    if ret.opcode != op::RETURN || ret.op1_type != IS_CONST {
+        return None;
+    }
+    // SAFETY: the op's literal, laid out behind the ops.
+    Some(unsafe { (*rt_constant(ret, ret.op1)).clone() })
+}
+
+/// Whether running the same op array again shows nowhere: a literal array is
+/// held by the op array, which php-src frees after each run
+/// (`debug_zval_dump()` shows its count).
+fn shows_nothing(oa: &OpArray) -> bool {
+    oa.block.literals().iter().all(|v| match v.kind() {
+        Kind::Array(a) => a.is_empty_handle(),
+        Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_) => false,
+        _ => true,
+    })
+}
+
+impl Vm {
+    /// What the compiler is told of the builtins: asked again only when an
+    /// internal function came or went.
+    pub(super) fn compile_builtins(&self) -> Builtins {
+        if let Some((_, b)) = (self.plain_evals.builtins.get())
+            .filter(|(g, _)| *g == self.internal_fn_gen && !self.compile_no_builtins)
+        {
+            return b;
+        }
+        let own = |name: &[u8]| matches!(self.functions.get(name), Some(Func::Builtin(_)));
+        let b = Builtins {
+            sprintf: own(b"sprintf"),
+            array_map: own(b"array_map"),
+            strlen: own(b"strlen"),
+            special: self.special_builtins(),
+        };
+        if !self.compile_no_builtins {
+            self.plain_evals
+                .builtins
+                .set(Some((self.internal_fn_gen, b)));
+        }
+        b
+    }
+
+    /// The code of `eval($v)`, if it is the plain kind; `None` for the way of
+    /// a file. Nothing has happened then that the other way would not do.
+    pub(super) fn plain_eval(&mut self, v: &Value) -> Option<Plain> {
+        let src = v.as_str()?.clone();
+        if crate::observer::spec_observer() || !self.user_opcode_handlers.is_empty() {
+            return None;
+        }
+        let (file, line) = self.current_location();
+        let key = (src.hash_value() ^ file.hash_value().rotate_left(17))
+            .wrapping_add(u64::from(line).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let code = match self.kept_plain(key, &file, line, &src) {
+            Some(code) => code,
+            None => {
+                let again = src.len() <= MAX_SOURCE && self.seen_before(key);
+                let kept = if again {
+                    self.keep_plain(key, &file, line, &src)
+                } else {
+                    None
+                };
+                match kept {
+                    Some(code) => code,
+                    None => Rc::from(self.compile_plain(&src, &eval_name(&file, line), None)?),
+                }
+            }
+        };
+        Some(match returned_constant(&code) {
+            Some(v) => Plain::Constant(v),
+            None => Plain::Code(code),
+        })
+    }
+
+    /// Notes the eval `key`; whether it was the last one noted in its place.
+    fn seen_before(&mut self, key: u64) -> bool {
+        let seen = &mut self.plain_evals.seen;
+        if seen.is_empty() {
+            *seen = php_memlimit::cached(|| vec![0; SEEN].into_boxed_slice());
+        }
+        #[allow(clippy::cast_possible_truncation)] // its low bits
+        let place = &mut seen[key as usize % SEEN];
+        std::mem::replace(place, key) == key
+    }
+
+    fn kept_plain(&self, key: u64, file: &ZStr, line: u32, src: &ZStr) -> Option<Rc<OpArray>> {
+        let k = self.plain_evals.kept.get(&key)?;
+        if k.line != line || k.file != *file || k.src != *src {
+            return None;
+        }
+        let settings = self.ini.generation();
+        if k.settings_as_of.get() != settings || !k.inputs.same_code(self) {
+            if self.eval_inputs()? != k.inputs {
+                return None;
+            }
+            k.settings_as_of.set(settings);
+        }
+        k.asked.holds(self).then(|| k.code.clone())
+    }
+
+    /// Compiles `src` to be kept, in memory that is no request's.
+    #[cold]
+    #[inline(never)]
+    fn keep_plain(&mut self, key: u64, file: &ZStr, line: u32, src: &ZStr) -> Option<Rc<OpArray>> {
+        let inputs = self.eval_inputs()?;
+        let settings = self.ini.generation();
+        php_memlimit::cached(|| {
+            // (Copies: the strings of the request go with it.)
+            let (file, src) = (ZStr::from(file.as_bytes()), ZStr::from(src.as_bytes()));
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let (oa, constants) =
+                self.compile_plain_told(&src, &eval_name(&file, line), Some(asked.clone()))?;
+            let facts = asked.take();
+            if !shows_nothing(&oa) || facts.iter().any(evals::Fact::is_of_request) {
+                return None;
+            }
+            let code = Rc::<OpArray>::from(oa);
+            let kept = &mut self.plain_evals.kept;
+            if kept.len() >= MAX_KEPT {
+                kept.clear();
+            }
+            kept.insert(
+                key,
+                Kept {
+                    file,
+                    line,
+                    src,
+                    code: code.clone(),
+                    inputs,
+                    settings_as_of: Cell::new(settings),
+                    asked: Asked { constants, facts },
+                },
+            );
+            Some(code)
+        })
+    }
+
+    fn compile_plain(
+        &mut self,
+        src: &ZStr,
+        name: &ZStr,
+        told: Option<evals::Told>,
+    ) -> Option<Box<OpArray>> {
+        self.compile_plain_told(src, name, told).map(|(oa, _)| oa)
+    }
+
+    /// `compile_string()`: `src` as an op array, with the constants it had
+    /// substituted when `told` asks what it depends on.
+    fn compile_plain_told(
+        &mut self,
+        src: &ZStr,
+        name: &ZStr,
+        told: Option<evals::Told>,
+    ) -> Option<(Box<OpArray>, Vec<crate::compiler::CtLookup>)> {
+        if self.ini.get_bool("zend.multibyte") {
+            return None;
+        }
+        let _ = ZStr::begin_literal_generation();
+        let _compiling = LiteralCompile;
+        let program = self.parse_source(src.as_bytes(), true, false).ok()?;
+        if !program.warnings.is_empty() || program.halt_compiler_offset.is_some() {
+            return None;
+        }
+        let strict_types = Vm::file_strict_types(&program.statements).ok()?;
+        let scanned = crate::zend_compile::scan_file_decls(&program.statements);
+        if !(scanned.functions.is_empty()
+            && scanned.file_classes.is_empty()
+            && scanned.inner_classes.is_empty()
+            && scanned.anon_classes.is_empty())
+        {
+            return None;
+        }
+        let mut constants = self.ct_constants();
+        let asked = told.is_some().then(|| {
+            let (table, log) = constants.recording();
+            constants = table;
+            log
+        });
+        let others = match told {
+            Some(t) => OtherFiles::Told(t),
+            None => OtherFiles::Seen,
+        };
+        let found = self.compile_lookups(Some(&constants), false, others);
+        let mut env = crate::zend_compile::ZendCompile::env(
+            Some(found.internal),
+            found.ct_constants,
+            Some(name.clone()),
+            Some(found.classes),
+            None,
+            found.class_const,
+        );
+        env.user_fns = found.user_fns;
+        env.method_on_zend = Some(crate::zend_compile::static_method_lookup(
+            Rc::from([]),
+            Some(found.others),
+        ));
+        env.anon_base = self.anon_counter;
+        env.anon_next = self.anon_counter;
+        env.stack_limit = self.compile_stack_limit();
+        env.no_builtins = self.compile_no_builtins;
+        env.precision = Some(self.precision);
+        env.strict_types = strict_types;
+        env.is_eval = true;
+        env.assertions = Some(self.ini.get_long("zend.assertions"));
+        let _persist = crate::zend_opcode::PersistImmutableLiterals::new(false);
+        let mut c =
+            crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env).ok()?;
+        let declared = c.take_record();
+        if !(declared.functions.is_empty()
+            && declared.classes.is_empty()
+            && declared.const_attributes.is_empty()
+            && declared.warnings.is_empty()
+            && c.static_variables.is_empty()
+            && c.anon_next == self.anon_counter)
+        {
+            return None;
+        }
+        // (The compiler goes with it, and its lookups in the VM's tables.)
+        let oa = crate::zend_execute::build_op_array(c, name, &mut Vec::new())?;
+        self.activate_compiled_auto_globals();
+        Some((oa, asked.map(|a| a.take()).unwrap_or_default()))
+    }
+
+    /// Runs `eval($v)` from the frame `ex` when it is code that declares
+    /// nothing; `None` for the way of a file ([`Vm::plain_eval`]). An empty
+    /// string is not compiled (`compile_string()` returns NULL): false.
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the eval; `in_function` says
+    /// whether it runs on a symbol table of its own.
+    pub(crate) unsafe fn eval_plain(
+        &mut self,
+        v: &Value,
+        ex: *mut crate::vm_stack::ExecuteData,
+        in_function: bool,
+    ) -> Option<VmResult<Value>> {
+        if v.as_str().is_some_and(ZStr::is_empty) {
+            return Some(Ok(Value::Bool(false)));
+        }
+        let code = match self.plain_eval(v)? {
+            Plain::Constant(v) => return Some(Ok(v)),
+            Plain::Code(code) => code,
+        };
+        if !in_function {
+            return Some(crate::zend_execute::run_code(self, &code, true));
+        }
+        // As `Vm::include_in_function_full`: the function's frame is attached
+        // again when the code took variables over.
+        // SAFETY: the caller's; the table lives as long as its function's
+        // frame, suspended in this op.
+        unsafe {
+            let t = crate::zend_execute::function_symbol_table(ex);
+            let takeovers = crate::zend_execute::symtab_takeovers();
+            let r = crate::zend_execute::run_code_in_table(self, &code, t);
+            if crate::zend_execute::symtab_takeovers() != takeovers {
+                crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            }
+            Some(r)
+        }
+    }
+
+    /// How many evals are kept as op arrays.
+    #[cfg(test)]
+    pub(crate) fn kept_plain_evals(&self) -> usize {
+        self.plain_evals.kept.len()
+    }
+}
+
+/// `zend_make_compiled_string_description()`: the name eval'd code has.
+pub(super) fn eval_name(file: &ZStr, line: u32) -> ZStr {
+    let mut digits = [0u8; 10];
+    let mut at = digits.len();
+    let mut n = line;
+    loop {
+        at -= 1;
+        #[allow(clippy::cast_possible_truncation)] // a digit
+        {
+            digits[at] = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let parts: [&[u8]; 4] = [file.as_bytes(), b"(", &digits[at..], b") : eval()'d code"];
+    ZStr::fill_exact(parts.iter().map(|p| p.len()).sum(), false, |w| {
+        for p in parts {
+            w.push(p);
+        }
+    })
+}

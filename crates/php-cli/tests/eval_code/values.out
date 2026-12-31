@@ -1,0 +1,93 @@
+bool(false)
+bool(true)
+NULL
+NULL
+int(5)
+NULL
+string(0) ""
+array(0) {
+}
+float(-1.5)
+NULL
+NULL
+int(9)
+int(4)
+6
+6
+array(2) {
+  [0]=>
+  string(2) "q!"
+  [1]=>
+  int(1)
+}
+array(2) {
+  [0]=>
+  string(2) "r!"
+  [1]=>
+  int(1)
+}
+array(8) {
+  [0]=>
+  int(7)
+  [1]=>
+  string(0) ""
+  [2]=>
+  string(0) ""
+  [3]=>
+  string(0) ""
+  [4]=>
+  int(1)
+  [5]=>
+  string(30) "values.php(11) : eval()'d code"
+  [6]=>
+  string(1) "T"
+  [7]=>
+  string(1) "T"
+}
+bool(false)
+array(2) {
+  [0]=>
+  int(8)
+  [1]=>
+  bool(true)
+}
+ParseError|syntax error, unexpected end of file|values.php(21) : eval()'d code:1|0
+ParseError|syntax error, unexpected end of file, expecting ";"|values.php(21) : eval()'d code:1|0
+ParseError|syntax error, unexpected end of file, expecting "("|values.php(21) : eval()'d code:1|0
+Exception|e|values.php(21) : eval()'d code:3|1
+NULL
+ParseError|syntax error, unexpected end of file, expecting identifier|values.php(21) : eval()'d code:1|0
+htmlint(2)
+Error|Undefined constant "__COMPILER_HALT_OFFSET__"|values.php(21) : eval()'d code:1|1
+int(3)
+int(1)
+string(1) "N"
+string(7) "Foo\Bar"
+int(4)
+int(1)
+NULL
+int(8)
+float(3.141592653589793)
+Error|Call to undefined function nope()|values.php(21) : eval()'d code:1|1
+Error|Undefined constant "NOPE"|values.php(21) : eval()'d code:1|1
+Error|Class "Nope" not found|values.php(21) : eval()'d code:1|1
+f
+Error|in|values.php(21) : eval()'d code:1|1
+string(2) "ab"
+Error|Call to undefined function exit_not()|values.php(21) : eval()'d code:1|1
+string(14) "from an object"
+NULL
+NULL
+ParseErrorsyntax error, unexpected end of file, expecting "("
+2 Undefined variable $nope values.php(31) : eval()'d code:2
+2 A non-numeric value encountered values.php(31) : eval()'d code:1
+2 Undefined variable $undefined values.php:31
+#0 /values.php(33): eval()
+#1 /values.php(34): tr()
+#0 /values.php(33) : eval()'d code(2): {closure:/values.php(33) : eval()'d code:2}()
+#1 /values.php(33): eval()
+#2 /values.php(34): tr()
+int(8)
+int(8)
+int(12)
+1values.php(38) : eval()'d code(1) : eval()'d code(1) : eval()'d code
