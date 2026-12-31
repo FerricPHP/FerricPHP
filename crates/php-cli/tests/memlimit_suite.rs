@@ -11,8 +11,18 @@ php_memlimit::install_global_allocator!();
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+thread_local! {
+    static HELD: std::cell::OnceCell<std::sync::MutexGuard<'static, ()>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Lets no other test run beside the calling one, until its thread has ended:
+/// what the tables of the thread free then would show in the figures of the
+/// next test. To be called before anything else.
+pub(crate) fn lock() {
+    HELD.with(|held| {
+        held.get_or_init(|| LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    });
 }
 
 #[path = "../../php-ext-pcre/tests"]
