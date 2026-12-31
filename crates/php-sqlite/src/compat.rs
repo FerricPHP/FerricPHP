@@ -774,12 +774,9 @@ fn atoi(text: &str) -> i32 {
 
 /// The number `getSafetyLevel()` reads (`dflt` for a word it does not know).
 fn safety_level(value: &str, dflt: u8) -> u8 {
-    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0 {
+    if value.starts_with(|first: char| first.is_ascii_digit()) {
         // `(u8)sqlite3Atoi(z)`
-        return value[..digits]
-            .parse::<i32>()
-            .map_or(0, |n| n.to_le_bytes()[0]);
+        return atoi(value).to_le_bytes()[0];
     }
     match value.to_ascii_lowercase().as_str() {
         "on" | "yes" | "true" => 1,
@@ -787,6 +784,15 @@ fn safety_level(value: &str, dflt: u8) -> u8 {
         "full" => 2,
         "extra" => 3,
         _ => dflt,
+    }
+}
+
+/// `sqlite3GetBoolean()`: FULL and EXTRA are words it does not know, and those
+/// are off.
+fn boolean(value: &str) -> i64 {
+    match value.to_ascii_lowercase().as_str() {
+        "full" | "extra" => 0,
+        _ => i64::from(safety_level(value, 0) != 0),
     }
 }
 
@@ -809,7 +815,7 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
     match name {
         "case_sensitive_like" => {
             if let Some(v) = value {
-                conn.set_case_sensitive_like(safety_level(v, 0) != 0);
+                conn.set_case_sensitive_like(boolean(v) != 0);
             }
             nothing()
         }
@@ -817,7 +823,7 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
             let Some(v) = value else {
                 return answer(if conn.writable_schema() { "1" } else { "0" });
             };
-            conn.set_writable_schema(safety_level(v, 0) != 0);
+            conn.set_writable_schema(boolean(v) != 0);
             if v.eq_ignore_ascii_case("reset") && !conn.read_schema() {
                 return Some(Instead::Error(
                     "the schema can't be read again inside a transaction".to_string(),
@@ -835,7 +841,7 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
             };
             match value {
                 Some(v) => {
-                    conn.keep(kept, i64::from(safety_level(v, 0) != 0));
+                    conn.keep(kept, boolean(v));
                     nothing()
                 }
                 None => answer(&conn.kept(kept).unwrap_or(0).to_string()),
@@ -890,17 +896,14 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
         }
         "recursive_triggers" => match value {
             Some(v) => {
-                conn.keep("recursive_triggers", i64::from(safety_level(v, 0) != 0));
+                conn.keep("recursive_triggers", boolean(v));
                 nothing()
             }
             None => answer(&conn.kept("recursive_triggers").unwrap_or(0).to_string()),
         },
         "reverse_unordered_selects" => match value {
             Some(v) => {
-                conn.keep(
-                    "reverse_unordered_selects",
-                    i64::from(safety_level(v, 0) != 0),
-                );
+                conn.keep("reverse_unordered_selects", boolean(v));
                 nothing()
             }
             None => answer(
@@ -912,7 +915,7 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
         },
         "trusted_schema" => match value {
             Some(v) => {
-                conn.keep("trusted_schema", i64::from(safety_level(v, 1) != 0));
+                conn.keep("trusted_schema", boolean(v));
                 nothing()
             }
             None => answer(&conn.kept("trusted_schema").unwrap_or(1).to_string()),
@@ -922,7 +925,7 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
                 let mode = if v.eq_ignore_ascii_case("fast") {
                     2
                 } else {
-                    i64::from(safety_level(v, 1) != 0)
+                    boolean(v)
                 };
                 conn.keep("secure_delete", mode);
                 conn.set_secure_delete(mode);

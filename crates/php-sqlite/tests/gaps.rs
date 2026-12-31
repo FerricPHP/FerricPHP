@@ -296,4 +296,5 @@ gaps! {
     subqueries_run_when_read,
     conditions_stop_early,
     where_terms_with_subqueries,
+    pragmas_on_or_off,
 }
