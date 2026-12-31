@@ -1,0 +1,149 @@
+use Foo;
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+use \Foo; echo "code\n";
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+code
+NULL
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+code
+NULL
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+code
+NULL
+
+ use function strlen;
+ use const E_ALL;
+2 The use statement with non-compound name 'strlen' has no effect use_and_const.php(10) : eval()'d code:2
+2 The use statement with non-compound name 'E_ALL' has no effect use_and_const.php(10) : eval()'d code:3
+NULL
+2 The use statement with non-compound name 'strlen' has no effect use_and_const.php(10) : eval()'d code:2
+2 The use statement with non-compound name 'E_ALL' has no effect use_and_const.php(10) : eval()'d code:3
+NULL
+2 The use statement with non-compound name 'strlen' has no effect use_and_const.php(10) : eval()'d code:2
+2 The use statement with non-compound name 'E_ALL' has no effect use_and_const.php(10) : eval()'d code:3
+NULL
+namespace { use Foo; }
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+2 The use statement with non-compound name 'Foo' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+namespace { use A; } namespace B { use C; } namespace { use D; }
+2 The use statement with non-compound name 'A' has no effect use_and_const.php(10) : eval()'d code:1
+2 The use statement with non-compound name 'D' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+2 The use statement with non-compound name 'A' has no effect use_and_const.php(10) : eval()'d code:1
+2 The use statement with non-compound name 'D' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+2 The use statement with non-compound name 'A' has no effect use_and_const.php(10) : eval()'d code:1
+2 The use statement with non-compound name 'D' has no effect use_and_const.php(10) : eval()'d code:1
+NULL
+namespace A; use Foo; echo Foo::class, "\n";
+Foo
+NULL
+Foo
+NULL
+Foo
+NULL
+use Foo as Bar; echo Bar::class, "\n";
+Foo
+NULL
+Foo
+NULL
+Foo
+NULL
+use A\{B, C as D}; echo B::class, D::class, "\n";
+A\BA\C
+NULL
+A\BA\C
+NULL
+A\BA\C
+NULL
+use A\B; use function A\B; use const A\B; echo B::class, "\n";
+A\B
+NULL
+A\B
+NULL
+A\B
+NULL
+const ONE = 1, LIST_OF = [ONE, E_ALL => PHP_INT_SIZE]; var_dump(LIST_OF[0]);
+int(1)
+NULL
+2 Constant ONE already defined, this will be an error in PHP 9 use_and_const.php(10) : eval()'d code:1
+2 Constant LIST_OF already defined, this will be an error in PHP 9 use_and_const.php(10) : eval()'d code:1
+int(1)
+NULL
+2 Constant ONE already defined, this will be an error in PHP 9 use_and_const.php(10) : eval()'d code:1
+2 Constant LIST_OF already defined, this will be an error in PHP 9 use_and_const.php(10) : eval()'d code:1
+int(1)
+NULL
+namespace N { const ONE = \ONE + 1; var_dump(ONE); }
+int(2)
+NULL
+2 Constant n\ONE already defined, this will be an error in PHP 9 use_and_const.php(10) : eval()'d code:1
+int(2)
+NULL
+2 Constant n\ONE already defined, this will be an error in PHP 9 use_and_const.php(10) : eval()'d code:1
+int(2)
+NULL
+use A\B; use C\B;
+Fatal error: Cannot use C\B as B because the name is already in use in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use C\B as B because the name is already in use in Command line code(1) : eval()'d code on line 1
+use A\B;
+use A\B;
+Fatal error: Cannot use A\B as B because the name is already in use in Command line code(1) : eval()'d code on line 2
+Fatal error: Cannot use A\B as B because the name is already in use in Command line code(1) : eval()'d code on line 2
+use A\{B, C as b};
+Fatal error: Cannot use A\C as b because the name is already in use in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use A\C as b because the name is already in use in Command line code(1) : eval()'d code on line 1
+namespace N; use B as C; use D as C;
+Fatal error: Cannot use D as C because the name is already in use in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use D as C because the name is already in use in Command line code(1) : eval()'d code on line 1
+use A\self;
+Fatal error: Cannot use A\self as self because 'self' is a special class name in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use A\self as self because 'self' is a special class name in Command line code(1) : eval()'d code on line 1
+use A\B as int;
+Fatal error: Cannot use A\B as int because 'int' is a special class name in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use A\B as int because 'int' is a special class name in Command line code(1) : eval()'d code on line 1
+use function A\f; use function B\F;
+Fatal error: Cannot use function B\F as F because the name is already in use in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use function B\F as F because the name is already in use in Command line code(1) : eval()'d code on line 1
+use const A\C; use const B\C;
+Fatal error: Cannot use const B\C as C because the name is already in use in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use const B\C as C because the name is already in use in Command line code(1) : eval()'d code on line 1
+const X = 1; use const A\X;
+Fatal error: Cannot use const A\X as X because the name is already in use in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use const A\X as X because the name is already in use in Command line code(1) : eval()'d code on line 1
+use const A\X; const X = 1;
+Fatal error: Cannot declare const X because the name is already in use in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot declare const X because the name is already in use in Command line code(1) : eval()'d code on line 1
+$x = 1; const X = $x;
+Fatal error: Constant expression contains invalid operations in Command line code(1) : eval()'d code on line 1
+Fatal error: Constant expression contains invalid operations in Command line code(1) : eval()'d code on line 1
+const X = 1, Y = [strlen("a")];
+Fatal error: Constant expression contains invalid operations in Command line code(1) : eval()'d code on line 1
+Fatal error: Constant expression contains invalid operations in Command line code(1) : eval()'d code on line 1
+const X = new static;
+Fatal error: "static" is not allowed in compile-time constants in Command line code(1) : eval()'d code on line 1
+Fatal error: "static" is not allowed in compile-time constants in Command line code(1) : eval()'d code on line 1
+const X = new $x;
+Fatal error: Cannot use dynamic class name in constant expression in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use dynamic class name in constant expression in Command line code(1) : eval()'d code on line 1
+const X = static::class;
+Fatal error: static::class cannot be used for compile-time class name resolution in Command line code(1) : eval()'d code on line 1
+Fatal error: static::class cannot be used for compile-time class name resolution in Command line code(1) : eval()'d code on line 1
+const X = $f(...);
+Fatal error: Cannot use dynamic function name in constant expression in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot use dynamic function name in constant expression in Command line code(1) : eval()'d code on line 1
+namespace N { const X = "a$b"; }
+Fatal error: Constant expression contains invalid operations in Command line code(1) : eval()'d code on line 1
+Fatal error: Constant expression contains invalid operations in Command line code(1) : eval()'d code on line 1
+const null = 1;
+Fatal error: Cannot redeclare constant 'null' in Command line code(1) : eval()'d code on line 1
+Fatal error: Cannot redeclare constant 'null' in Command line code(1) : eval()'d code on line 1

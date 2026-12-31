@@ -6,8 +6,8 @@
 //! `ZEND_INCLUDE_OR_EVAL` do it: the string is parsed where it is, compiled in
 //! one pass to an op array, and that is run. No compiled unit is made (its
 //! declarations, its host function, the records to use it again): code with a
-//! function, a closure, a class or a static variable, code that warns while it
-//! compiles, and code that does not compile go the way of a file
+//! function, a closure, a class, a static variable, a `const` or a `use`, code
+//! that warns while it compiles, and code that does not compile go the way of a file
 //! ([`Vm::op_include`]), which starts over and is the one that reports.
 //!
 //! php-src compiles the string each time. Here a string evaluated a second
@@ -22,6 +22,7 @@ use crate::func::Func;
 use crate::vm::{Vm, VmResult};
 use crate::zend_execute::OpArray;
 use crate::zend_op::{op, rt_constant, IS_CONST};
+use php_parser::ast::{Stmt, StmtKind};
 use php_runtime::{Kind, Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -206,6 +207,18 @@ fn declares(src: &[u8]) -> Declares {
         }
     }
     found
+}
+
+/// Whether there is a `use` or a `const` among `stmts`. What C refuses or warns
+/// of in them (a name in use already, reserved or without effect, a value that
+/// is no constant expression) is found where the declarations of a file are
+/// compiled ([`crate::compiler::DeclMeta`]).
+fn has_use_or_const(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        StmtKind::Use { .. } | StmtKind::GroupUse { .. } | StmtKind::Const { .. } => true,
+        StmtKind::Namespace { body: Some(b), .. } => has_use_or_const(b),
+        _ => false,
+    })
 }
 
 impl Vm {
@@ -517,7 +530,10 @@ impl Vm {
         crate::zend_compile::ZendCompile,
         Vec<crate::compiler::CtLookup>,
     )> {
-        if !program.warnings.is_empty() || program.halt_compiler_offset.is_some() {
+        if !program.warnings.is_empty()
+            || program.halt_compiler_offset.is_some()
+            || has_use_or_const(&program.statements)
+        {
             return None;
         }
         let strict_types = Vm::file_strict_types(&program.statements).ok()?;

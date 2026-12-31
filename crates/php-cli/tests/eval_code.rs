@@ -44,6 +44,17 @@ fn values() {
     as_php("values");
 }
 
+/// What `use` warns of, what it and `const` refuse, each time the code is
+/// evaluated.
+#[test]
+fn use_and_const() {
+    as_php("use_and_const");
+    // (php-src master; PHP 8.5 does not have this one.)
+    let code = r"for ($i = 0; $i < 2; $i++) { eval('use A\\_;'); eval('use A\\B as _;'); }";
+    let line = "\nDeprecated: Using \"_\" as a class name is deprecated in Command line code(1) : eval()'d code on line 1\n";
+    assert_eq!(php(&["-r", code]), line.repeat(4));
+}
+
 /// The same code again, while its variables, its class, the functions,
 /// constants and classes it names and the settings change.
 #[test]
