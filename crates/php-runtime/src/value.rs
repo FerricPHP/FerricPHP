@@ -2767,6 +2767,26 @@ impl Obj {
         unsafe { give_block(self.0.as_ptr(), Layout::new::<ObjBox<T>>()) }
     }
 
+    /// Whether `p` is a weak handle of this object ([`ObjWeak::into_raw`]).
+    #[inline]
+    #[must_use]
+    pub fn is_weak_raw(&self, p: *mut ()) -> bool {
+        std::ptr::eq(self.0.as_ptr().cast::<()>(), p)
+    }
+
+    /// Gives back a weak handle of this object ([`ObjWeak::into_raw`]) that
+    /// is not the last hold on its block: `self` is one.
+    ///
+    /// # Safety
+    /// The handle existed and is not used again; the block has not been given
+    /// up ([`free_block`](Self::free_block)).
+    #[inline]
+    pub unsafe fn forget_weak_raw(&self) {
+        let w = &self.head().weak;
+        debug_assert!(w.get() > 1);
+        w.set(w.get() - 1);
+    }
+
     /// A handle that does not keep the object alive (`WeakReference`).
     #[inline]
     #[must_use]
