@@ -449,8 +449,18 @@ impl GcTraverse for ClosureData {
 /// value, `yield from` delegate, parent generator and closure.
 impl GcTraverse for GenData {
     fn gc_traverse(&self, v: &mut GcVisitor<'_>) {
-        // `zend_generator_get_gc`: what the suspended frame holds
-        // (`zend_generator_frame_gc`), unless it is running (a fiber
+        // The order of `zend_generator_frame_gc`: a collection frees what it
+        // finds in the order it comes to it.
+        v.values([&self.value, &self.key, &self.ret].into_iter().flatten());
+        match &self.values {
+            Some(Delegate::Array(a, _)) => v.array(a),
+            Some(Delegate::Iter(o, _)) => v.obj(o),
+            None => {}
+        }
+        if let Some(c) = &self.closure {
+            v.obj(c);
+        }
+        // What the suspended frame holds, unless it is running (a fiber
         // suspended inside offers it then).
         if let Some(zf) = self.zf.as_ref().filter(|_| !self.gc_running()) {
             zf.gc_refs(&mut |r| match r {
@@ -459,17 +469,8 @@ impl GcTraverse for GenData {
                 crate::zend_execute::GcRef::Array(a) => v.array(a),
             });
         }
-        v.values([&self.key, &self.value, &self.ret].into_iter().flatten());
-        match &self.values {
-            Some(Delegate::Array(a, _)) => v.array(a),
-            Some(Delegate::Iter(o, _)) => v.obj(o),
-            None => {}
-        }
         if let Some(p) = &self.parent {
             v.obj(p);
-        }
-        if let Some(c) = &self.closure {
-            v.obj(c);
         }
     }
 }

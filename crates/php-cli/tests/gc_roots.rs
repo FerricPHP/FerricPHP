@@ -96,3 +96,11 @@ fn unions_in_place() {
 fn readers_and_writers() {
     same_as_c("readers.php", include_str!("gc_roots/readers.out"));
 }
+
+/// A collection frees what it finds in the order of its roots and of what they
+/// hold; the free list gives the handles to the next objects in turn. (The runs
+/// of `gc_status()` count a second pass only if it has a root.)
+#[test]
+fn freed_in_the_order_of_the_roots() {
+    same_as_c("order.php", include_str!("gc_roots/order.out"));
+}

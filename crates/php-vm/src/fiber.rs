@@ -1217,6 +1217,10 @@ fn gc_traverse(d: &FiberData, v: &mut crate::gc::GcVisitor<'_>) {
         v.pending_call(c);
     }
     v.value(&d.callable);
+    if let Some(Ok(x)) = &d.transfer {
+        v.value(x);
+    }
+    v.value(&d.ret);
     for f in &d.frames {
         v.frame(f);
         // A builtin running in the suspended fiber: its `$this` is held
@@ -1255,10 +1259,6 @@ fn gc_traverse(d: &FiberData, v: &mut crate::gc::GcVisitor<'_>) {
             v.obj(unsafe { &*std::ptr::from_ref(w).cast::<php_runtime::Obj>() });
         }
     }
-    if let Some(Ok(x)) = &d.transfer {
-        v.value(x);
-    }
-    v.value(&d.ret);
     for o in d.nested.iter().chain(&d.target) {
         v.obj(o);
     }
