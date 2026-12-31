@@ -42,7 +42,7 @@ pub struct SharedPreload {
     pub load: fn(&mut Vm) -> Option<PersistentDeclarations>,
     /// Stores `declarations` for the others, given the
     /// [`Vm::compile_fingerprint`] of the VM that preloaded them (taken
-    /// before [`Vm::finish_preload`] consumes it); whether they are in the
+    /// before [`Vm::finish_preload`] ends its request); whether they are in the
     /// segment afterwards.
     pub publish: fn(Option<u64>, &PersistentDeclarations) -> bool,
 }
@@ -685,21 +685,30 @@ impl Vm {
         scripts
     }
 
-    /// Completes startup shutdown and consumes its executor. Globals, user
-    /// constants, closures and shutdown callbacks cannot enter the image.
+    /// Ends the startup request, after which its VM is of no more use.
+    /// Globals, user constants, closures and shutdown callbacks cannot enter
+    /// the image. (Not by value: a fiber the script left suspended is unwound
+    /// here, and its stack refers to the VM where the script ran.)
+    ///
+    /// Only a script that failed or exited fails the startup, not what goes
+    /// wrong as its request ends (a shutdown function or a destructor that
+    /// throws): that one leaves its status in [`Vm::exit_status`].
+    ///
+    /// # Errors
+    /// The script's status, 1 at least, when it failed or exited.
     pub fn finish_preload(
-        mut self,
+        &mut self,
         result: Result<(), Throw>,
     ) -> Result<PersistentDeclarations, i32> {
         let failed = result.is_err();
         let status = self.shutdown(result);
-        if !failed && status == 0 {
+        if !failed {
             self.preload_link();
         }
         PRELOADING.with(|p| p.set(false));
         // `opcache.opt_debug_level`: the `$PRELOAD$` script and the
         // preloaded files, as `accel_preload()` optimizes them.
-        if !failed && status == 0 {
+        if !failed {
             let level =
                 u32::try_from(self.ini.get_long("opcache.optimization_level") & 0xFFFF_FFFF)
                     .unwrap_or(0);
@@ -715,7 +724,7 @@ impl Vm {
         // clean (`zend_activate()`, `sapi_activate()`, `php_output_activate()`).
         crate::object::set_destructors_enabled(true);
         crate::builtins::headers::reset();
-        if failed || status != 0 {
+        if failed {
             return Err(status.max(1));
         }
         let mut image = ImageBuilder::default();
@@ -808,7 +817,7 @@ impl Vm {
             scripts: scripts.clone(),
         };
         let install_order = dependency_order(&classes);
-        Ok(PersistentDeclarations {
+        let declarations = PersistentDeclarations {
             functions,
             classes,
             install_order,
@@ -817,7 +826,14 @@ impl Vm {
             halt_offsets: self.ext.halt_offsets.clone(),
             parsed_sources: self.parsed_sources.borrow().clone(),
             info: Rc::new(info),
-        })
+        };
+        // `php_request_shutdown()` of the startup request: what its script
+        // left in static properties, static variables and cycles goes with
+        // it, and the first request numbers its objects from 1.
+        self.request_reset();
+        // (`EG(exit_status)` is the process's, no request start clears it.)
+        self.exit_status = status;
+        Ok(declarations)
     }
 
     /// Whether no startup declaration waits to be installed (the usual

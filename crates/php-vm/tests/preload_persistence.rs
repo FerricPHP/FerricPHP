@@ -471,6 +471,8 @@ var_dump(function_exists('pf'), class_exists('Square', false), $s instanceof Sha
             "{}",
             String::from_utf8_lossy(&sink.0.borrow())
         );
+        // The request ends before the next startup on this thread.
+        vm.request_reset();
         drop(vm);
         let info = Vm::preload_info().expect("installed preload");
         let names = |v: &[ZStr]| {

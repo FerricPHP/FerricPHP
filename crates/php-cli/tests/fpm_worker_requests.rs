@@ -1080,6 +1080,29 @@ fn preloaded_code_first_used_after_a_restart() {
     }
 }
 
+/// The preload script's request ends before the first one begins: the objects
+/// it left in static properties and variables, constants, handlers, cycles, a
+/// generator and a fiber are gone, and every worker numbers its own from 1.
+/// The expected line is C's answer.
+#[test]
+fn objects_of_the_preload_script_are_gone() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preload_objects");
+    let preload = format!("opcache.preload={}", src.join("preload.php").display());
+    let fpm = Fpm::start("preobj", &[&LATE_INI[..], &[&preload]].concat());
+    let main = std::fs::read_to_string(src.join("main.php")).unwrap();
+    let main = fpm.write("main.php", &main);
+    for worker in 0..2 {
+        for n in 0..3 {
+            assert_eq!(
+                fpm.get(&main, &[]),
+                "[1,3,2,4,null,[],null,null,1,false,0,0,0]",
+                "answer {n} of worker {worker}"
+            );
+        }
+        fpm.next_worker();
+    }
+}
+
 /// After a restart of the cache the strings of a script lie where another
 /// script's were: names of the same lengths, in the same order. What a worker
 /// knew of a name by its address is not said of the other one, nor in a
