@@ -1,0 +1,18 @@
+nothing 1
+childNodes unused 2
+childNodes kept 3
+childNodes goes 2
+item held elsewhere, same 3
+item held elsewhere, other 4
+offset held elsewhere, other 3
+item 0, only the list has it then 4
+item 1, item 0 goes 3
+length 2
+change 3
+length, y let go 3
+item held elsewhere 3
+list goes 3
+foreach 3
+foreach tags 3
+query 4
+attributes 2

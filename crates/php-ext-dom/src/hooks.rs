@@ -18,7 +18,7 @@ use php_vm::Vm;
 
 use crate::errors::{check, Ctx};
 use crate::run;
-use crate::state::{bind_node_object, dom_object, to_dom, to_value, DomIter, DomState};
+use crate::state::{bind_node_object, dom_object, item_value, to_dom, to_value, DomIter, DomState};
 
 thread_local! {
     /// Class (by address) → built-in DOM class it derives from. A class
@@ -189,25 +189,36 @@ fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
     let n = name_str(name);
     let r = run::direct(vm, || dispatch::read_property(&d, &n))?;
     match check_on(vm, r, o)? {
-        Some(PropRead::Value(v)) => {
-            let modern_impl = matches!(&v, DomValue::Implementation(i) if i.modern);
-            let v = to_value(vm, v)?;
-            if modern_impl {
-                keep_cached(o, &v);
-            }
-            Ok(Some(v))
-        }
+        Some(PropRead::Value(v)) => property_value(vm, o, &n, v).map(Some),
         Some(PropRead::Uninit) | None => Ok(Some(Value::Null)),
         Some(PropRead::NotHandled) => Ok(None),
     }
 }
 
-/// `dom_modern_document_implementation_read` caches the
-/// `Dom\Implementation` in a property slot of the document object: the
-/// document object keeps it alive (and releases it before its own handle).
-fn keep_cached(o: &Obj, v: &Value) {
+/// The value `v` of the property `name` of `o`. A document's
+/// `Dom\Implementation`, `children` and `classList` are made once and cached in
+/// a property slot (`dom_modern_document_implementation_read`,
+/// `dom_parent_node_children_read`, `dom_element_class_list_read`): the object
+/// keeps them alive (and releases them before its own handle).
+fn property_value(vm: &mut Vm, o: &Obj, name: &str, v: DomValue) -> VmResult<Value> {
+    let children = matches!(&v, DomValue::NodeList(_)) && name == "children";
+    let cached = children
+        || matches!(&v, DomValue::TokenList(_))
+        || matches!(&v, DomValue::Implementation(i) if i.modern);
+    let v = to_value(vm, v)?;
+    // "Handle cycles for potential TMPVARs": the collection holds `o`, which
+    // may be a temporary. (C asks the reference count of `o` first; the VM's
+    // own handles count here, so each new collection is a possible root.)
+    if cached && keep_cached(o, &v) && children {
+        php_vm::gc::possible_root(&v);
+    }
+    Ok(v)
+}
+
+/// Keeps `v` with `o`; whether it was not yet.
+fn keep_cached(o: &Obj, v: &Value) -> bool {
     let Kind::Object(io) = v.kind() else {
-        return;
+        return false;
     };
     internal::<DomState, _>(o, |s| {
         let held = s
@@ -217,7 +228,9 @@ fn keep_cached(o: &Obj, v: &Value) {
         if !held {
             s.keep.push(v.clone());
         }
-    });
+        !held
+    })
+    .unwrap_or(false)
 }
 
 /// The declaration of a DOM property (searching the built-in ancestors).
@@ -351,7 +364,7 @@ fn has_property(vm: &mut Vm, o: &Obj, name: &ZStr, check_empty: bool) -> VmResul
     }
     let r = run::direct(vm, || dispatch::read_property(&d, &n))?;
     let v = match check_on(vm, r, o)? {
-        Some(PropRead::Value(v)) => to_value(vm, v)?,
+        Some(PropRead::Value(v)) => property_value(vm, o, &n, v)?,
         Some(PropRead::NotHandled) => return Ok(None),
         _ => return Ok(Some(false)),
     };
@@ -445,8 +458,10 @@ fn properties_for(vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<Op
     };
     let mut t = std_properties(o);
     let (items, pending) = run::direct(vm, || dispatch::debug_info_checked(&d))?;
+    // (The length of a list read there may have been the end of an item.)
+    vm.run_released_destructors()?;
     for (name, v) in items {
-        let v = to_value(vm, v)?;
+        let v = property_value(vm, o, name, v)?;
         t.insert(ArrayKey::Str(ZStr::from(name)), v);
     }
     if let Some(e) = pending {
@@ -500,7 +515,7 @@ fn read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
     let off = to_offset(vm, k)?;
     let r = run::direct(vm, || dispatch::offset_get(&d, &off))?;
     match check_on(vm, r, o)? {
-        Some(v) => Ok(Some(to_value(vm, v)?)),
+        Some(v) => Ok(Some(item_value(vm, &d, v)?)),
         None => Ok(Some(Value::Null)),
     }
 }

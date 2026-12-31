@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::ptr;
+use std::rc::{Rc, Weak};
 
 use crate::error::{throw, DomError, DomExceptionCode as C, DomResult};
 use crate::ffi;
@@ -421,26 +422,30 @@ impl Node {
     /// `$classList` (same object on every read).
     pub fn class_list(&self) -> DomResult<crate::tokenlist::TokenList> {
         let mut extra = self.0.extra.borrow_mut();
-        if let Some(t) = &extra.class_list {
-            return Ok(t.clone());
+        if let Some(t) = extra
+            .class_list
+            .as_ref()
+            .and_then(crate::tokenlist::WeakTokenList::upgrade)
+        {
+            return Ok(t);
         }
         let t = crate::tokenlist::TokenList::new(self.clone(), b"class");
-        extra.class_list = Some(t.clone());
+        extra.class_list = Some(t.downgrade());
         Ok(t)
     }
 
     /// `$children` (same object on every read).
     pub fn children_collection(&self) -> DomResult<NodeList> {
         let mut extra = self.0.extra.borrow_mut();
-        if let Some(c) = &extra.children {
-            return Ok(c.clone());
+        if let Some(c) = extra.children.as_ref().and_then(Weak::upgrade) {
+            return Ok(NodeList(c));
         }
         let c = new_list(
             "Dom\\HTMLCollection",
             Some(self.clone()),
             MapKind::ChildElements,
         );
-        extra.children = Some(c.clone());
+        extra.children = Some(Rc::downgrade(&c.0));
         Ok(c)
     }
 

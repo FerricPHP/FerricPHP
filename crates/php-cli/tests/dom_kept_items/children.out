@@ -1,0 +1,21 @@
+children alive
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+
+classList alive
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+~r 
+its item alive
+element: collected: ~r ~r ~x 5
+element: ~r 3 a b c
+element: 0 22
+list: ~r 2
+after isset(): ~r 2 gone
+children freed
+classList freed
+end

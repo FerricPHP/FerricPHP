@@ -311,6 +311,7 @@ impl Extension for Dom {
         #[cfg(feature = "xsl")]
         php_ext_xsl::access::register(&xsl::ACCESS);
         m.quick_calls(methods::quick_call);
+        php_vm::gc::register_traverse_with::<state::DomState>(state::gc_traverse);
         methods::reset_meta_cache();
         // The class cache of the object hooks is the request's (class
         // addresses are reused from one request to the next).

@@ -13,6 +13,7 @@ use crate::ffi;
 use crate::object::Node;
 use crate::raw::{cs, N};
 use crate::tree::{first_child_of_container, next_in_tree_order};
+use php_runtime::{Obj, Value};
 
 /// What a collection enumerates (`php_dom_obj_map_handler`).
 #[derive(Debug, Clone)]
@@ -64,6 +65,10 @@ pub(crate) struct ObjMap {
     cached_length: Cell<Option<i64>>,
     modification_nr: Cell<u64>,
     cached_obj: RefCell<Option<(Node, i64)>>,
+    /// The PHP object of `cached_obj`, to which the collection has a
+    /// reference: the binding hands it over ([`NodeList::hold`]) once it made
+    /// it.
+    held: RefCell<Option<Obj>>,
 }
 
 impl std::fmt::Debug for ObjMap {
@@ -258,6 +263,7 @@ impl ObjMap {
             cached_length: Cell::new(None),
             modification_nr: Cell::new(0),
             cached_obj: RefCell::new(None),
+            held: RefCell::new(None),
         }
     }
 
@@ -282,9 +288,21 @@ impl ObjMap {
         }
     }
 
+    /// `reset_objmap_cache`.
     fn reset_cache(&self) {
         *self.cached_obj.borrow_mut() = None;
+        self.let_go();
         self.cached_length.set(None);
+    }
+
+    /// Releases the object held (`OBJ_RELEASE`: a possible root if others
+    /// have it too). It leaves the cell first: what is freed with it may ask
+    /// this collection.
+    fn let_go(&self) {
+        let old = self.held.borrow_mut().take();
+        if let Some(o) = old {
+            Value::Object(o).release_noted();
+        }
     }
 
     fn ht(&self) -> *mut ffi::xmlHashTable {
@@ -408,10 +426,13 @@ impl ObjMap {
         (None, index)
     }
 
+    /// `dom_map_cache_obj`, up to the reference: that to the object of the
+    /// item before stays until this one's has been made
+    /// ([`NodeList::hold`]).
     fn cache_obj(&self, item: &Node, n: N, index: i64) {
         if self.is_stale(n) {
             self.mark_up_to_date(n);
-            self.reset_cache();
+            self.cached_length.set(None);
         }
         *self.cached_obj.borrow_mut() = Some((item.clone(), index));
     }
@@ -983,6 +1004,25 @@ impl NodeList {
     /// `item($index)`.
     pub fn item(&self, index: i64) -> DomResult<Option<Node>> {
         self.0.item(index)
+    }
+
+    /// `dom_map_cache_obj`: takes a reference to `o`, the PHP object of
+    /// `item`, if that is the item the list returned last, and lets go of the
+    /// one it had. (Not every list remembers its item, nor every way to one:
+    /// `namedItem()` doesn't.)
+    pub fn hold(&self, item: &Node, o: &Obj) {
+        let last = matches!(&*self.0.cached_obj.borrow(), Some((last, _)) if last == item);
+        if last {
+            let o = o.clone();
+            self.0.let_go();
+            *self.0.held.borrow_mut() = Some(o);
+        }
+    }
+
+    /// Releases what [`hold`](Self::hold) took, as the list's own object
+    /// goes (`dom_nnodemap_objects_free_storage`).
+    pub fn let_go(&self) {
+        self.0.let_go();
     }
 
     /// `foreach` / `getIterator()`.

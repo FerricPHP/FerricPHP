@@ -331,8 +331,10 @@ impl Drop for DocInner {
 /// properties.
 #[derive(Default)]
 pub(crate) struct NodeExtra {
-    pub class_list: Option<crate::tokenlist::TokenList>,
-    pub children: Option<crate::lists::NodeList>,
+    /// These two hold the node, so it holds them weakly: their PHP objects
+    /// keep them, in a property slot of the node's (`zval *children`).
+    pub class_list: Option<crate::tokenlist::WeakTokenList>,
+    pub children: Option<Weak<crate::lists::ObjMap>>,
     pub implementation: Option<crate::implementation::Implementation>,
     /// Objects kept alive for as long as the handle exists (see
     /// [`Node::attach_keepalive`]); dropped after the node is released.

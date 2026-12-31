@@ -1,0 +1,44 @@
+childNodes item: alive
+childNodes offset: alive
+childNodes foreach: alive
+list goes ~x childNodes: 11 12 13
+getElementsByTagName item: alive
+getElementsByTagName offset: alive
+getElementsByTagName foreach: alive
+list goes ~x getElementsByTagName: 13 12 11
+getElementsByClassName item: alive
+getElementsByClassName offset: alive
+getElementsByClassName foreach: alive
+list goes ~x getElementsByClassName: 11 12 13
+getElementsByTagNameNS item: alive
+getElementsByTagNameNS offset: alive
+getElementsByTagNameNS foreach: alive
+list goes ~x getElementsByTagNameNS: 13 12 11
+attributes item: gone
+attributes offset: gone
+attributes foreach: gone
+list goes attributes: 11 15 12
+querySelectorAll item: alive
+querySelectorAll offset: alive
+querySelectorAll foreach: alive
+list goes ~x ~x ~x querySelectorAll: 13 11 15
+entities item: gone
+entities offset: gone
+entities foreach: gone
+list goes entities: 11 15 16
+notations item: gone
+notations offset: gone
+notations foreach: gone
+list goes notations: 15 16 14
+~x named item: alive
+~x namedItem(): alive
+length: alive
+~x namedItem() of a changed tree: alive
+~x length: gone
+list gone: 14 16 11
+~x ~y ~x foreach: 16 11 13
+unset: 14 13 11
+~x ~x foreach tags: 13 11 16
+~x unset: 14 16 11
+-- end
+~r 
