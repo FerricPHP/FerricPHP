@@ -359,6 +359,31 @@ end
     assert_eq!(out, expected);
 }
 
+/// Every destructor fiber runs the same function: the VM keeps a record of
+/// each internal function called ([`Vm::zend_internal_by_ptr`]), and a function
+/// for each fiber was one more of them for good, 564 bytes a request.
+#[test]
+fn destructor_fibers_share_their_function() {
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    let mut records = |n: u32| {
+        let src = r"<?php
+class SN { public $s; function __destruct() { echo Fiber::getCurrent() ? 'f' : '-'; Fiber::suspend(); } }
+for ($i = 0; $i < N; $i++) {
+    $f = new Fiber(function () { $s = new SN; $s->s = $s; unset($s); gc_collect_cycles(); });
+    $f->start(); if ($f->isSuspended()) $f->resume();
+}
+var_dump(function_exists('gc_destructor_fiber'));";
+        vm.run_script(src.replace('N', &n.to_string()).as_bytes(), "t.php");
+        vm.zend_internal_by_ptr.len()
+    };
+    let once = records(1);
+    assert_eq!(records(8), once);
+    drop(vm);
+    let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+    assert_eq!(out, "fbool(false)\nffffffffbool(false)\n");
+}
+
 /// `[A::class, 'm']` is a compile-time literal (`A::class` folds to a
 /// string), so the collector counts only the object and the fiber of a
 /// cycle through a fiber's callable.
