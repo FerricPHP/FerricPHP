@@ -416,6 +416,9 @@ unsafe fn dump_copy(node: *mut _xmlNode, markup: &mut Vec<u8>) {
 /// What the current node is called and holds is read from it when asked for.
 #[derive(Debug)]
 pub struct XmlTextReader {
+    /// `input->closecallback` and its context, of a reader made by
+    /// [`xmlReaderForIO`]: called once the reader is freed.
+    on_free: Option<(xmlInputCloseCallback, *mut c_void)>,
     /// The parsed XML document.
     doc: *mut _xmlDoc,
     /// The parser context used to parse the document (NULL after parsing).
@@ -520,6 +523,7 @@ impl XmlTextReader {
             .unwrap_or(ptr::null_mut());
 
         XmlTextReader {
+            on_free: None,
             doc: ptr::null_mut(),
             ctxt,
             events: Vec::new(),
@@ -2511,11 +2515,16 @@ pub(crate) unsafe fn xmlReaderForIO(
         // SAFETY: create_parser_ctxt returns a valid context or NULL.
         let ctxt = create_parser_ctxt();
         if ctxt.is_null() {
+            if let Some(close) = ioclose {
+                // SAFETY: the callback for this context, nothing reads from it.
+                unsafe { close(ioctx) };
+            }
             return ptr::null_mut();
         }
 
-        // SAFETY: input_from_io reads all data via callbacks.
-        let input = unsafe { input_from_io(ioread, ioclose, ioctx) };
+        // SAFETY: input_from_io reads all data via callbacks. (The reader
+        // closes the input, not the buffer: `xmlFreeTextReader`.)
+        let input = unsafe { input_from_io(ioread, None, ioctx) };
 
         // SAFETY: ctxt and input are valid.
         unsafe { setup_parser_input(ctxt, input) };
@@ -2544,6 +2553,7 @@ pub(crate) unsafe fn xmlReaderForIO(
         };
 
         let mut reader = XmlTextReader::new(ctxt, url_bytes.as_deref(), enc_bytes.as_deref());
+        reader.on_free = ioclose.map(|close| (close, ioctx));
         reader.options = options;
         Box::into_raw(Box::new(reader))
     })
@@ -2677,8 +2687,16 @@ pub(crate) unsafe fn xmlFreeTextReader(reader: *mut XmlTextReader) {
         }
         // SAFETY: reader was created via Box::into_raw, so we reconstruct the Box
         // and let it drop, which calls the Drop impl.
-        unsafe {
-            let _ = Box::from_raw(reader);
+        let on_free = unsafe {
+            let mut reader = Box::from_raw(reader);
+            reader.on_free.take()
+        };
+        // UPSTREAM-PARITY (xmlreader.c xmlFreeTextReader ->
+        // xmlFreeParserInputBuffer): the input is closed with its reader.
+        if let Some((close, ctx)) = on_free {
+            // SAFETY: the callback and its context as xmlReaderForIO got
+            // them; taken out, so this happens once.
+            unsafe { close(ctx) };
         }
     })
 }

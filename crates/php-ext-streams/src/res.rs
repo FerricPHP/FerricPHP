@@ -340,12 +340,11 @@ thread_local! {
     /// their enclosing stream.
     static ENCLOSED: RefCell<FxHashMap<u64, Resource>> =
         const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
-    /// [`ENCLOSED`] size at which entries of closed streams are pruned.
-    static ENCLOSED_PRUNE_AT: Cell<usize> = const { Cell::new(16) };
 }
 
 /// Stream `id` finished closing after its resource was released.
 fn unrelease(id: u64) {
+    release_enclosed(id);
     let _ = RELEASED.try_with(|r| {
         let mut r = r.borrow_mut();
         if let Some(i) = r.iter().rposition(|&x| x == id) {
@@ -369,26 +368,7 @@ fn register_enclosed(cell: &Rc<StreamCell>, number: Option<i64>) {
         Some(n) => Resource::with_handle_weak(n, STREAM, data),
         None => Resource::new_weak(STREAM, data),
     };
-    ENCLOSED.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() >= ENCLOSED_PRUNE_AT.with(Cell::get) {
-            // Streams released without fclose(): php_stream_free_enclosed().
-            m.retain(|_, r| {
-                let live = enclosing_cell(r).is_some_and(|c| !c.is_closed());
-                if !live {
-                    r.close();
-                }
-                live
-            });
-            ENCLOSED_PRUNE_AT.with(|p| p.set((m.len() * 2).max(16)));
-        }
-        m.insert(cell.id(), inner);
-    });
-}
-
-/// The enclosing stream of an enclosed-stream resource.
-fn enclosing_cell(r: &Resource) -> Option<Rc<StreamCell>> {
-    r.upgrade::<StreamCell>()
+    ENCLOSED.with(|m| m.borrow_mut().insert(cell.id(), inner));
 }
 
 /// Whether `r` is the enclosed memory stream of a `php://temp` or `data:`
@@ -398,9 +378,12 @@ pub fn is_enclosed(r: &Resource) -> bool {
 }
 
 /// `php_stream_free_enclosed()`: the enclosing stream `id` was closed, so
-/// its enclosed-stream resource is freed too.
+/// its enclosed-stream resource is freed too (and what is known of `id` as a
+/// server socket).
 pub fn release_enclosed(id: u64) {
-    let r = ENCLOSED.with(|m| {
+    crate::xport::forget_server(id);
+    // (A stream may go as late as the thread itself.)
+    let r = ENCLOSED.try_with(|m| {
         let mut m = m.borrow_mut();
         if m.is_empty() {
             None
@@ -408,7 +391,7 @@ pub fn release_enclosed(id: u64) {
             m.remove(&id)
         }
     });
-    if let Some(r) = r {
+    if let Ok(Some(r)) = r {
         r.close();
     }
 }
@@ -662,6 +645,10 @@ pub fn shutdown(vm: &mut Vm) {
             m.end_request();
         }
     });
+    // What belonged to the streams closed here.
+    let enclosed = ENCLOSED.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    enclosed.values().for_each(Resource::close);
+    crate::xport::forget_servers();
     // `FG(default_context) = NULL` (`PHP_RINIT_FUNCTION(basic)`): a
     // `stream_context_set_default()` stays with its own request.
     php_streams::context::set_default_context(None);
@@ -1227,6 +1214,25 @@ mod tests {
             .any(|(h, ty, _)| *h == inner.handle() && *ty == STREAM));
         release_enclosed(id);
         assert!(inner.is_closed());
+
+        // So does the last reference to the stream, without fclose(); what is
+        // known of it as a server socket goes too.
+        let s = php_streams::memory::temp_create(
+            php_streams::mode::TempMode::Default,
+            php_streams::memory::MAX_MEM,
+            None,
+        );
+        let id = s.id();
+        crate::xport::note_server(id, "tcp");
+        let v = new_stream(s, None);
+        let inner = ENCLOSED
+            .with(|m| m.borrow().get(&id).cloned())
+            .expect("enclosed");
+        assert!(crate::xport::is_server(id));
+        drop(v);
+        assert!(inner.is_closed());
+        assert!(ENCLOSED.with(|m| !m.borrow().contains_key(&id)));
+        assert!(!crate::xport::is_server(id));
 
         // php://memory streams enclose nothing.
         let m = php_streams::memory::memory_create(php_streams::mode::TempMode::Default);

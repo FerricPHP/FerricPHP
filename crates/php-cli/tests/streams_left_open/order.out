@@ -1,0 +1,18 @@
+[open a] one left [close a][~wrapper a] none
+[open b] stream [close b][~wrapper b]
+[open c][open d][close c][~wrapper c] replaced
+[close d][~wrapper d]
+[open e][close e][~wrapper e] r stays
+[open f][close f][~wrapper f] other
+[open g][~wrapper g] thrown 
+[open h] XMLReader::fromStream(): Argument #2 ($encoding) must be a valid character encoding
+[close h][~wrapper h]
+[open i] Cannot instantiate abstract class NoReader
+[close i][~wrapper i]
+[open j][~cycle][close j][~wrapper j]
+php://temp 2 then 0
+data: 2 then 0
+server 1 then 0
+reader 1 then 0
+[open in a][open handle][open mine]
+end: [~b][~reader mine][close mine][~wrapper mine][~a][close in a][~wrapper in a][~wrapper handle][close handle]
