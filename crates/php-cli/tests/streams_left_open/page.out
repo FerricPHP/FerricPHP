@@ -1,0 +1,10 @@
+made r read closed gone
+closed after close()
+the reader is gone closed the handle too
+XMLReader::fromStream(): 0 descriptors, nothing left
+getimagesize() of an SVG: 0 descriptors, nothing left
+getimagesizefromstring(): 0 descriptors, nothing left
+stream_socket_server(): 0 descriptors, nothing left
+a server closed: 0 descriptors, nothing left
+php://temp: 0 descriptors, nothing left
+data:: 0 descriptors, nothing left

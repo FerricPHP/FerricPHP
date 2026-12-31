@@ -182,6 +182,23 @@ pub fn note_server(id: u64, scheme: &str) {
     SERVERS.with(|s| s.borrow_mut().push((id, scheme.to_string())));
 }
 
+/// Server stream `id` was closed.
+pub(crate) fn forget_server(id: u64) {
+    // (`try_with` as in `release_enclosed`.)
+    let _ = SERVERS.try_with(|s| s.borrow_mut().retain(|(i, _)| *i != id));
+}
+
+/// The end of a request: every server stream was closed.
+pub(crate) fn forget_servers() {
+    SERVERS.with(|s| drop(s.take()));
+}
+
+/// Whether `id` is known as a server stream.
+#[cfg(test)]
+pub(crate) fn is_server(id: u64) -> bool {
+    SERVERS.with(|s| s.borrow().iter().any(|(i, _)| *i == id))
+}
+
 /// The registered transport of a server stream.
 pub fn server_transport(id: u64) -> Option<Transport> {
     let scheme = SERVERS.with(|s| {
