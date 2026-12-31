@@ -77,6 +77,7 @@ gaps! {
     tables_changed_by_another,
     vacuum_into_without_rowid,
     case_sensitive_like,
+    like_patterns,
     empty_at_open,
     functions_replace_builtins,
     removed_file,
