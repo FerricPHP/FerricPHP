@@ -179,10 +179,150 @@ enum Znode {
     Cv(u32),
 }
 
+/// What every op array of a file is compiled with: how the code there is is
+/// asked about, and the settings (`CG()`, `FC()`). The compilers of the file's
+/// functions share it.
+#[derive(Clone, Default)]
+pub(crate) struct FileEnv {
+    /// The byte offset after the file's `__halt_compiler();`, when it has
+    /// one: what `__COMPILER_HALT_OFFSET__` is in it.
+    pub(crate) halt_offset: Option<i64>,
+    /// The internal functions by lower-case name (`CG(function_table)`'s
+    /// entries for them), for the calls bound at compile time.
+    pub(crate) internal: Option<InternalLookup>,
+    /// The user functions declared before this compile
+    /// (`CG(function_table)`'s entries for them), for the calls bound at
+    /// compile time: none where opcache compiles the file
+    /// (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
+    pub(crate) user_fns: Option<UserLookup>,
+    /// The constants substituted at compile time (`zend_try_ct_eval_const`).
+    pub(crate) ct_constants: Option<crate::compiler::CtConstants>,
+    /// `ZEND_ACC_STRICT_TYPES` of the file (`declare(strict_types=1)`).
+    pub(crate) strict_types: bool,
+    /// `EG(assertions)` at compile time (`zend.assertions`; below 0,
+    /// `assert()` compiles to `true`). (`None`: not known, `assert()` left
+    /// to the old ops.)
+    pub(crate) assertions: Option<i64>,
+    /// Whether a user class's method has its body on C's ops (lower-case
+    /// class, lower-case method): a static call to it is bound at compile
+    /// time (`ZEND_DO_UCALL`).
+    pub(crate) method_on_zend: Option<MethodLookup>,
+    /// The constants substituted for `X::C` of an internal class.
+    pub(crate) class_const: Option<ClassConstLookup>,
+    /// The index in the old unit's declaration table of the class declared
+    /// by a statement (lower-case name, line): what `ZEND_DECLARE_CLASS`
+    /// binds.
+    pub(crate) class_decl: Option<ClassDeclLookup>,
+    /// The closures' declarations (`ZEND_DECLARE_LAMBDA_FUNCTION`).
+    pub(crate) closure_decl: Option<ClosureDeclLookup>,
+    /// The index in the old unit's declaration table of a function
+    /// declared inside a block or a function (lower-case name, line): what
+    /// `ZEND_DECLARE_FUNCTION` binds.
+    pub(crate) func_decl: Option<ClassDeclLookup>,
+    /// The anonymous classes' declarations (`ZEND_DECLARE_ANON_CLASS`).
+    pub(crate) anon_class: Option<AnonClassLookup>,
+    /// `CG(compiled_filename)`, for `__FILE__` and `__DIR__`.
+    pub(crate) filename: Option<ZStr>,
+    /// `ZEND_COMPILE_NO_BUILTINS` (`opts.no_builtins`): no call compiles to
+    /// a special function's opcode (`zend_try_compile_special_func`).
+    pub(crate) no_builtins: bool,
+    /// `EG(precision)` while compiling (`opts.precision`): the text of a
+    /// float constant converted to a string. `None` when not known (a
+    /// constant expression compiled for later evaluation), such
+    /// conversions then left to run time.
+    pub(crate) precision: Option<i64>,
+}
+
+/// A file's [`FileEnv`], shared by the compilers of its functions. (The empty
+/// one, which a compiler starts with, is one for all.)
+#[derive(Clone)]
+pub(crate) struct OfFile(std::rc::Rc<FileEnv>);
+
+impl Default for OfFile {
+    fn default() -> Self {
+        thread_local! {
+            static NONE: OfFile =
+                OfFile(php_memlimit::persistent(|| std::rc::Rc::new(FileEnv::default())));
+        }
+        NONE.with(Clone::clone)
+    }
+}
+
+impl From<FileEnv> for OfFile {
+    fn from(env: FileEnv) -> Self {
+        OfFile(std::rc::Rc::new(env))
+    }
+}
+
+impl std::ops::Deref for OfFile {
+    type Target = FileEnv;
+
+    #[inline]
+    fn deref(&self) -> &FileEnv {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for OfFile {
+    /// (Before the compilers of the file's functions are made: those keep
+    /// what they have.)
+    fn deref_mut(&mut self) -> &mut FileEnv {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
+impl std::fmt::Debug for OfFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfFile")
+            .field("filename", &self.filename)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A list that most code leaves empty, which costs nothing then, and that is
+/// shared by those who have it.
+#[derive(Debug)]
+pub struct SharedList<T>(Option<std::rc::Rc<Vec<T>>>);
+
+impl<T> Default for SharedList<T> {
+    fn default() -> Self {
+        SharedList(None)
+    }
+}
+
+impl<T> Clone for SharedList<T> {
+    fn clone(&self) -> Self {
+        SharedList(self.0.clone())
+    }
+}
+
+impl<T> From<Vec<T>> for SharedList<T> {
+    fn from(v: Vec<T>) -> Self {
+        SharedList((!v.is_empty()).then(|| std::rc::Rc::new(v)))
+    }
+}
+
+impl<T> std::ops::Deref for SharedList<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl<T: Clone> SharedList<T> {
+    /// The list to add to: this holder's own from now on.
+    pub fn to_mut(&mut self) -> &mut Vec<T> {
+        std::rc::Rc::make_mut(self.0.get_or_insert_default())
+    }
+}
+
 /// An op array being compiled (`CG(active_op_array)`): its ops, literals,
 /// compiled variables' names and temporaries.
 #[derive(Debug, Default)]
 pub struct ZendCompile {
+    /// What all code of the file is compiled with.
+    pub(crate) file: OfFile,
     /// The file's namespace and imports where this code is
     /// (`FC(current_namespace)`, `FC(imports)`, ...).
     pub ns: NsCtx,
@@ -191,9 +331,6 @@ pub struct ZendCompile {
     /// Whether the script is `eval()`'d code (`ZEND_EVAL_CODE`, whose
     /// final return is null, a file's 1).
     pub is_eval: bool,
-    /// The byte offset after the file's `__halt_compiler();`, when it has
-    /// one: what `__COMPILER_HALT_OFFSET__` is in it.
-    pub halt_offset: Option<i64>,
     /// `opcodes`.
     pub ops: Vec<ZendOp>,
     /// `literals`.
@@ -237,17 +374,7 @@ pub struct ZendCompile {
     /// table is filled once, before a file's bodies compile, and read
     /// only — a `Vec` clone per body made a file of N top-level
     /// functions hold O(N²) of it (`map_ptr_last.phpt`'s 4096).
-    pub(crate) declared: std::rc::Rc<Vec<(ZStr, u32)>>,
-    /// The internal functions by lower-case name (`CG(function_table)`'s
-    /// entries for them), for the calls bound at compile time.
-    internal: Option<InternalLookup>,
-    /// The user functions declared before this compile
-    /// (`CG(function_table)`'s entries for them), for the calls bound at
-    /// compile time: none where opcache compiles the file
-    /// (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
-    pub user_fns: Option<UserLookup>,
-    /// The constants substituted at compile time (`zend_try_ct_eval_const`).
-    ct_constants: Option<crate::compiler::CtConstants>,
+    pub(crate) declared: SharedList<(ZStr, u32)>,
     /// The next call compiles for `BP_VAR_FUNC_ARG` (an argument of an
     /// unknown callee): its result stays a `VAR`.
     func_arg: bool,
@@ -255,10 +382,6 @@ pub struct ZendCompile {
     /// unknown at compile time (`BP_VAR_FUNC_ARG` proper), not compiled for
     /// writing (`BP_VAR_W`), so it may take a frameless form.
     send_arg: bool,
-    /// Whether a class of this lower-case name is declared (bound early,
-    /// at compile time, as `zend_try_early_bind` binds a top-level class:
-    /// its statement then compiles to nothing).
-    declared_class: Option<ClassLookup>,
     /// `ZEND_ACC_HAS_RETURN_TYPE`: the declared return type's
     /// `ZEND_TYPE_PURE_MASK`, and whether it names a class.
     return_type: Option<RetType>,
@@ -305,12 +428,6 @@ pub struct ZendCompile {
     /// class using the trait, not known at compile time
     /// (`zend_is_scope_known`); `__CLASS__` is found at run time.
     pub in_trait: bool,
-    /// `ZEND_ACC_STRICT_TYPES` of the file (`declare(strict_types=1)`).
-    pub strict_types: bool,
-    /// `EG(assertions)` at compile time (`zend.assertions`; below 0,
-    /// `assert()` compiles to `true`). (`None`: not known, `assert()` left
-    /// to the old ops.)
-    pub assertions: Option<i64>,
     /// The compiled operands standing in expressions
     /// ([`Self::znode_expr`]), each taken once.
     znodes: Vec<Option<Znode>>,
@@ -394,35 +511,15 @@ pub struct ZendCompile {
     /// The class's methods declared so far, the one being compiled the last
     /// (`CG(active_class_entry)->function_table`, which
     /// `zend_begin_method_decl` adds each to before its body).
-    pub class_methods: ClassMethods,
+    pub class_methods: Option<ClassMethods>,
     /// The class's constants declared so far (`constants_table`).
-    pub class_consts: ClassConsts,
+    pub class_consts: Option<ClassConsts>,
     /// `static_variables`: each `static` variable's initial value (null
     /// for one initialised at run time), by its bucket's position.
     pub static_variables: Vec<Value>,
-    /// Whether a user class's method has its body on C's ops (lower-case
-    /// class, lower-case method): a static call to it is bound at compile
-    /// time (`ZEND_DO_UCALL`).
-    pub method_on_zend: Option<MethodLookup>,
-    /// The constants substituted for `X::C` of an internal class.
-    pub class_const: Option<ClassConstLookup>,
     /// The class statements (lower-case name, line) the old unit bound early
     /// (`Some`): they compile to nothing.
     pub early_bound: Option<ClassDeclLookup>,
-    /// The index in the old unit's declaration table of the class declared
-    /// by a statement (lower-case name, line): what `ZEND_DECLARE_CLASS`
-    /// binds.
-    class_decl: Option<ClassDeclLookup>,
-    /// The closures' declarations (`ZEND_DECLARE_LAMBDA_FUNCTION`).
-    pub closure_decl: Option<ClosureDeclLookup>,
-    /// The index in the old unit's declaration table of a function
-    /// declared inside a block or a function (lower-case name, line): what
-    /// `ZEND_DECLARE_FUNCTION` binds.
-    pub func_decl: Option<ClassDeclLookup>,
-    /// The anonymous classes' declarations (`ZEND_DECLARE_ANON_CLASS`).
-    pub anon_class: Option<AnonClassLookup>,
-    /// `CG(compiled_filename)`, for `__FILE__` and `__DIR__`.
-    filename: Option<ZStr>,
     /// `try_catch_array`.
     pub try_catch: Vec<TryCatch>,
     /// `CG(context).try_catch_offset`: the `try` being compiled.
@@ -469,14 +566,6 @@ pub struct ZendCompile {
     pub(crate) attr_owner: Option<String>,
     /// `zend_check_stack_limit()` model (`opts.stack_limit`), when active.
     pub(crate) stack_limit: Option<crate::compiler::CompileStackLimit>,
-    /// `ZEND_COMPILE_NO_BUILTINS` (`opts.no_builtins`): no call compiles to
-    /// a special function's opcode (`zend_try_compile_special_func`).
-    pub(crate) no_builtins: bool,
-    /// `EG(precision)` while compiling (`opts.precision`): the text of a
-    /// float constant converted to a string. `None` when not known (a
-    /// constant expression compiled for later evaluation), such
-    /// conversions then left to run time.
-    pub(crate) precision: Option<i64>,
 }
 
 /// `zend_try_catch_element`: a `try` block's ops and handlers.
@@ -2299,6 +2388,7 @@ impl ZendCompile {
                 // compiles the file: `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`,
                 // which leaves `class_const` unset).
                 if let Some(v) = self
+                    .file
                     .class_const
                     .as_ref()
                     .and_then(|f| (f.0)(&lc, &cn.name, e.span.start))
@@ -3312,6 +3402,7 @@ impl ZendCompile {
             // itself, called as any other; a partial application calls
             // nothing here.)
             if self
+                .file
                 .internal
                 .as_ref()
                 .and_then(|f| (f.0)(&short))
@@ -3370,6 +3461,7 @@ impl ZendCompile {
             // Declared before this compile: by code run before an `eval()`,
             // or by another file (not when opcache compiles this one).
             None => self
+                .file
                 .user_fns
                 .as_ref()
                 .and_then(|l| (l.0)(lc.as_bytes()))
@@ -3451,6 +3543,7 @@ impl ZendCompile {
             return Ok(Znode::Const(Value::Null));
         }
         if let Some(v) = self
+            .file
             .ct_constants
             .as_ref()
             .and_then(|c| c.get(resolved.as_slice()))
@@ -3466,7 +3559,7 @@ impl ZendCompile {
             || (name.kind != php_parser::ast::NameKind::Relative
                 && name.name.as_slice() == b"__COMPILER_HALT_OFFSET__")
         {
-            if let Some(off) = self.halt_offset {
+            if let Some(off) = self.file.halt_offset {
                 return Ok(Znode::Const(Value::Int(off)));
             }
         }
@@ -3649,7 +3742,7 @@ impl ZendCompile {
         // One declared before this compile ([`KnownUser`]).
         let callee = in_file.or_else(|| {
             (!declared())
-                .then(|| self.user_fns.as_ref().and_then(|l| (l.0)(&lc)))
+                .then(|| self.file.user_fns.as_ref().and_then(|l| (l.0)(&lc)))
                 .flatten()
                 .map(|u| (u.num_args, u.last_var, u.t))
         });
@@ -3661,7 +3754,7 @@ impl ZendCompile {
             if declared() {
                 return Ok(false);
             }
-            match self.internal.as_ref().and_then(|f| (f.0)(&lc)) {
+            match self.file.internal.as_ref().and_then(|f| (f.0)(&lc)) {
                 // (`assert()` called by name here is a plain call of the
                 // function: a partial application's closure calls it so.)
                 Some(info) if !info.refused || lc.as_slice() == b"assert" => {}
@@ -3706,7 +3799,7 @@ impl ZendCompile {
         ns_short: Option<Vec<u8>>,
     ) -> R<Znode> {
         use php_parser::ast::{Arg, ArgKind, Ident};
-        let Some(assertions) = self.assertions else {
+        let Some(assertions) = self.file.assertions else {
             return Err(unsup_what("assert"));
         };
         if assertions < 0 {
@@ -3787,7 +3880,7 @@ impl ZendCompile {
         let fcc = std::mem::take(&mut self.fcc);
         let partial = args.is_partial();
         let cc = fcc || partial;
-        let Some(info) = self.internal.as_ref().and_then(|f| (f.0)(lc.as_bytes())) else {
+        let Some(info) = self.file.internal.as_ref().and_then(|f| (f.0)(lc.as_bytes())) else {
             // Not known at compile time (declared at run time, by an
             // included file or `declare` of another unit): by name
             // (`ZEND_INIT_FCALL_BY_NAME`).
@@ -3893,7 +3986,7 @@ impl ZendCompile {
         }
         // `zend_try_compile_special_func_ex` (`chr()` and `ord()` only
         // for `BP_VAR_R`).
-        if !named && !cc && !self.no_builtins && (!fa || !matches!(lc.as_bytes(), b"chr" | b"ord"))
+        if !named && !cc && !self.file.no_builtins && (!fa || !matches!(lc.as_bytes(), b"chr" | b"ord"))
         {
             if let Some(r) = self.try_compile_special_func(lc.as_bytes(), args) {
                 return r;
@@ -4387,7 +4480,7 @@ impl ZendCompile {
                 if self.ns.current.is_some() {
                     return None;
                 }
-                self.ct_constants.as_ref().and_then(|c| c.get(w))
+                self.file.ct_constants.as_ref().and_then(|c| c.get(w))
             }
             ExprKind::Unary {
                 op: uop @ (UnaryOp::Minus | UnaryOp::Plus),
@@ -4395,7 +4488,7 @@ impl ZendCompile {
             } => {
                 let v = self.eval_const_expr(expr)?;
                 let sign = if *uop == UnaryOp::Minus { -1 } else { 1 };
-                ct_eval_quiet(op::MUL, &v, &Value::Int(sign), self.precision)
+                ct_eval_quiet(op::MUL, &v, &Value::Int(sign), self.file.precision)
             }
             ExprKind::Binary {
                 op: bop,
@@ -4405,7 +4498,7 @@ impl ZendCompile {
                 let (opcode, swap) = binary_opcode(*bop)?;
                 let (a, b) = (self.eval_const_expr(left)?, self.eval_const_expr(right)?);
                 let (a, b) = if swap { (b, a) } else { (a, b) };
-                ct_eval_quiet(opcode, &a, &b, self.precision)
+                ct_eval_quiet(opcode, &a, &b, self.file.precision)
             }
             ExprKind::Array { items, syntax } if *syntax != php_parser::ast::ArraySyntax::List => {
                 self.try_ct_eval_array(items)
@@ -4434,7 +4527,7 @@ impl ZendCompile {
                         .strip_prefix(b"\\")
                         .unwrap_or(&resolved)
                         .to_ascii_lowercase();
-                    (self.class_const.as_ref()?.0)(&lc, &cn.name, e.span.start)
+                    (self.file.class_const.as_ref()?.0)(&lc, &cn.name, e.span.start)
                 }
                 php_parser::ast::ClassRef::Expr(_) => None,
             },
@@ -4446,7 +4539,7 @@ impl ZendCompile {
     /// folded value, the diagnostics the operation raised raised now (C's
     /// `zend_error` while compiling, on the line being compiled).
     fn try_ct_eval_binary_op(&mut self, opcode: u8, a: &Value, b: &Value) -> Option<Value> {
-        let (v, diagnostics) = ct_eval_binary_op(opcode, a, b, self.precision)?;
+        let (v, diagnostics) = ct_eval_binary_op(opcode, a, b, self.file.precision)?;
         self.raise_ct_diagnostics(diagnostics);
         Some(v)
     }
@@ -4461,7 +4554,7 @@ impl ZendCompile {
         }
         let mut ctx = php_runtime::error::CollectingContext::new();
         match v.ty() {
-            php_runtime::ty::DOUBLE => ctx.precision = Some(self.precision?),
+            php_runtime::ty::DOUBLE => ctx.precision = Some(self.file.precision?),
             php_runtime::ty::ARRAY => {}
             _ => return None,
         }
@@ -4511,6 +4604,7 @@ impl ZendCompile {
     /// its expression folded to a scalar or a constant array.
     fn active_class_const(&self, name: &[u8]) -> Option<Value> {
         self.class_consts
+            .as_ref()?
             .borrow()
             .iter()
             .find(|c| c.name == name)
@@ -5820,9 +5914,9 @@ impl ZendCompile {
         use php_parser::ast::MagicConst;
         Some(match m {
             MagicConst::Line => Value::Int(i64::from(line)),
-            MagicConst::File => Value::Str(self.filename.clone()?),
+            MagicConst::File => Value::Str(self.file.filename.clone()?),
             MagicConst::Dir => Value::Str(ZStr::from(crate::compiler::dirname(
-                self.filename.as_ref()?.as_bytes(),
+                self.file.filename.as_ref()?.as_bytes(),
             ))),
             MagicConst::Function if self.function_const.is_some() => {
                 Value::Str(self.function_const.clone().unwrap_or_else(ZStr::empty))
@@ -6328,28 +6422,13 @@ impl ZendCompile {
         };
         let mut f = ZendCompile {
             ns: self.ns.clone(),
-            strict_types: self.strict_types,
+            file: self.file.clone(),
             ticks: self.ticks,
-            assertions: self.assertions,
-            halt_offset: self.halt_offset,
             return_type,
             // `{closure:...}` (`zend_begin_func_decl`), as the declaration
             // names it.
             function_name: name.clone(),
             declared: self.declared.clone(),
-            internal: self.internal.clone(),
-            no_builtins: self.no_builtins,
-            precision: self.precision,
-            user_fns: self.user_fns.clone(),
-            ct_constants: self.ct_constants.clone(),
-            filename: self.filename.clone(),
-            class_decl: self.class_decl.clone(),
-            declared_class: self.declared_class.clone(),
-            class_const: self.class_const.clone(),
-            method_on_zend: self.method_on_zend.clone(),
-            closure_decl: self.closure_decl.clone(),
-            func_decl: self.func_decl.clone(),
-            anon_class: self.anon_class.clone(),
             // The anonymous-class counter: the body takes its numbers
             // from here (the caller writes the final value back).
             anon_base: self.anon_base,
@@ -6444,7 +6523,7 @@ impl ZendCompile {
         } else {
             (
                 b"",
-                self.filename
+                self.file.filename
                     .as_ref()
                     .map_or(b"".as_slice(), ZStr::as_bytes),
                 false,
@@ -6485,7 +6564,7 @@ impl ZendCompile {
         // + frameless branch), a lambda inside the arguments was already
         // compiled and recorded on the first branch: reuse its index and uses
         // instead of emitting a duplicate `FnRecord` for the same AST node.
-        if self.closure_decl.is_none() {
+        if self.file.closure_decl.is_none() {
             if let Some(&(_, existing_local)) = self
                 .record
                 .closure_starts
@@ -6500,7 +6579,7 @@ impl ZendCompile {
                 return Ok(self.emit_lambda_decl(idx, cacheable, &uses, line, ast));
             }
         }
-        let (preset_idx, uses, name) = match self.closure_decl.as_ref() {
+        let (preset_idx, uses, name) = match self.file.closure_decl.as_ref() {
             Some(f) => {
                 let (idx, uses, name) = (f.0)(decl_start).ok_or_else(|| unsup())?;
                 (Some(idx), uses, name)
@@ -7461,6 +7540,7 @@ impl ZendCompile {
                     return None;
                 }
                 if self
+                    .file
                     .ct_constants
                     .as_ref()
                     .and_then(|c| c.get(name.as_bytes()))
@@ -7677,7 +7757,7 @@ impl ZendCompile {
             .iter()
             .all(|a| matches!(a.kind, ArgKind::Positional(_)));
         let flf = if plain && !cc && !self.in_jmp_frameless_branch {
-            self.internal
+            self.file.internal
                 .as_ref()
                 .and_then(|f| (f.0)(&short))
                 .and_then(|info| frameless_offset(&short, &info, args.args.len() as u32))
@@ -7915,6 +7995,7 @@ impl ZendCompile {
                 .find(|r| !r.nested && r.lc == lc.as_bytes())
                 .map_or(0, |r| r.line);
             let file = self
+                .file
                 .filename
                 .as_ref()
                 .map_or_else(String::new, ZStr::to_string_lossy);
@@ -7928,26 +8009,11 @@ impl ZendCompile {
         }
         let mut f = ZendCompile {
             ns: self.ns.clone(),
-            strict_types: self.strict_types,
+            file: self.file.clone(),
             ticks: self.ticks,
-            assertions: self.assertions,
-            halt_offset: self.halt_offset,
             return_type,
             function_name: ZStr::from(name),
             declared: self.declared.clone(),
-            internal: self.internal.clone(),
-            no_builtins: self.no_builtins,
-            precision: self.precision,
-            user_fns: self.user_fns.clone(),
-            ct_constants: self.ct_constants.clone(),
-            filename: self.filename.clone(),
-            class_decl: self.class_decl.clone(),
-            declared_class: self.declared_class.clone(),
-            class_const: self.class_const.clone(),
-            method_on_zend: self.method_on_zend.clone(),
-            closure_decl: self.closure_decl.clone(),
-            func_decl: self.func_decl.clone(),
-            anon_class: self.anon_class.clone(),
             // The anonymous-class counter: the body takes its numbers from
             // here (written back below, next to the record's merge).
             anon_base: self.anon_base,
@@ -8006,17 +8072,27 @@ impl ZendCompile {
         internal: Option<InternalLookup>,
         ct_constants: Option<crate::compiler::CtConstants>,
         filename: Option<ZStr>,
-        declared_class: Option<ClassLookup>,
         class_decl: Option<ClassDeclLookup>,
         class_const: Option<ClassConstLookup>,
     ) -> ZendCompile {
         ZendCompile {
-            internal,
-            ct_constants,
-            filename,
-            declared_class,
-            class_decl,
-            class_const,
+            file: FileEnv {
+                internal,
+                ct_constants,
+                filename,
+                class_decl,
+                class_const,
+                ..FileEnv::default()
+            }
+            .into(),
+            ..ZendCompile::default()
+        }
+    }
+
+    /// A compiler of code of the file `file` is for.
+    pub(crate) fn of_file(file: OfFile) -> ZendCompile {
+        ZendCompile {
+            file,
             ..ZendCompile::default()
         }
     }
@@ -8025,7 +8101,7 @@ impl ZendCompile {
     /// `self.record` and returning the compiled child without pushing it onto
     /// `self.functions` yet (lets standalone nested-function compilation assign
     /// `idx` after nested declarations take their slots).
-    fn compile_func_decl_body(&mut self, d: &php_parser::ast::FunctionDecl) -> R<ZendCompile> {
+    pub(crate) fn compile_func_decl_body(&mut self, d: &php_parser::ast::FunctionDecl) -> R<ZendCompile> {
         let return_type = match &d.return_type {
             Some(_) if d.is_generator => None,
             Some(t) => Some(ret_type_of(t).ok_or_else(|| unsup())?),
@@ -8034,26 +8110,11 @@ impl ZendCompile {
         let name = self.ns.prefix_with_ns(&d.name.name);
         let mut f = ZendCompile {
             ns: self.ns.clone(),
-            strict_types: self.strict_types,
+            file: self.file.clone(),
             ticks: self.ticks,
-            assertions: self.assertions,
-            halt_offset: self.halt_offset,
             return_type,
             function_name: ZStr::from(name),
             declared: self.declared.clone(),
-            internal: self.internal.clone(),
-            no_builtins: self.no_builtins,
-            precision: self.precision,
-            user_fns: self.user_fns.clone(),
-            ct_constants: self.ct_constants.clone(),
-            filename: self.filename.clone(),
-            class_decl: self.class_decl.clone(),
-            declared_class: self.declared_class.clone(),
-            class_const: self.class_const.clone(),
-            method_on_zend: self.method_on_zend.clone(),
-            closure_decl: self.closure_decl.clone(),
-            func_decl: self.func_decl.clone(),
-            anon_class: self.anon_class.clone(),
             anon_base: self.anon_base,
             anon_next: self.anon_next,
             fn_idx_base: self.fn_idx_base + self.record.functions.len(),
@@ -8139,15 +8200,18 @@ impl ZendCompile {
     ) -> R<ZendCompile> {
         let mut f = ZendCompile {
             ns,
-            strict_types,
-            closure_decl: None,
+            file: FileEnv {
+                strict_types,
+                filename: Some(filename),
+                ..FileEnv::default()
+            }
+            .into(),
             in_closure,
             prop_name,
             function_const: Some(function_name),
             method_const: Some(method_const),
             attr_owner,
             const_expr: true,
-            filename: Some(filename),
             class_lc: class
                 .as_ref()
                 .map(|(n, _)| n.as_bytes().to_ascii_lowercase()),
@@ -8182,8 +8246,13 @@ impl ZendCompile {
     ) -> R<ZendCompile> {
         let mut f = ZendCompile {
             ns,
-            strict_types,
-            closure_decl,
+            file: FileEnv {
+                strict_types,
+                closure_decl,
+                filename: Some(filename),
+                ..FileEnv::default()
+            }
+            .into(),
             in_closure,
             prop_name,
             // `CG(active_op_array)`'s name (`__FUNCTION__`), and what
@@ -8191,7 +8260,6 @@ impl ZendCompile {
             function_const: Some(function_name),
             method_const: Some(method_const),
             const_expr: true,
-            filename: Some(filename),
             class_lc: class
                 .as_ref()
                 .map(|(n, _)| n.as_bytes().to_ascii_lowercase()),
@@ -8226,19 +8294,7 @@ impl ZendCompile {
     pub fn method_env(&self) -> ZendCompile {
         ZendCompile {
             ns: self.ns.clone(),
-            internal: self.internal.clone(),
-            no_builtins: self.no_builtins,
-            precision: self.precision,
-            user_fns: self.user_fns.clone(),
-            ct_constants: self.ct_constants.clone(),
-            filename: self.filename.clone(),
-            class_decl: self.class_decl.clone(),
-            declared_class: self.declared_class.clone(),
-            class_const: self.class_const.clone(),
-            method_on_zend: self.method_on_zend.clone(),
-            closure_decl: self.closure_decl.clone(),
-            func_decl: self.func_decl.clone(),
-            anon_class: self.anon_class.clone(),
+            file: self.file.clone(),
             declared: self.declared.clone(),
             // The anonymous-class counter: the file's methods take their
             // numbers from here (each method's write-back folds into this
@@ -8247,10 +8303,7 @@ impl ZendCompile {
             anon_next: self.anon_next,
             fn_idx_base: self.fn_idx_base + self.record.functions.len(),
             class_idx_base: self.class_idx_base + self.record.classes.len(),
-            strict_types: self.strict_types,
             ticks: self.ticks,
-            assertions: self.assertions,
-            halt_offset: self.halt_offset,
             ..ZendCompile::default()
         }
     }
@@ -8291,25 +8344,10 @@ impl ZendCompile {
         let is_static = m.modifiers.contains(php_parser::ast::Modifiers::STATIC);
         let mut f = ZendCompile {
             ns: self.ns.clone(),
-            strict_types: self.strict_types,
+            file: self.file.clone(),
             ticks: self.ticks,
-            assertions: self.assertions,
-            halt_offset: self.halt_offset,
             return_type,
             function_name: ZStr::from(&m.name.name[..]),
-            internal: self.internal.clone(),
-            no_builtins: self.no_builtins,
-            precision: self.precision,
-            user_fns: self.user_fns.clone(),
-            ct_constants: self.ct_constants.clone(),
-            filename: self.filename.clone(),
-            class_decl: self.class_decl.clone(),
-            declared_class: self.declared_class.clone(),
-            class_const: self.class_const.clone(),
-            method_on_zend: self.method_on_zend.clone(),
-            closure_decl: self.closure_decl.clone(),
-            func_decl: self.func_decl.clone(),
-            anon_class: self.anon_class.clone(),
             declared: self.declared.clone(),
             // The anonymous-class counter: the method's body takes its
             // numbers from here (the caller writes the final value back
@@ -8568,7 +8606,7 @@ impl ZendCompile {
                 // its body compiled and kept by that declaration. It is bound
                 // when the op runs: calls are by name until then.
                 let lc = self.ns.prefix_with_ns(&d.name.name).to_ascii_lowercase();
-                let preset_idx = match self.func_decl.as_ref() {
+                let preset_idx = match self.file.func_decl.as_ref() {
                     Some(f) => Some((f.0)(&lc, d.span.line).ok_or_else(|| unsup())?),
                     None => None,
                 };
@@ -8906,7 +8944,7 @@ impl ZendCompile {
                 };
                 let mut lc = self.ns.prefix_with_ns(&name.name);
                 lc.make_ascii_lowercase();
-                let idx = match self.class_decl.as_ref() {
+                let idx = match self.file.class_decl.as_ref() {
                     Some(f) => (f.0)(&lc, s.span.line).ok_or_else(|| unsup())?,
                     None => u32::try_from(self.class_idx_base + self.record.classes.len())
                         .map_err(|_| unsup())?,
@@ -9553,7 +9591,7 @@ impl ZendCompile {
             // pass (no lookup) generates it with the old compiler's scheme
             // from its own counter.
             php_parser::ast::NewClass::Anonymous(decl) => {
-                let (name, parent) = match self.anon_class.as_ref() {
+                let (name, parent) = match self.file.anon_class.as_ref() {
                     Some(f) => (f.0)(decl.span.start).ok_or_else(|| unsup())?,
                     None => self.anon_class_name(decl)?,
                 };
@@ -9678,6 +9716,7 @@ impl ZendCompile {
     ) -> Option<(Vec<bool>, Fbc)> {
         let own = || {
             self.class_methods
+                .as_ref()?
                 .borrow()
                 .iter()
                 .find(|m| m.lc == b"__construct")
@@ -9688,6 +9727,7 @@ impl ZendCompile {
             Some(name) => {
                 let lc = name.to_ascii_lowercase();
                 match self
+                    .file
                     .method_on_zend
                     .as_ref()
                     .and_then(|f| (f.0)(&lc, b"__construct", pos))
@@ -9789,13 +9829,13 @@ impl ZendCompile {
         if let Some(name) = const_name {
             let lc = name.to_ascii_lowercase();
             if this && self.scope_known() && self.class_name.is_some() {
-                known = self
-                    .class_methods
-                    .borrow()
-                    .iter()
-                    .find(|m| m.lc == lc)
-                    .filter(|m| m.bound)
-                    .map(|m| (m.on_zend, m.ref_params.clone(), m.names.clone()));
+                known = self.class_methods.as_ref().and_then(|c| {
+                    c.borrow()
+                        .iter()
+                        .find(|m| m.lc == lc)
+                        .filter(|m| m.bound)
+                        .map(|m| (m.on_zend, m.ref_params.clone(), m.names.clone()))
+                });
             }
             let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
             self.add_literal(Value::Str(ZStr::from(lc)));
@@ -10161,9 +10201,8 @@ impl ZendCompile {
             && self.class_name.is_some()
             && (ft == Some(ZEND_FETCH_CLASS_SELF)
                 || (ft.is_none() && self.refers_to_active_class(n)));
-        let mut known = if own {
-            self.class_methods
-                .borrow()
+        let mut known = self.class_methods.as_ref().filter(|_| own).and_then(|c| {
+            c.borrow()
                 .iter()
                 .find(|m| m.lc == mlc)
                 .filter(|m| m.on_zend)
@@ -10175,9 +10214,7 @@ impl ZendCompile {
                     }
                     (refs, fbc)
                 })
-        } else {
-            None
-        };
+        });
         let class = match ft {
             Some(ft) => None.ok_or(ft),
             None => Ok(self.plain_class_name(n)?),
@@ -10191,6 +10228,7 @@ impl ZendCompile {
             if known.is_none() && !own && !ctor {
                 let lc = name.to_ascii_lowercase();
                 if let Some(m) = self
+                    .file
                     .method_on_zend
                     .as_ref()
                     .and_then(|f| (f.0)(&lc, &mlc, n.span.start))
@@ -10213,12 +10251,12 @@ impl ZendCompile {
         // C's ops (whether its last parameter is variadic not known here).
         let pfa_fbc = match (partial, own) {
             (false, _) => None,
-            (true, true) => self
-                .class_methods
-                .borrow()
-                .iter()
-                .find(|m| m.lc == mlc)
-                .map(|m| Fbc::of_method(&m.ref_params.0, Some(m.ref_params.1), &m.names)),
+            (true, true) => self.class_methods.as_ref().and_then(|c| {
+                c.borrow()
+                    .iter()
+                    .find(|m| m.lc == mlc)
+                    .map(|m| Fbc::of_method(&m.ref_params.0, Some(m.ref_params.1), &m.names))
+            }),
             (true, false) => known.as_ref().map(|(r, _)| Fbc::of_method(r, None, &[])),
         };
         self.line = line;
@@ -10647,7 +10685,7 @@ impl ZendCompile {
         };
         if function.is_empty() {
             // The script's own code: its file.
-            if let Some(file) = &self.filename {
+            if let Some(file) = &self.file.filename {
                 out.extend_from_slice(file.as_bytes());
             }
         } else if closure {
@@ -11334,7 +11372,7 @@ impl ZendCompile {
         &mut self,
         decl: &php_parser::ast::ClassDecl,
     ) -> R<(Vec<u8>, Option<Vec<u8>>)> {
-        let file: &[u8] = self.filename.as_ref().map_or(&[], ZStr::as_bytes);
+        let file: &[u8] = self.file.filename.as_ref().map_or(&[], ZStr::as_bytes);
         let res = mint_anon_class_name(decl, &self.ns, file, self.anon_next)?;
         self.anon_next = self.anon_next.wrapping_add(1);
         Ok(res)
@@ -12337,7 +12375,7 @@ impl ZendCompile {
     #[allow(clippy::cast_possible_truncation)]
     fn compile_func_array_map(&mut self, args: &php_parser::ast::ArgList) -> Option<R<Znode>> {
         use php_parser::ast::{ArgKind, Callee, ClassRef, MemberName};
-        if self.strict_types {
+        if self.file.strict_types {
             return None;
         }
         let [a, b] = args.args.as_slice() else {
@@ -12616,7 +12654,7 @@ impl ZendCompile {
     /// # Errors
     /// [`Unsupported`] when the script uses what is not ported yet.
     pub fn compile_script(stmts: &[Stmt]) -> R<ZendCompile> {
-        Self::compile_script_with(stmts, None, None, None, None, None, None)
+        Self::compile_script_with(stmts, None, None, None, None, None)
     }
 
     /// [`ZendCompile::compile_script`] with the internal functions a call
@@ -12629,19 +12667,16 @@ impl ZendCompile {
         internal: Option<InternalLookup>,
         ct_constants: Option<crate::compiler::CtConstants>,
         filename: Option<ZStr>,
-        declared_class: Option<ClassLookup>,
         class_decl: Option<ClassDeclLookup>,
         class_const: Option<ClassConstLookup>,
     ) -> R<ZendCompile> {
-        let env = ZendCompile {
+        let env = Self::env(
             internal,
             ct_constants,
             filename,
-            declared_class,
             class_decl,
             class_const,
-            ..ZendCompile::default()
-        };
+        );
         Self::compile_script_env(stmts, env)
     }
 
@@ -12660,7 +12695,9 @@ impl ZendCompile {
         c.is_main = true;
         // The only site that fills the table, before any child pass has
         // cloned the `Rc` (so `make_mut` never copies here).
-        std::rc::Rc::make_mut(&mut c.declared).extend(declared);
+        if !declared.is_empty() {
+            c.declared.to_mut().extend(declared);
+        }
         for s in stmts {
             c.compile_top_stmt(s)?;
         }
@@ -12810,7 +12847,7 @@ impl ZendCompile {
                 let before = self.record.classes.len();
                 let r = self.compile_stmt(s);
                 self.ticks = ticks;
-                if r.is_ok() && self.class_decl.is_none() && self.record.classes.len() > before {
+                if r.is_ok() && self.file.class_decl.is_none() && self.record.classes.len() > before {
                     // Standalone mode: top-level classes are not nested, so
                     // `hoisted_class_indices` can select every early-bindable
                     // one (`!record.nested && can_early_bind(decl)`).
@@ -13223,19 +13260,19 @@ fn is_smart_branch(opcode: u8) -> bool {
 /// A file's compile state for names (`zend_file_context`):
 /// `FC(current_namespace)` and the import tables `use` fills.
 ///
-/// The three import lists are `Rc`-shared so cloning `NsCtx` into every
+/// The three import lists are shared so cloning `NsCtx` into every
 /// method, function and closure of a file is an O(1) refcount bump rather
-/// than cloning all `use` imports per method (`Rc::make_mut` in `add_use`).
+/// than cloning all `use` imports per method ([`SharedList`]).
 #[derive(Debug, Default, Clone)]
 pub struct NsCtx {
     /// The namespace, as written (`None`: the global one).
     pub current: Option<Vec<u8>>,
     /// `FC(imports)`: lower-case alias, imported name.
-    pub imports: std::rc::Rc<Vec<(Vec<u8>, Vec<u8>)>>,
+    pub imports: SharedList<(Vec<u8>, Vec<u8>)>,
     /// `FC(imports_function)`: lower-case alias, imported name.
-    pub imports_function: std::rc::Rc<Vec<(Vec<u8>, Vec<u8>)>>,
+    pub imports_function: SharedList<(Vec<u8>, Vec<u8>)>,
     /// `FC(imports_const)`: alias (case-sensitive), imported name.
-    pub imports_const: std::rc::Rc<Vec<(Vec<u8>, Vec<u8>)>>,
+    pub imports_const: SharedList<(Vec<u8>, Vec<u8>)>,
 }
 
 impl NsCtx {
@@ -13356,14 +13393,14 @@ impl NsCtx {
         );
         match kind {
             UseKind::Class => {
-                std::rc::Rc::make_mut(&mut self.imports).push((short.to_ascii_lowercase(), name));
+                self.imports.to_mut().push((short.to_ascii_lowercase(), name));
             }
             UseKind::Function => {
-                std::rc::Rc::make_mut(&mut self.imports_function)
+                self.imports_function.to_mut()
                     .push((short.to_ascii_lowercase(), name));
             }
             UseKind::Const => {
-                std::rc::Rc::make_mut(&mut self.imports_const).push((short, name));
+                self.imports_const.to_mut().push((short, name));
             }
         }
     }

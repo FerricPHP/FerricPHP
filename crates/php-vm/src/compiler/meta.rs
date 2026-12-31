@@ -743,8 +743,11 @@ impl DeclMeta {
             return Ok(ConstExpr::Value(v));
         }
         let (fn_name, method_const) = self.const_expr_magic_names();
-        let pairs = |m: &FxMap<Vec<u8>, Vec<u8>>| -> Rc<Vec<(Vec<u8>, Vec<u8>)>> {
-            Rc::new(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        let pairs = |m: &FxMap<Vec<u8>, Vec<u8>>| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>()
+                .into()
         };
         let ns = crate::zend_compile::NsCtx {
             current: (!self.namespace.is_empty()).then(|| self.namespace.clone()),

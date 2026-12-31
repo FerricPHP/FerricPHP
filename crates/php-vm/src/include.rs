@@ -23,6 +23,8 @@ use std::rc::Rc;
 
 mod evals;
 mod hoisted;
+mod declares;
+pub(crate) mod later;
 mod plain_eval;
 mod reuse;
 pub(crate) use hoisted::{Declared, HoistedFunctions};
@@ -2025,15 +2027,7 @@ impl Vm {
         // directly to C's ops without pre-running the old declarations
         // compiler, then build its `UserFunction` host via `decl_builder`.
         let standalone = {
-            let class_table = Rc::new(self.classes.clone());
-            let ct_for_const = class_table.clone();
-            let classes = crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
-                match class_table.get(lc).map(|c| &c.decl) {
-                    Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
-                    Some(None) => crate::zend_compile::CLASS_INTERNAL,
-                    None => crate::zend_compile::CLASS_NONE,
-                }
-            }));
+            let ct_for_const = Rc::new(self.classes.clone());
             // (An internal class's scalar constants.)
             let class_const = crate::zend_compile::ClassConstLookup(Rc::new(
                 move |lc: &[u8], cname: &[u8], _pos: u32| {
@@ -2048,13 +2042,12 @@ impl Vm {
                 Some(self.zend_internal_lookup()),
                 Some(self.ct_constants()),
                 Some(filename.clone()),
-                Some(classes),
                 None,
                 Some(class_const),
             );
             env.anon_base = self.anon_counter;
             env.anon_next = self.anon_counter;
-            env.assertions = Some(self.ini.get_long("zend.assertions"));
+            env.file.assertions = Some(self.ini.get_long("zend.assertions"));
             env.closure_name_override = Some(name.clone());
             crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env)
         };
@@ -2801,25 +2794,24 @@ pub(crate) fn compile_standalone_core(
         internal,
         ct_constants,
         Some(path.clone()),
-        classes,
         None,
         class_const,
     );
-    env.user_fns = user_fns;
+    env.file.user_fns = user_fns;
     env.anon_base = anon_base;
     env.anon_next = anon_counter;
-    env.anon_class = anon_lookup;
+    env.file.anon_class = anon_lookup;
     env.stack_limit = opts.stack_limit;
-    env.no_builtins = opts.no_builtins;
-    env.precision = opts.precision;
-    env.strict_types = strict_types;
+    env.file.no_builtins = opts.no_builtins;
+    env.file.precision = opts.precision;
+    env.file.strict_types = strict_types;
     env.is_eval = opts.is_eval;
     env.class_name = opts.eval_class.clone();
     env.closure_name_override = opts.closure_name.clone();
-    env.halt_offset = program
+    env.file.halt_offset = program
         .halt_compiler_offset
         .and_then(|o| i64::try_from(o).ok());
-    env.assertions = Some(assertions);
+    env.file.assertions = Some(assertions);
 
     // Compiled method & hook op arrays awaiting attachment once
     // `decl_builder` constructs the unit's `ClassDecl`s.
@@ -2842,14 +2834,14 @@ pub(crate) fn compile_standalone_core(
     // The static calls a method body, a function or the main script makes
     // to a class named by a literal, bound where C's compile finds the class
     // (`zend_compile_static_call`): the methods see it too.
-    env.method_on_zend = Some(crate::zend_compile::static_method_lookup(
+    env.file.method_on_zend = Some(crate::zend_compile::static_method_lookup(
         bound_classes,
         others,
     ));
 
     {
         let mut fenv = env.method_env();
-        fenv.declared = std::rc::Rc::new(scanned.functions);
+        fenv.declared = scanned.functions.into();
         let mut work: Vec<(
             &php_parser::ast::ClassDecl,
             crate::zend_compile::NsCtx,
@@ -2896,9 +2888,9 @@ pub(crate) fn compile_standalone_core(
             menv.in_trait = is_trait;
             menv.ticks = crate::zend_compile::file_ticks_at(&program.statements, d.span.start);
             let class_methods = crate::zend_compile::ClassMethods::default();
-            menv.class_methods = class_methods.clone();
+            menv.class_methods = Some(class_methods.clone());
             let class_consts = crate::zend_compile::ClassConsts::default();
-            menv.class_consts = class_consts.clone();
+            menv.class_consts = Some(class_consts.clone());
 
             let mut hooked: Vec<(
                 &[u8],
@@ -3371,12 +3363,11 @@ impl Vm {
             Some(self.zend_internal_lookup()),
             Some(self.ct_constants()),
             Some(path.clone()),
-            Some(classes),
             Some(class_decl),
             class_const,
         );
         let mut env = env;
-        env.user_fns = user_fns;
+        env.file.user_fns = user_fns;
         // The request-wide anonymous-class counter: this file's passes
         // start from the VM's current value (the old compiler has written
         // its own final value back by here; a merged pass reads the same
@@ -3384,12 +3375,12 @@ impl Vm {
         // writes back when the file ends (`UnitMeta.anon_end`).
         env.anon_base = self.anon_counter;
         env.anon_next = self.anon_counter;
-        env.closure_decl = Some(closure_decl);
+        env.file.closure_decl = Some(closure_decl);
         // Each function the file declares by lower-case name and line: its
         // index in the file's table, which `ZEND_DECLARE_FUNCTION` of one
         // declared inside a block or a function binds. (A name and line
         // two declarations share is not found.)
-        env.func_decl = {
+        env.file.func_decl = {
             let table: Vec<(Vec<u8>, u32)> = unit
                 .decls
                 .functions
@@ -3411,7 +3402,7 @@ impl Vm {
                 },
             )))
         };
-        env.anon_class = {
+        env.file.anon_class = {
             let table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> = {
                 let classes = unit.decls.classes.borrow();
                 unit.decls
@@ -3436,11 +3427,11 @@ impl Vm {
         };
         // `declare(strict_types=1)`: the file's mode, which every op array
         // compiled from it carries.
-        env.strict_types = unit.main.code.strict_types;
+        env.file.strict_types = unit.main.code.strict_types;
         // `eval()`'d code (`ZEND_EVAL_CODE`): its end returns null.
         env.is_eval = is_eval;
-        env.halt_offset = p.halt_compiler_offset.and_then(|o| i64::try_from(o).ok());
-        env.assertions = Some(self.ini.get_long("zend.assertions"));
+        env.file.halt_offset = p.halt_compiler_offset.and_then(|o| i64::try_from(o).ok());
+        env.file.assertions = Some(self.ini.get_long("zend.assertions"));
         // The static calls to a class named by a literal, bound where C's
         // compile finds the class (`zend_compile_static_call`): the file's
         // own top-level classes as their declarations bind them, and the
@@ -3479,7 +3470,7 @@ impl Vm {
                         _ => None,
                     })
                     .collect();
-            env.method_on_zend = Some(crate::zend_compile::static_method_lookup(
+            env.file.method_on_zend = Some(crate::zend_compile::static_method_lookup(
                 crate::zend_compile::ct_bound_classes(
                     top.iter().map(|(d, ns)| (*d, ns)),
                     env_classes.as_ref(),
@@ -3490,7 +3481,7 @@ impl Vm {
         }
         {
             let mut fenv = env.method_env();
-            fenv.declared = std::rc::Rc::new(crate::zend_compile::file_functions(&p.statements));
+            fenv.declared = crate::zend_compile::file_functions(&p.statements).into();
             // The file's class statements, then its anonymous classes
             // (each found by its start byte, as `ZEND_DECLARE_ANON_CLASS`
             // finds it).
@@ -3562,11 +3553,11 @@ impl Vm {
                 // The class's methods as each is compiled: added before its
                 // body (`zend_begin_method_decl`), on C's ops once built.
                 let class_methods = crate::zend_compile::ClassMethods::default();
-                menv.class_methods = class_methods.clone();
+                menv.class_methods = Some(class_methods.clone());
                 // Its constants as each is declared (`constants_table`): the
                 // value a fetch of one is substituted by, when it folds.
                 let class_consts = crate::zend_compile::ClassConsts::default();
-                menv.class_consts = class_consts.clone();
+                menv.class_consts = Some(class_consts.clone());
                 for m in &d.members {
                     match &m.kind {
                         // (A trait's constants are not substituted: its

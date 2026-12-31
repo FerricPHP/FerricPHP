@@ -4157,7 +4157,9 @@ impl Interner {
     }
 
     fn permanentize_here(&mut self, gen: u32) {
-        let Some((_, list, registered)) = self.gens.iter_mut().find(|(g, _, _)| *g == gen) else {
+        // (The newest: a request has one for each file and `eval()`.)
+        let mut newest_first = self.gens.iter_mut().rev();
+        let Some((_, list, registered)) = newest_first.find(|(g, _, _)| *g == gen) else {
             return;
         };
         *registered = true;

@@ -178,19 +178,18 @@ fn oracle_full(
         None,
         None,
         Some(ZStr::from("t.php")),
-        None,
         Some(class_decl),
         None,
     );
-    env.closure_decl = Some(closure_decl);
-    env.func_decl = Some(func_decl);
-    env.anon_class = Some(anon_class);
+    env.file.closure_decl = Some(closure_decl);
+    env.file.func_decl = Some(func_decl);
+    env.file.anon_class = Some(anon_class);
     env.early_bound = Some(early_bound);
 
     // The merge hub's method + hook pass (`crate::include`'s `zend_compile_file`).
     let mut method_oas = Vec::new();
     let mut fenv = env.method_env();
-    fenv.declared = std::rc::Rc::new(file_functions(&program.statements));
+    fenv.declared = file_functions(&program.statements).into();
     let anon = file_anon_classes(&program.statements);
     let mut classes: Vec<(php_parser::ast::ClassDecl, NsCtx, Option<u32>)> = Vec::new();
     let known: Vec<usize> = file_classes(&program.statements)
@@ -235,9 +234,9 @@ fn oracle_full(
         menv.in_trait = is_trait;
         menv.ticks = file_ticks_at(&program.statements, d.span.start);
         let class_methods = ClassMethods::default();
-        menv.class_methods = class_methods.clone();
+        menv.class_methods = Some(class_methods.clone());
         let class_consts = ClassConsts::default();
-        menv.class_consts = class_consts.clone();
+        menv.class_consts = Some(class_consts.clone());
         let mut hooked: Vec<(
             &[u8],
             Option<&php_parser::ast::Type>,
@@ -1357,7 +1356,7 @@ fn assert_standalone_c_ops_oracle(src: &str) {
         compiler::compile(&program, Rc::from(src.as_bytes()), opts.clone()).expect("old compiler");
 
     // Standalone C-ops pass: NO lookups from `old_unit`!
-    let mut env = ZendCompile::env(None, None, Some(ZStr::from("t.php")), None, None, None);
+    let mut env = ZendCompile::env(None, None, Some(ZStr::from("t.php")), None, None);
     env.anon_base = 0;
     env.anon_next = 0;
 
@@ -1369,7 +1368,7 @@ fn assert_standalone_c_ops_oracle(src: &str) {
         Vec<(ZStr, Box<crate::zend_execute::OpArray>)>,
     )> = Vec::new();
     let mut fenv = env.method_env();
-    fenv.declared = std::rc::Rc::new(file_functions(&program.statements));
+    fenv.declared = file_functions(&program.statements).into();
     let anon = file_anon_classes(&program.statements);
     let mut classes: Vec<(php_parser::ast::ClassDecl, NsCtx, Option<u32>)> = Vec::new();
     let known: Vec<usize> = file_classes(&program.statements)
@@ -1412,9 +1411,9 @@ fn assert_standalone_c_ops_oracle(src: &str) {
         menv.in_trait = is_trait;
         menv.ticks = file_ticks_at(&program.statements, d.span.start);
         let class_methods = ClassMethods::default();
-        menv.class_methods = class_methods.clone();
+        menv.class_methods = Some(class_methods.clone());
         let class_consts = ClassConsts::default();
-        menv.class_consts = class_consts.clone();
+        menv.class_consts = Some(class_consts.clone());
         let mut hooked: Vec<(
             &[u8],
             Option<&php_parser::ast::Type>,

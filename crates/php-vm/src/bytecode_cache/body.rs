@@ -48,6 +48,7 @@ use super::graph;
 use super::lists::Lists;
 use crate::few::{Few, One};
 use crate::func::UserFunction;
+use crate::include::later::Later;
 use crate::opcode::{Code, DeclTable, ParamInfo};
 use crate::types::TypeDecl;
 use crate::zend_execute::OpArray;
@@ -326,42 +327,54 @@ enum Unasked {
     Made(Box<OpArray>),
     /// Still in the script cache's segment.
     Stored(Box<Stored>),
+    /// Not compiled yet.
+    Later(Box<Later>),
 }
 
 /// [`Unasked`] or nothing, in one word: the address of either, which is even,
-/// and in its lowest bit which one it is ([`UnaskedCell::MADE`]). (A process
+/// and in its lowest bits which one it is ([`UnaskedCell::KIND`]). (A process
 /// has one for every function it knows, tens of thousands.)
 #[derive(Default)]
 struct UnaskedCell(Cell<Option<NonNull<u8>>>);
 
 impl UnaskedCell {
     const MADE: usize = 1;
+    const LATER: usize = 2;
+    const KIND: usize = 3;
 
     fn is_some(&self) -> bool {
         self.0.get().is_some()
     }
 
     fn put(&self, unasked: Unasked) {
-        const { assert!(align_of::<OpArray>() > 1 && align_of::<Stored>() > 1) };
+        const {
+            assert!(align_of::<OpArray>() > Self::KIND);
+            assert!(align_of::<Stored>() > Self::KIND && align_of::<Later>() > Self::KIND);
+        };
         drop(self.take());
         self.0.set(Some(match unasked {
             Unasked::Made(oa) => NonNull::from(Box::leak(oa))
                 .cast::<u8>()
                 .map_addr(|a| a | Self::MADE),
             Unasked::Stored(s) => NonNull::from(Box::leak(s)).cast(),
+            Unasked::Later(l) => NonNull::from(Box::leak(l))
+                .cast::<u8>()
+                .map_addr(|a| a | Self::LATER),
         }));
     }
 
     fn take(&self) -> Option<Unasked> {
         let p = self.0.take()?;
-        Some(match NonZeroUsize::new(p.addr().get() & !Self::MADE) {
-            Some(at) if at != p.addr() => {
-                // SAFETY: with the bit, the box `put` was given of an `OpArray`,
-                // whose address is `at`; the word owned it and is empty now.
-                Unasked::Made(unsafe { Box::from_raw(p.with_addr(at).cast().as_ptr()) })
+        let kind = p.addr().get() & Self::KIND;
+        let at = NonZeroUsize::new(p.addr().get() & !Self::KIND)?;
+        // SAFETY: the box `put` was given, whose address is `at`, of what the
+        // bits say; the word owned it and is empty now.
+        Some(unsafe {
+            match kind {
+                Self::MADE => Unasked::Made(Box::from_raw(p.with_addr(at).cast().as_ptr())),
+                Self::LATER => Unasked::Later(Box::from_raw(p.with_addr(at).cast().as_ptr())),
+                _ => Unasked::Stored(Box::from_raw(p.cast().as_ptr())),
             }
-            // SAFETY: as above, without the bit: that of a `Stored`.
-            _ => Unasked::Stored(unsafe { Box::from_raw(p.cast().as_ptr()) }),
         })
     }
 }
@@ -421,6 +434,7 @@ impl OpArraySlot {
     fn first(&self) -> Option<&OpArray> {
         let oa = match self.unasked.take()? {
             Unasked::Made(oa) => oa,
+            Unasked::Later(later) => later.compile(),
             // (Not the request's memory: it stays with the kept unit.)
             Unasked::Stored(stored) => {
                 debug_assert!(!crate::Vm::is_preloading(), "preloading reads all");
@@ -442,7 +456,7 @@ impl OpArraySlot {
                     self.unasked.put(Unasked::Made(oa));
                     return Some(r);
                 }
-                stored @ Unasked::Stored(_) => self.unasked.put(stored),
+                other => self.unasked.put(other),
             }
         }
         self.get().map(f)
@@ -479,10 +493,16 @@ impl OpArraySlot {
                 },
                 statics_of: oa.statics_of,
             })),
-            Some(stored) => stored,
+            Some(other) => other,
             None => return,
         };
         self.unasked.put(left);
+    }
+
+    /// Has the function's body compiled when it is asked for.
+    pub(crate) fn leave(&self, later: Later) {
+        debug_assert!(!self.is_set(), "a function has one body");
+        self.unasked.put(Unasked::Later(Box::new(later)));
     }
 
     /// Gives the function its op array; `oa` back when it has one.

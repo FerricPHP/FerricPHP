@@ -56,3 +56,35 @@ fn again() {
 fn memory() {
     as_php("memory");
 }
+
+/// Code that only declares functions and classes, whose bodies are compiled
+/// when they are first called.
+#[test]
+fn code_that_only_declares() {
+    as_php("declares");
+}
+
+/// What the compiler reports of declarations is reported, once and with their
+/// line.
+#[test]
+fn what_is_wrong_with_a_declaration_is_reported() {
+    let code = "eval(\"function dep(int \\$a = null) {}\");
+        eval(\"class A { function f() { return 1; } }\\nclass B extends A { function f(int \\$n) { } }\");";
+    assert_eq!(
+        php(&["-r", code]),
+        "\nDeprecated: dep(): Implicitly marking parameter $a as nullable is deprecated, \
+         the explicit nullable type must be used instead in \
+         Command line code(1) : eval()'d code on line 1\n\
+         \nFatal error: Declaration of B::f(int $n) must be compatible with A::f() in \
+         Command line code(2) : eval()'d code on line 2\n\
+         Stack trace:\n#0 {main}\n"
+    );
+    let code = "eval('class A {}'); eval('class A {}');";
+    assert_eq!(
+        php(&["-r", code]),
+        "\nFatal error: Cannot redeclare class A (previously declared in \
+         Command line code(1) : eval()'d code:1) in \
+         Command line code(1) : eval()'d code on line 1\n\
+         Stack trace:\n#0 Command line code(1): eval()\n#1 {main}\n"
+    );
+}

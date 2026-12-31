@@ -426,7 +426,80 @@ pub fn attach_arg_info(
             }
         }
     }
-    compute_return_live_rc_cv_end(ops, oa.last_var, oa.num_args, params, &oa.try_catch);
+    // (Code for the script cache runs again and again: what takes looking at
+    // all of it is done once, now.)
+    if crate::zend_opcode::persist_immutable_literals_active() {
+        compute_return_live_rc_cv_end(ops, oa.last_var, oa.num_args, params, &oa.try_catch);
+    }
+}
+
+/// How often a `return` leaves its function releasing every compiled
+/// variable before it is found out which it has to look at
+/// ([`compute_return_live_rc_cv_end`]): that costs as much as some thousand
+/// variables looked at.
+const RETURNS_COUNTED: u32 = 64;
+
+/// The bits of a return op's `op2` below its count of returns to go: its
+/// upper bound of variables.
+const RETURN_BOUND: u32 = (1 << 24) - 1;
+
+/// Has the return ops of an op array just built count their first returns,
+/// releasing all `last_var` variables until then.
+fn count_returns(ops: &mut [ZendOp], last_var: u32) {
+    if last_var == 0 || last_var > RETURN_BOUND {
+        return;
+    }
+    for o in ops {
+        if matches!(
+            o.opcode,
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE
+        ) {
+            o.op2 = last_var | (RETURNS_COUNTED << RETURN_BOUND.count_ones());
+        }
+    }
+}
+
+/// The return op `opline` of frame `ex`, which still counts ([`count_returns`]):
+/// one return less to go, and with the last one the bounds of every return
+/// of the op array. The variables to release now.
+///
+/// # Safety
+/// `ex` is the live frame running `opline`.
+#[cold]
+#[inline(never)]
+unsafe fn counted_return(ex: *mut ExecuteData, opline: *const ZendOp) -> u32 {
+    // SAFETY: the caller's. An op array is one thread's, and nothing reads
+    // the `op2` of a return op but the return itself, which is here.
+    unsafe {
+        let at = &raw mut (*opline.cast_mut()).op2;
+        let v = *at;
+        if v >> RETURN_BOUND.count_ones() > 1 {
+            *at = v - (RETURN_BOUND + 1);
+            return v & RETURN_BOUND;
+        }
+        bound_returns(running_op_array(ex));
+        *at
+    }
+}
+
+/// [`compute_return_live_rc_cv_end`] of a finished op array.
+///
+/// # Safety
+/// The op array is this thread's, and no return op of it is being read.
+unsafe fn bound_returns(oa: &OpArray) {
+    // SAFETY: the caller's.
+    let ops = unsafe {
+        std::slice::from_raw_parts_mut(oa.block.ops().as_ptr().cast_mut(), oa.block.ops().len())
+    };
+    for o in ops.iter_mut() {
+        if matches!(
+            o.opcode,
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE
+        ) {
+            o.op2 = oa.last_var;
+        }
+    }
+    compute_return_live_rc_cv_end(ops, oa.last_var, oa.num_args, &oa.arg_info, &oa.try_catch);
 }
 
 /// `zend_get_called_scope` from `ex`: the innermost user frame's object's
@@ -27674,6 +27747,9 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Ze
         // (`compute_return_live_rc_cv_end`), avoiding the `OpArray` pointer
         // chase and skipping trailing scalar/undef CVs.
         let mut left = (*opline).op2;
+        if php_runtime::hint::unexpected(left > RETURN_BOUND) {
+            left = counted_return(ex, opline);
+        }
         #[cfg(debug_assertions)]
         {
             let full_last_var = (*(*ex).func.cast::<OpArray>()).last_var;
@@ -37740,7 +37816,7 @@ fn build_op_array_with_decls(
         return None;
     }
     const_expr_handlers(ops, &c.const_expr_ranges);
-    compute_return_live_rc_cv_end(ops, last_var, c.num_args, &[], &c.try_catch);
+    count_returns(ops, last_var);
     #[cfg(debug_assertions)]
     verify_operands(ops, last_var, c.t, filename, &c.function_name);
     let live_range = crate::zend_opcode::calc_live_ranges(ops, last_var, c.t);
@@ -37769,7 +37845,7 @@ fn build_op_array_with_decls(
         ref_args: 0,
         statics_of: ptr::null(),
         fn_flags: 0,
-        strict_types: c.strict_types,
+        strict_types: c.file.strict_types,
         returns_ref: c.returns_ref,
         cache: RunTimeCache::new(c.cache_size as usize / 8, kept_from),
     }))
@@ -39213,6 +39289,41 @@ mod tests {
         assert_eq!(r.as_float(), Some(9.223_372_036_854_775_808e18));
     }
 
+    /// A function's returns are counted, then bounded; what it returns and
+    /// releases is the same before, at and after that.
+    #[test]
+    fn returns_are_counted_then_bounded() {
+        let out = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        struct Out(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+        impl std::io::Write for Out {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut vm = Vm::new(&crate::VmOptions::default(), Box::new(Out(out.clone())));
+        vm.run_script(
+            b"<?php class D { function __destruct() { global $n; $n++; } }
+            function f(int $i) { if ($i % 2) { return $i; } $d = new D; $k = $i + 1; return $k; }
+            $s = 0; for ($i = 0; $i < 400; $i++) { $s += f($i); } echo $s, ' ', $n;",
+            "t.php",
+        );
+        assert_eq!(String::from_utf8_lossy(&out.borrow()), "80000 200");
+        let lc = ZStr::from("f");
+        let Some(crate::func::Func::User(u)) = vm.functions.get(&lc) else {
+            panic!("f declared");
+        };
+        let oa = u.zend_op_array().expect("has zend op array");
+        let bounds: Vec<u32> = (oa.block.ops().iter())
+            .filter(|o| o.opcode == op::RETURN)
+            .map(|o| o.op2)
+            .collect();
+        assert_eq!(bounds[..2], [0, 2], "{bounds:?}");
+    }
+
     #[test]
     fn live_rc_cv_end_skips_scalar_params_and_early_return_locals() {
         let compile_func = |src: &str, name: &str| -> Vec<u32> {
@@ -39223,6 +39334,8 @@ mod tests {
                 panic!("function {name} declared");
             };
             let oa = u.zend_op_array().expect("has zend op array");
+            // SAFETY: nothing runs.
+            unsafe { bound_returns(oa) };
             oa.block
                 .ops()
                 .iter()
