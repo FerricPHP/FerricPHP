@@ -11513,6 +11513,18 @@ impl ElementRelease for PlainRelease {
 }
 
 impl ZArray {
+    /// `rc_dtor_func` of the array at `block`, whose count was taken to 0.
+    ///
+    /// # Safety
+    /// `block` is an array's; no handle of it is left.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one call
+    #[allow(clippy::cast_ptr_alignment)] // a block's address, 8-aligned
+    pub(crate) unsafe fn free_last(block: *mut u32) {
+        // SAFETY: the caller's.
+        free_array(unsafe { NonNull::new_unchecked(block.cast::<ArrBox>()) });
+    }
+
     /// Releases this handle as dropping it does; when it is the last, the
     /// table is destroyed as `zend_array_destroy` does it: out of the root
     /// buffer if it is in it (`GC_REMOVE_FROM_BUFFER`), then
