@@ -33,6 +33,50 @@ thread_local! {
     static OTHER_LIKE: Cell<usize> = const { Cell::new(0) };
 }
 
+/// The functions of `SQLite` 3.46 by their number of arguments (-1: any).
+const FUNCTIONS: [(i32, &str); 5] = [
+    (
+        -1,
+        "bm25 char coalesce concat concat_ws date datetime format highlight json_array \
+         json_extract json_insert json_object json_remove json_replace json_set \
+         jsonb_array jsonb_extract jsonb_insert jsonb_object jsonb_remove jsonb_replace \
+         jsonb_set julianday max min printf rtreecheck snippet strftime time unixepoch",
+    ),
+    (
+        0,
+        "changes count cume_dist current_date current_time current_timestamp dense_rank \
+         fts5_source_id last_insert_rowid percent_rank pi random rank row_number \
+         sqlite_source_id sqlite_version total_changes",
+    ),
+    (
+        1,
+        "abs acos acosh asin asinh atan atanh avg ceil ceiling cos cosh count degrees \
+         exp first_value floor fts3_tokenizer fts5 group_concat hex json \
+         json_array_length json_error_position json_group_array json_pretty json_quote \
+         json_type json_valid jsonb jsonb_group_array lag last_value lead length likely \
+         ln load_extension log log10 log2 lower ltrim matchinfo max min ntile \
+         octet_length offsets optimize quote radians randomblob round rtreedepth rtrim \
+         sign sin sinh soundex sqlite_compileoption_get sqlite_compileoption_used sqrt \
+         subtype sum tan tanh total trim trunc typeof unhex unicode unlikely upper \
+         zeroblob",
+    ),
+    (
+        2,
+        "-> ->> atan2 fts3_tokenizer glob group_concat ifnull instr json_array_length \
+         json_group_object json_patch json_pretty json_type json_valid \
+         jsonb_group_object jsonb_patch lag lead like likelihood load_extension log \
+         ltrim match matchinfo mod nth_value nullif pow power round rtreenode rtrim \
+         sqlite_log string_agg substr substring timediff trim unhex",
+    ),
+    (3, "iif lag lead like replace substr substring"),
+];
+
+/// Whether `SQLite` has a function `name` with just this number of arguments.
+fn is_sqlites(name: &str, argc: i32) -> bool {
+    let mut names = FUNCTIONS.iter().filter(|(n, _)| *n == argc);
+    names.any(|(_, all)| all.split(' ').any(|n| n.eq_ignore_ascii_case(name)))
+}
+
 /// What a connection has of its own.
 #[derive(Default)]
 pub(crate) struct Rules {
@@ -371,6 +415,16 @@ impl Rules {
 
     pub fn has_function(&self, name: &str) -> bool {
         self.functions.borrow().contains_key(name)
+    }
+
+    /// Whether `sqlite3FindFunction()` finds a function with just this number
+    /// of arguments: one of the application's, or one of `SQLite`'s unless
+    /// the application has one for any number.
+    pub fn finds(&self, name: &str, argc: i32) -> bool {
+        let functions = self.functions.borrow();
+        let own = functions.get(&name.to_ascii_lowercase());
+        let has = |count: i32| own.is_some_and(|all| all.iter().any(|(n, _)| *n == count));
+        has(argc) || (!has(-1) && is_sqlites(name, argc))
     }
 
     pub fn connection(&self) -> Option<Arc<tc::Connection>> {

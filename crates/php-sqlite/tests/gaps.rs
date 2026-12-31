@@ -78,6 +78,7 @@ gaps! {
     vacuum_into_without_rowid,
     case_sensitive_like,
     like_patterns,
+    functions_under_a_statement,
     empty_at_open,
     functions_replace_builtins,
     removed_file,
