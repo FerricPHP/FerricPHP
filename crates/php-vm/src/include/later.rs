@@ -154,22 +154,27 @@ impl Later {
     }
 }
 
+/// Whether the compiler puts the value of a constant (a class's name and its
+/// own) into the code, and one whose holders can be counted
+/// (`debug_zval_dump()`): the code has it from its compile on.
+pub(crate) type Held<'a> = &'a dyn Fn(&[u8], &[u8]) -> bool;
+
 /// Whether the body of the function `d`, declared at the top level, can wait.
-pub(crate) fn function_waits(d: &FunctionDecl) -> bool {
+pub(crate) fn function_waits(d: &FunctionDecl, held: Held<'_>) -> bool {
     d.attributes.is_empty()
         && !d.by_ref
         && signature_waits(&d.params, d.return_type.as_ref(), false)
-        && Body::of(d.return_type.as_ref(), d.is_generator, false).waits(&d.body)
+        && Body::of(held, d.return_type.as_ref(), d.is_generator, false).waits(&d.body)
 }
 
 /// Whether the body of the method `d` can wait.
-pub(crate) fn method_waits(d: &MethodDecl) -> bool {
+pub(crate) fn method_waits(d: &MethodDecl, held: Held<'_>) -> bool {
     d.attributes.is_empty()
         && !d.by_ref
         && signature_waits(&d.params, d.return_type.as_ref(), true)
-        && d.body
-            .as_deref()
-            .is_some_and(|body| Body::of(d.return_type.as_ref(), d.is_generator, true).waits(body))
+        && d.body.as_deref().is_some_and(|body| {
+            Body::of(held, d.return_type.as_ref(), d.is_generator, true).waits(body)
+        })
 }
 
 fn signature_waits(params: &[Param], returns: Option<&Type>, method: bool) -> bool {
@@ -222,7 +227,8 @@ const DEEP: u32 = 60;
 /// Looks through a body for what the compiler would refuse, report or note
 /// for its file. It knows what nearly all code consists of; for anything else
 /// the body is compiled at once.
-struct Body {
+struct Body<'a> {
+    held: Held<'a>,
     generator: bool,
     /// It is a method's: there is a class for `self`.
     method: bool,
@@ -231,8 +237,8 @@ struct Body {
     returns_value: bool,
 }
 
-impl Body {
-    fn of(returns: Option<&Type>, generator: bool, method: bool) -> Body {
+impl<'a> Body<'a> {
+    fn of(held: Held<'a>, returns: Option<&Type>, generator: bool, method: bool) -> Body<'a> {
         let named = |n: &[u8]| {
             returns.is_some_and(
                 |t| matches!(&t.kind, TypeKind::Named(x) if x.name.eq_ignore_ascii_case(n)),
@@ -240,6 +246,7 @@ impl Body {
         };
         let (void, never) = (named(b"void"), named(b"never"));
         Body {
+            held,
             generator,
             method,
             returns_nothing: generator || void || returns.is_none(),
@@ -359,7 +366,11 @@ impl Body {
             ExprKind::Const(n) => !n.name.eq_ignore_ascii_case(b"__COMPILER_HALT_OFFSET__"),
             ExprKind::MagicConst(m) => !matches!(m, MagicConst::Property),
             ExprKind::ClassConst { class, name } => {
-                self.class(class) && matches!(name, MemberName::Ident(_))
+                let MemberName::Ident(name) = name else {
+                    return false;
+                };
+                self.class(class)
+                    && !matches!(&**class, ClassRef::Name(c) if (self.held)(&c.name, &name.name))
             }
             ExprKind::ClassName(class) => self.class(class),
             ExprKind::Var(VarName::Name(n)) => n.name[..] == *b"this" || plain_variable(&n.name),

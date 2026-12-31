@@ -875,6 +875,8 @@ impl XmlParser {
             };
             stack.push(core::mem::replace(cur, element));
         }
+        // (An error that is next shows the place in the context's input.)
+        self.sync_input_position();
     }
 }
 

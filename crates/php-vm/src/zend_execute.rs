@@ -481,6 +481,22 @@ unsafe fn counted_return(ex: *mut ExecuteData, opline: *const ZendOp) -> u32 {
     }
 }
 
+/// Ends the counting of returns ([`count_returns`]) in an op array that is to
+/// be stored: what reads it back finds the bounds.
+pub(crate) fn settle_returns(oa: &OpArray) {
+    let counting = |o: &ZendOp| {
+        matches!(
+            o.opcode,
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE
+        ) && o.op2 > RETURN_BOUND
+    };
+    if oa.last_var <= RETURN_BOUND && oa.block.ops().iter().any(counting) {
+        // SAFETY: only this thread has an op array that still counts, and it
+        // is here, in no return op.
+        unsafe { bound_returns(oa) };
+    }
+}
+
 /// [`compute_return_live_rc_cv_end`] of a finished op array.
 ///
 /// # Safety

@@ -11,7 +11,7 @@
 //! in it, or that does not compile, goes the way of a file
 //! ([`super::Vm::op_include`]), which starts over and is the one that reports.
 
-use super::later::{function_waits, hand_over, method_waits, LeftOut};
+use super::later::{function_waits, hand_over, method_waits, Held, LeftOut};
 use crate::compiler::meta::DeclMeta;
 use crate::compiler::{CompileOptions, CompiledUnit};
 use crate::decl_builder::{build_fn_host, build_main_host, build_unit_from_decls, FnAst};
@@ -23,7 +23,7 @@ use php_runtime::ZStr;
 use std::rc::Rc;
 
 /// A class of properties and methods alone whose bodies can wait.
-fn plain_class(c: &ClassDecl) -> bool {
+fn plain_class(c: &ClassDecl, held: Held<'_>) -> bool {
     matches!(c.kind, ClassKind::Class | ClassKind::Interface)
         && c.attributes.is_empty()
         && c.name.is_some()
@@ -36,7 +36,7 @@ fn plain_class(c: &ClassDecl) -> bool {
             }
             ClassMemberKind::Method(m) => {
                 if m.body.is_some() {
-                    method_waits(m)
+                    method_waits(m, held)
                 } else {
                     m.attributes.is_empty()
                 }
@@ -46,14 +46,14 @@ fn plain_class(c: &ClassDecl) -> bool {
 }
 
 /// Whether nothing but functions and classes this file knows is in `program`.
-fn only_declares(program: &Program) -> bool {
+fn only_declares(program: &Program, held: Held<'_>) -> bool {
     !program.multibyte
         && program.warnings.is_empty()
         && program.halt_compiler_offset.is_none()
         && !program.statements.is_empty()
         && program.statements.iter().all(|s| match &s.kind {
-            StmtKind::Function(d) => function_waits(d),
-            StmtKind::Class(c) => plain_class(c),
+            StmtKind::Function(d) => function_waits(d, held),
+            StmtKind::Class(c) => plain_class(c, held),
             StmtKind::Nop => true,
             _ => false,
         })
@@ -125,10 +125,16 @@ impl Vm {
         file: &ZStr,
         line: u32,
     ) -> Option<Rc<CompiledUnit>> {
-        if !only_declares(program) {
+        let ready = self.ready(file, line, false);
+        let held = |class: &[u8], name: &[u8]| {
+            let class = class.to_ascii_lowercase();
+            (ready.env.class_const.as_ref())
+                .and_then(|value| (value.0)(&class, name, 0))
+                .is_some_and(|v| v.is_array())
+        };
+        if !only_declares(program, &held) {
             return None;
         }
-        let ready = self.ready(file, line, false);
         let options = declaration_options(&ready.env)?;
         let (class_table, alone) = (ready.class_table.clone(), ready.alone.clone());
         let mut meta = DeclMeta::new(program, Rc::from(src.as_bytes()), &options);

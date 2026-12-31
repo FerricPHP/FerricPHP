@@ -1,0 +1,26 @@
+array(2) packed refcount(5){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed refcount(8){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+array(2) packed refcount(8){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+string(4) "text" interned
+array(2) packed refcount(7){
+  [0]=>
+  int(9)
+  [1]=>
+  int(9)
+}
+Class "NotThere" not found

@@ -381,6 +381,7 @@ impl<'w> Encoder<'w> {
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
         }
+        crate::zend_execute::settle_returns(oa);
         // What the reader would refuse is refused here: the process that has
         // the image reads an op array long after it took the script, when it
         // can no longer compile it instead.

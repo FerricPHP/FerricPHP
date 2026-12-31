@@ -17,10 +17,14 @@ fn php(args: &[&str]) -> String {
 }
 
 fn as_php(name: &str) {
+    as_php_with(name, &["0", "1"]);
+}
+
+fn as_php_with(name: &str, opcache: &[&str]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/eval_code");
     let expected = std::fs::read(dir.join(format!("{name}.out"))).expect("the expected output");
     let script = dir.join(format!("{name}.php"));
-    for opcache in ["0", "1"] {
+    for opcache in opcache {
         let set = format!("opcache.enable_cli={opcache}");
         assert_eq!(
             php(&["-d", &set, script.to_str().expect("a path in UTF-8")]),
@@ -133,6 +137,13 @@ fn memory() {
 #[test]
 fn code_that_only_declares() {
     as_php("declares");
+}
+
+/// Who holds a class's constant array: code that names it does from its compile
+/// on, called or not. (With opcache the array is nobody's.)
+#[test]
+fn code_holds_the_arrays_it_names() {
+    as_php_with("held", &["0"]);
 }
 
 /// What the compiler reports of declarations is reported, once and with their
