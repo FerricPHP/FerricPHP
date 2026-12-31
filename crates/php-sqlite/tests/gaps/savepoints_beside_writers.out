@@ -25,6 +25,116 @@ waited
 commit
 select count(*) from t
   [7]
+-- so does what is several statements to us
+create virtual table r using rtree(id, x0, x1)
+create table c(a integer primary key)
+create trigger more after insert on c when new.a < 3 begin insert into c values(new.a + 1); end
+select * from r
+begin
+create virtual table n using rtree(id, x0, x1)
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+  ["n"]
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+create virtual table n using rtree(id, x0, x1)
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+  ["n"]
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+alter table r rename to s
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["s"]
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+alter table r rename to s
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["s"]
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+drop table r
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+drop table r
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+insert into c values(1)
+select count(*) from c
+  [2]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+insert into c values(1)
+select count(*) from c
+  [2]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+drop table r
+drop table c
 -- somebody commits after the savepoint
 begin
 savepoint trans2
@@ -34,12 +144,12 @@ insert into t values(4)
 release trans2
 commit
 select count(*) from t
-  [9]
+  [17]
 savepoint s
   other process:
     insert into t values(5)
 select count(*) from t
-  [10]
+  [18]
 release s
 begin
 savepoint s
@@ -87,7 +197,7 @@ release a
     pragma integrity_check
       ["ok"]
     select count(*) from t
-      [10]
+      [18]
 == wal
 create table t(a)
 insert into t values(1)
@@ -115,6 +225,116 @@ waited
 commit
 select count(*) from t
   [7]
+-- so does what is several statements to us
+create virtual table r using rtree(id, x0, x1)
+create table c(a integer primary key)
+create trigger more after insert on c when new.a < 3 begin insert into c values(new.a + 1); end
+select * from r
+begin
+create virtual table n using rtree(id, x0, x1)
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+  ["n"]
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+create virtual table n using rtree(id, x0, x1)
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+  ["n"]
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+alter table r rename to s
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["s"]
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+alter table r rename to s
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["s"]
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+drop table r
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+drop table r
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+insert into c values(1)
+select count(*) from c
+  [2]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+rollback
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+select * from r
+begin
+savepoint a
+insert into c values(1)
+select count(*) from c
+  [2]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+rollback to a
+commit
+select count(*) from c
+  [0]
+select name from sqlite_schema where sql like 'create virtual%'
+  ["r"]
+drop table r
+drop table c
 -- somebody commits after the savepoint
 begin
 savepoint trans2
@@ -124,12 +344,12 @@ insert into t values(4)
 release trans2
 commit
 select count(*) from t
-  [9]
+  [17]
 savepoint s
   other process:
     insert into t values(5)
 select count(*) from t
-  [10]
+  [18]
 release s
 begin
 savepoint s
@@ -177,4 +397,4 @@ release a
     pragma integrity_check
       ["ok"]
     select count(*) from t
-      [10]
+      [18]

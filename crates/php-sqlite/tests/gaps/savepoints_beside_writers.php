@@ -23,6 +23,22 @@ foreach (['delete', 'wal'] as $mode) {
         pclose($p);
         ask($d, $steps[0] == 'begin' ? 'commit' : 'release a', 'select count(*) from t');
     }
+    echo "-- so does what is several statements to us\n";
+    ask($d, 'create virtual table r using rtree(id, x0, x1)', 'create table c(a integer primary key)', 'create trigger more after insert on c when new.a < 3 begin insert into c values(new.a + 1); end');
+    foreach (['create virtual table n using rtree(id, x0, x1)', 'alter table r rename to s', 'drop table r', 'insert into c values(1)'] as $n => $sql) {
+        foreach ([['begin'], ['begin', 'savepoint a']] as $k => $steps) {
+            // (Before the table is used SQLite has to read it, and who reads doesn't wait.)
+            ask($d, 'select * from r', ...$steps);
+            writer($f, "$f.several$n$k");
+            ask($d, $sql);
+            pclose($p);
+            ask($d, 'select count(*) from c', "select name from sqlite_schema where sql like 'create virtual%'", $k ? 'rollback to a' : 'rollback');
+            if ($k) ask($d, 'commit');
+            ask($d, 'select count(*) from c', "select name from sqlite_schema where sql like 'create virtual%'");
+        }
+    }
+    ask($d, 'drop table r', 'drop table c');
+
     echo "-- somebody commits after the savepoint\n";
     ask($d, 'begin', 'savepoint trans2');
     process($f, 'insert into t values(3)');
