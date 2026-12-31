@@ -1510,7 +1510,7 @@ struct ObjectStore {
     /// php-src the nested object is destructed and freed inside
     /// `zend_object_std_dtor` of the outer one, before the outer handle
     /// goes on the free list, so the outer handle is reused first.
-    followers: HashMap<u32, Vec<u32>>,
+    followers: crate::builtins::serial::AddrMap<Vec<u32>>,
 }
 
 impl Default for ObjectStore {
@@ -1519,7 +1519,7 @@ impl Default for ObjectStore {
             objects: Vec::with_capacity(STORE_INITIAL),
             free_head: 0,
             no_reuse: false,
-            followers: HashMap::new(),
+            followers: HashMap::default(),
         }
     }
 }
@@ -1636,10 +1636,10 @@ impl ObjectStore {
         let waiting = if self.followers.is_empty() {
             None
         } else {
-            self.followers.remove(&handle)
+            self.followers.remove(&(handle as usize))
         };
         if let Some(a) = anchor {
-            let dst = self.followers.entry(a).or_default();
+            let dst = self.followers.entry(a as usize).or_default();
             dst.push(handle);
             if let Some(w) = waiting {
                 dst.extend(w);
@@ -3020,7 +3020,7 @@ pub fn release_deferred_handles(handle: u32) {
             if s.followers.is_empty() {
                 return;
             }
-            if let Some(w) = s.followers.remove(&handle) {
+            if let Some(w) = s.followers.remove(&(handle as usize)) {
                 for h in w {
                     s.push_free(h);
                 }
