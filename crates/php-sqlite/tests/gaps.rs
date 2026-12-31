@@ -76,6 +76,13 @@ gaps! {
     made_without_rowid,
     tables_changed_by_another,
     vacuum_into_without_rowid,
+    vacuum_copies_the_trees,
+    #[ignore = "needs the engine to copy whole trees"]
+    rowids_after_vacuum,
+    #[ignore = "needs the engine to copy whole trees"]
+    insert_select_star,
+    #[ignore = "needs the engine to copy whole trees"]
+    not_indexed_without_rowid,
     case_sensitive_like,
     like_patterns,
     functions_under_a_statement,
@@ -85,6 +92,8 @@ gaps! {
     killed_process,
     damaged_pages,
     missing_page_in_transaction,
+    #[ignore = "needs the engine to copy whole trees"]
+    damaged_copies,
     index_without_row,
     attach_read_only,
     open_after_read_only,
