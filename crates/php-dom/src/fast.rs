@@ -61,7 +61,12 @@ impl Node {
     /// The built-in class of a bound handle follows from its node, so the
     /// node's type says which properties the object has. The value is new
     /// at each read, as in C, and a node's handle is the one it has.
+    ///
+    /// (Inlined, for a caller with a constant name to be left with that
+    /// property's read alone.)
     #[must_use]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     pub fn read_property_fast(&self, name: &[u8]) -> Option<DomValue> {
         let n = self.n()?;
         let t = n.t();

@@ -11,7 +11,7 @@ use php_dom::lists::Offset;
 use php_dom::{DomResult, DomValue, Node};
 use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
-use php_vm::ext::{ClassHooks, DimensionCtx, NativeIterator, PropCtx, VmResult};
+use php_vm::ext::{ClassHooks, DimensionCtx, DirectRead, NativeIterator, PropCtx, VmResult};
 use php_vm::func::flags;
 use php_vm::object::{class_of, data, display_name, internal, set_internal};
 use php_vm::Vm;
@@ -160,20 +160,80 @@ pub(crate) fn invalid_state(vm: &mut Vm) -> php_vm::ext::Throw {
 /// of a list or map: the library read alone, without the object's class
 /// name for an error and the diagnostics' queue. No PHP code runs in it,
 /// so the object's state may stay borrowed.
-fn read_fast(o: &Obj, name: &ZStr) -> Option<DomValue> {
+#[inline]
+fn read_fast(o: &Obj, name: &[u8]) -> Option<DomValue> {
     internal::<DomState, _>(o, |s| match s.obj.as_ref()? {
-        DomObject::Node(n) => n.read_property_fast(name.as_bytes()),
-        DomObject::NodeList(l) if name.as_bytes() == b"length" => Some(DomValue::Int(l.length())),
-        DomObject::NamedNodeMap(m) if name.as_bytes() == b"length" => {
-            Some(DomValue::Int(m.length()))
-        }
+        DomObject::Node(n) => n.read_property_fast(name),
+        DomObject::NodeList(l) if name == b"length" => Some(DomValue::Int(l.length())),
+        DomObject::NamedNodeMap(m) if name == b"length" => Some(DomValue::Int(m.length())),
         _ => None,
     })
     .flatten()
 }
 
+/// The properties [`read_direct`] reads.
+const DIRECT_NAMES: [&[u8]; 22] = [
+    b"nodeType",
+    b"nodeName",
+    b"nodeValue",
+    b"textContent",
+    b"tagName",
+    b"data",
+    b"value",
+    b"name",
+    b"localName",
+    b"namespaceURI",
+    b"parentNode",
+    b"parentElement",
+    b"firstChild",
+    b"lastChild",
+    b"previousSibling",
+    b"nextSibling",
+    b"previousElementSibling",
+    b"nextElementSibling",
+    b"firstElementChild",
+    b"ownerDocument",
+    b"documentElement",
+    b"length",
+];
+
+/// [`read_property`] of the property `DIRECT_NAMES[P]` alone, where that is
+/// [`read_fast`]'s.
+fn read_direct<const P: usize>(vm: &mut Vm, o: &Obj) -> VmResult<Option<Value>> {
+    match read_fast(o, const { DIRECT_NAMES[P] }) {
+        Some(v) => to_value(vm, v).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// [`read_direct`] of each name.
+const DIRECT_READS: &[(&[u8], DirectRead)] = &[
+    (DIRECT_NAMES[0], read_direct::<0>),
+    (DIRECT_NAMES[1], read_direct::<1>),
+    (DIRECT_NAMES[2], read_direct::<2>),
+    (DIRECT_NAMES[3], read_direct::<3>),
+    (DIRECT_NAMES[4], read_direct::<4>),
+    (DIRECT_NAMES[5], read_direct::<5>),
+    (DIRECT_NAMES[6], read_direct::<6>),
+    (DIRECT_NAMES[7], read_direct::<7>),
+    (DIRECT_NAMES[8], read_direct::<8>),
+    (DIRECT_NAMES[9], read_direct::<9>),
+    (DIRECT_NAMES[10], read_direct::<10>),
+    (DIRECT_NAMES[11], read_direct::<11>),
+    (DIRECT_NAMES[12], read_direct::<12>),
+    (DIRECT_NAMES[13], read_direct::<13>),
+    (DIRECT_NAMES[14], read_direct::<14>),
+    (DIRECT_NAMES[15], read_direct::<15>),
+    (DIRECT_NAMES[16], read_direct::<16>),
+    (DIRECT_NAMES[17], read_direct::<17>),
+    (DIRECT_NAMES[18], read_direct::<18>),
+    (DIRECT_NAMES[19], read_direct::<19>),
+    (DIRECT_NAMES[20], read_direct::<20>),
+    (DIRECT_NAMES[21], read_direct::<21>),
+];
+
 fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
-    if let Some(v) = read_fast(o, name) {
+    if let Some(v) = read_fast(o, name.as_bytes()) {
         return to_value(vm, v).map(Some);
     }
     let Some(d) = dom_object(o) else {
@@ -579,6 +639,7 @@ pub(crate) fn object_hooks() -> ClassHooks {
         clone: Some(clone),
         properties_for: Some(properties_for),
         read_property: Some(read_property),
+        direct_reads: Some(DIRECT_READS),
         write_property: Some(write_property),
         has_property: Some(has_property),
         unset_property: Some(unset_property),

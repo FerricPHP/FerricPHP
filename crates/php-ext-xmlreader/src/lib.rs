@@ -29,8 +29,8 @@ use php_ext_streams::res::{cell_of, StreamCell};
 use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Resource, Value, ZArray, ZStr};
 use php_vm::class::Class;
 use php_vm::ext::{
-    acc, class_flags, Args, ClassBuilder, ClassHooks, Extension, ModuleBuilder, PropCtx, Throw,
-    VmResult,
+    acc, class_flags, Args, ClassBuilder, ClassHooks, DirectRead, Extension, ModuleBuilder,
+    PropCtx, Throw, VmResult,
 };
 use php_vm::func::flags;
 use php_vm::object::{class_of, data};
@@ -160,6 +160,37 @@ fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
     }
 }
 
+/// [`read_property`] of the property `Property::ALL[P]` alone; an error is
+/// its to throw.
+#[allow(clippy::unnecessary_wraps)] // the signature is `DirectRead`'s
+fn read_direct<const P: usize>(_: &mut Vm, o: &Obj) -> VmResult<Option<Value>> {
+    let read = php_vm::object::internal::<StateRef, _>(o, |s| {
+        s.borrow()
+            .reader
+            .read_property_as(Property::ALL[P], made)
+            .ok()
+    });
+    Ok(read.flatten().map(prop_value))
+}
+
+/// The properties by name, in the order of [`Property::ALL`].
+const DIRECT_READS: &[(&[u8], DirectRead)] = &[
+    (b"attributeCount", read_direct::<0>),
+    (b"baseURI", read_direct::<1>),
+    (b"depth", read_direct::<2>),
+    (b"hasAttributes", read_direct::<3>),
+    (b"hasValue", read_direct::<4>),
+    (b"isDefault", read_direct::<5>),
+    (b"isEmptyElement", read_direct::<6>),
+    (b"localName", read_direct::<7>),
+    (b"name", read_direct::<8>),
+    (b"namespaceURI", read_direct::<9>),
+    (b"nodeType", read_direct::<10>),
+    (b"prefix", read_direct::<11>),
+    (b"value", read_direct::<12>),
+    (b"xmlLang", read_direct::<13>),
+];
+
 /// The class name as `%pS` prints it: in full, so an anonymous class keeps
 /// its NUL byte and the file and line after it.
 fn full_class_name(o: &Obj) -> String {
@@ -269,6 +300,7 @@ fn hooks() -> ClassHooks {
         create: Some(create),
         properties_for: Some(properties_for),
         read_property: Some(read_property),
+        direct_reads: Some(DIRECT_READS),
         write_property: Some(write_property),
         has_property: Some(has_property),
         unset_property: Some(unset_property),
@@ -705,6 +737,12 @@ mod tests {
         assert_eq!(mangle(flags::PUBLIC, &c, &n).as_bytes(), b"p");
         assert_eq!(mangle(flags::PROTECTED, &c, &n).as_bytes(), b"\0*\0p");
         assert_eq!(mangle(flags::PRIVATE, &c, &n).as_bytes(), b"\0C\0p");
+    }
+
+    #[test]
+    fn direct_reads_are_in_the_order_of_the_properties() {
+        let names = DIRECT_READS.iter().map(|(n, _)| *n);
+        assert!(names.eq(Property::ALL.iter().map(|p| p.name().as_bytes())));
     }
 
     #[test]
