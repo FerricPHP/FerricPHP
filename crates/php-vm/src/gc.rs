@@ -61,6 +61,7 @@ mod traverse;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use dtor_fiber::forget_dtor_fiber;
 pub use traverse::{register_traverse, register_traverse_with, GcTraverse, GcVisitor};
 
 use crate::object::{oflags, ObjectData};
@@ -1942,6 +1943,7 @@ fn renumber_positions(s: &mut GcState) {
 /// Resets the collector for a new request (`gc_reset`), with
 /// `zend.enable_gc` as given.
 pub(crate) fn request_startup(enable: bool) {
+    forget_dtor_fiber();
     // No array stays marked as buffered into the next request.
     php_runtime::ref_roots::clear_arrays();
     with_state(|s| {

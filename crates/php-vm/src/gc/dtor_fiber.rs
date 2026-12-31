@@ -1,153 +1,186 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_gc.c. Similarity metric to original: 10%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: David Wang <planetbeing@gmail.com>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Destructors of garbage run inside a fiber (`gc_call_destructors_in_fiber`,
-//! `gc_destructor_fiber`).
+//! `Zend/zend_gc.c`), so a destructor may suspend without suspending the
+//! collection.
 //!
-//! When the collector runs while a fiber is active, a destructor may call
-//! `Fiber::suspend()`. php-src therefore runs the destructors in a fiber of
-//! its own: if a destructor suspends it, that fiber is abandoned (whoever
-//! resumes it later finishes that one destructor) and a new fiber continues
-//! with the remaining ones.
+//! The collector makes that fiber for the first run inside a fiber that has a
+//! destructor to call, and keeps it (`GC_G(dtor_fiber)`): between two runs it
+//! is suspended, and a later one resumes it. A destructor that suspends it
+//! takes it from the collector: whoever has a handle may resume it, and the
+//! remaining destructors get a new one, which is the one kept from then on.
+//! What is kept at the end of the request is unwound with the other fibers.
 
+use crate::fiber::FiberState;
 use crate::func::Args;
 use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::{Obj, Value};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
-/// The destructor queue shared with the destructor fiber.
+/// The collector's part of `zend_gc_globals` for destructors in a fiber.
 #[derive(Default)]
-struct Queue {
-    dtors: Vec<php_runtime::ObjWeak>,
+struct State {
+    /// `dtor_fiber`: the fiber the collector owns.
+    fiber: Option<Obj>,
+    /// Tells it from the fibers it owned before: the number of the fiber
+    /// made last, 0 when none is owned.
+    owned: u64,
+    /// How many were made.
+    made: u64,
+    /// `dtor_fiber_running`: it calls destructors (or was suspended by one).
+    running: bool,
+    /// The objects to destruct in this run, and how many of them were come to
+    /// (`dtor_idx`, `dtor_end`).
+    objects: Vec<php_runtime::ObjWeak>,
     next: usize,
-    /// Generation of the fiber currently owned by the collector.
-    owner: u64,
-    /// All destructors have been called.
-    done: bool,
+    /// What the destructors threw.
     err: Option<Throw>,
+    /// See [`Vm::gc_destruct_one`].
     zombies: Vec<Obj>,
 }
 
 thread_local! {
-    static QUEUE: RefCell<Queue> = RefCell::new(Queue::default());
-    static GENERATION: Cell<u64> = const { Cell::new(0) };
-    /// Generation handed to the fiber being started.
-    static STARTING: Cell<u64> = const { Cell::new(0) };
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
 /// The name the function has in backtraces.
 const FN_NAME: &str = "gc_destructor_fiber";
 
+/// The fiber is not the collector's any more.
+fn disown() -> Option<Obj> {
+    state(|s| {
+        s.owned = 0;
+        s.fiber.take()
+    })
+}
+
+/// Lets go of the kept fiber once the destructors of a request have run
+/// (`gc_reset`; it was unwound with them, unless a fatal error skipped them).
+pub(crate) fn forget_dtor_fiber() {
+    drop(disown());
+}
+
 /// The body of a destructor fiber (`ZEND_FUNCTION(gc_destructor_fiber)`).
 fn gc_destructor_fiber(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    let me = STARTING.with(Cell::get);
+    let me = state(|s| s.owned);
     loop {
-        let next = QUEUE.with(|q| {
-            let mut q = q.borrow_mut();
-            if q.owner != me {
-                return None;
-            }
-            let w = q.dtors.get(q.next).cloned();
-            if w.is_some() {
-                q.next += 1;
-            } else {
-                q.done = true;
-            }
+        state(|s| s.running = true);
+        while let Some(w) = state(|s| {
+            let w = s.objects.get(s.next).cloned();
+            s.next += usize::from(w.is_some());
             w
-        });
-        let Some(w) = next else {
-            return Ok(Value::Null);
-        };
-        let mut err = QUEUE.with(|q| q.borrow_mut().err.take());
-        let r = vm.gc_destruct_one(&w, &mut err);
-        // A destructor that suspended this fiber may finish long after the
-        // collection; its outcome then belongs to whoever resumed it.
-        let still_owned = QUEUE.with(|q| q.borrow().owner == me);
-        if !still_owned {
-            return match (r, err) {
-                (Err(e), _) | (Ok(_), Some(e)) => Err(e),
-                (Ok(_), None) => Ok(Value::Null),
-            };
+        }) {
+            let mut err = state(|s| s.err.take());
+            let r = vm.gc_destruct_one(&w, &mut err);
+            // Suspended by the destructor and resumed since (the run it was
+            // called in may be over long ago): the outcome is of whoever
+            // resumed it.
+            if state(|s| s.owned) != me {
+                return match (r, err) {
+                    (Err(e), _) | (Ok(_), Some(e)) => Err(e),
+                    (Ok(_), None) => Ok(Value::Null),
+                };
+            }
+            state(|s| s.err = err);
+            let zombie = r?;
+            state(|s| s.zombies.extend(zombie));
         }
-        let zombie = r?;
-        QUEUE.with(|q| {
-            let mut q = q.borrow_mut();
-            q.err = err;
-            q.zombies.extend(zombie);
-        });
+        // All were called: until the next run.
+        state(|s| s.running = false);
+        if let Err(e) = vm.fiber_suspend_internal() {
+            // Destroyed at the end of the request (`ZEND_FIBER_FLAG_DESTROYED`).
+            if state(|s| s.owned) == me {
+                if let Some(o) = disown() {
+                    super::possible_root_obj(&o);
+                }
+            }
+            return Err(e);
+        }
     }
 }
 
 impl Vm {
-    /// Starts destructor fibers until every destructor of `dtors` has been
-    /// called (or handed to a suspended fiber).
+    /// Calls the destructors of `dtors` in the collector's fiber, and in others
+    /// if some suspend it.
     pub(super) fn gc_call_destructors_in_fiber(
         &mut self,
         dtors: &[php_runtime::ObjWeak],
         err: &mut Option<Throw>,
         zombies: &mut Vec<Obj>,
     ) -> VmResult<()> {
-        let saved = QUEUE.with(|q| {
-            std::mem::replace(
-                &mut *q.borrow_mut(),
-                Queue {
-                    dtors: dtors.to_vec(),
-                    err: err.take(),
-                    ..Queue::default()
-                },
-            )
+        state(|s| {
+            s.objects = dtors.to_vec();
+            s.next = 0;
+            s.err = err.take();
         });
         let r = self.gc_run_destructor_fibers();
-        let q = QUEUE.with(|q| std::mem::replace(&mut *q.borrow_mut(), saved));
-        *err = q.err;
-        zombies.extend(q.zombies);
+        if r.is_err() {
+            // An exit or a fatal error ended it.
+            forget_dtor_fiber();
+        }
+        let (e, z) = state(|s| {
+            s.objects = Vec::new();
+            s.next = 0;
+            (s.err.take(), std::mem::take(&mut s.zombies))
+        });
+        *err = e;
+        zombies.extend(z);
         r
     }
 
     fn gc_run_destructor_fibers(&mut self) -> VmResult<()> {
-        let Some(cls) = self.find_class(b"Fiber") else {
-            return Ok(());
-        };
-        loop {
-            let generation = GENERATION.with(|g| {
-                g.set(g.get() + 1);
-                g.get()
-            });
-            QUEUE.with(|q| q.borrow_mut().owner = generation);
-            // The function is reachable only through this fiber.
-            let lc = crate::builtins::reg_dynamic(
-                self,
-                &format!("{FN_NAME}(): void"),
-                gc_destructor_fiber,
-            );
-            let fiber = self.new_object_with_args(&cls, vec![Value::string(FN_NAME)]);
-            self.functions.remove(&lc);
-            crate::func::bump_func_table_version();
-            self.internal_fn_gen += 1;
-            let fiber = fiber?;
-            STARTING.with(|s| s.set(generation));
-            // `zend_fiber_start`, not `Fiber->start()`: the destructors'
-            // backtraces continue with the frame that ran the collection.
-            self.fiber_start_internal(&fiber)?;
-            let done = QUEUE.with(|q| {
-                let mut q = q.borrow_mut();
-                if !q.done {
-                    // A destructor suspended the fiber: abandon it.
-                    q.owner = 0;
-                }
-                q.done
-            });
-            if done {
-                return Ok(());
-            }
-            // `zend_object_release(&fiber->std)`: unless the application
-            // kept it, the abandoned fiber is destroyed now, before the next
-            // one starts; what its unwinding throws is remembered with the
-            // destructors' exceptions (`remember_prev_exception`).
-            drop(fiber);
+        // (One that was ended by a handle to it is of no use.)
+        let kept = state(|s| s.fiber.clone())
+            .filter(|f| crate::fiber::state_of(f) == FiberState::Suspended);
+        if let Some(fiber) = kept {
+            self.fiber_resume_internal(&fiber)?;
+        } else {
+            self.gc_create_destructor_fiber()?;
+        }
+        while state(|s| s.running) {
+            // Suspended by a destructor. `zend_object_release(&fiber->std)`:
+            // unless the application kept it, the abandoned fiber is destroyed
+            // now, before the next one starts; what its unwinding throws is
+            // remembered with the destructors' exceptions
+            // (`remember_prev_exception`).
+            drop(disown());
             if let Err(e) = self.run_pending_destructors() {
                 remember_exception(e)?;
             }
+            self.gc_create_destructor_fiber()?;
         }
+        Ok(())
+    }
+
+    /// `gc_create_destructor_fiber`: makes the collector's fiber and starts it.
+    fn gc_create_destructor_fiber(&mut self) -> VmResult<()> {
+        let Some(cls) = self.find_class(b"Fiber") else {
+            return Ok(());
+        };
+        // The function is reachable only through this fiber.
+        let lc =
+            crate::builtins::reg_dynamic(self, &format!("{FN_NAME}(): void"), gc_destructor_fiber);
+        let fiber = self.new_object_with_args(&cls, vec![Value::string(FN_NAME)]);
+        self.functions.remove(&lc);
+        crate::func::bump_func_table_version();
+        self.internal_fn_gen += 1;
+        let fiber = fiber?;
+        state(|s| {
+            s.made += 1;
+            s.owned = s.made;
+            s.running = false;
+            s.fiber = Some(fiber.clone());
+        });
+        // `zend_fiber_start`, not `Fiber->start()`: the destructors'
+        // backtraces continue with the frame that ran the collection.
+        self.fiber_start_internal(&fiber).map(|_| ())
     }
 }
 
@@ -158,12 +191,9 @@ fn remember_exception(e: Throw) -> VmResult<()> {
     let Throw::Exception(new) = e else {
         return Err(e);
     };
-    QUEUE.with(|q| {
-        let mut q = q.borrow_mut();
-        if let Some(Throw::Exception(old)) = &q.err {
-            crate::exceptions::chain_previous(&new, old);
-        }
-        q.err = Some(Throw::Exception(new));
-    });
+    if let Some(Throw::Exception(old)) = state(|s| s.err.take()) {
+        crate::exceptions::chain_previous(&new, &old);
+    }
+    state(|s| s.err = Some(Throw::Exception(new)));
     Ok(())
 }

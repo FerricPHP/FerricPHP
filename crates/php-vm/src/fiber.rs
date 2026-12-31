@@ -806,6 +806,30 @@ impl Vm {
         r
     }
 
+    /// `zend_fiber_resume` called by the engine, as [`Self::fiber_start_internal`]
+    /// is: resumes `fiber`, which is suspended.
+    pub(crate) fn fiber_resume_internal(&mut self, fiber: &Obj) -> VmResult<Value> {
+        let bottom = self.hidden_frame(BOTTOM_FRAME);
+        self.frames.push(bottom);
+        let depth = self.frames.len();
+        let r = self.fiber_switch_in(fiber, Ok(Value::Null));
+        self.frames.truncate(depth - 1);
+        r
+    }
+
+    /// `zend_fiber_suspend` called by the engine: suspends the running fiber,
+    /// whose own function calls it.
+    ///
+    /// # Errors
+    /// The graceful exit when the fiber is destroyed, or what
+    /// `Fiber->throw()` threw into it.
+    pub(crate) fn fiber_suspend_internal(&mut self) -> VmResult<()> {
+        match innermost(self, FiberKind::Fiber) {
+            Some(i) => switch_out(self, i, Value::Null, FiberKind::Fiber).map(|_| ()),
+            None => Err(self.fiber_error("Cannot suspend outside of a fiber")),
+        }
+    }
+
     /// Creates the native stack of a fiber about to start.
     fn fiber_create_context(
         &mut self,
@@ -972,7 +996,7 @@ fn fiber_body(vm: &mut Vm, s: Suspender, call: PendingCall) {
     }
 }
 
-fn state_of(o: &Obj) -> FiberState {
+pub(crate) fn state_of(o: &Obj) -> FiberState {
     with(o, |d| d.state).unwrap_or(FiberState::Init)
 }
 
@@ -1103,11 +1127,17 @@ fn suspend_innermost(vm: &mut Vm, v: Value, kind: FiberKind) -> VmResult<Value> 
     let Some(index) = innermost(vm, kind) else {
         return Err(vm.fiber_error("Cannot suspend outside of a fiber"));
     };
-    let fiber = vm.fibers[index].clone();
-    if kind == FiberKind::Fiber && with(&fiber, |d| d.destroyed).unwrap_or(false) {
+    if kind == FiberKind::Fiber && with(&vm.fibers[index], |d| d.destroyed).unwrap_or(false) {
         return Err(vm.fiber_error("Cannot suspend in a force-closed fiber"));
     }
     check_switch(vm)?;
+    switch_out(vm, index, v, kind)
+}
+
+/// `zend_fiber_suspend_internal`: suspends the running fiber `index` of
+/// `kind`, passing `v`; returns what it is resumed with.
+fn switch_out(vm: &mut Vm, index: usize, v: Value, kind: FiberKind) -> VmResult<Value> {
+    let fiber = vm.fibers[index].clone();
     if php_runtime::hint::unexpected(vm.observer.enabled) {
         // `zend_fiber_suspend_internal` clears `caller` before switching.
         let from = context_of(&fiber, None);
