@@ -3044,6 +3044,7 @@ fn place_of(image: &[u8]) -> Option<Place> {
                         .get()
                         .is_some_and(|s| s.binary_search(&at).is_ok())
             },
+            numbers: |count| SHM.get()?.numbers(count),
         }),
     })
 }

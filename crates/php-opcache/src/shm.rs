@@ -432,6 +432,8 @@ struct Globals {
     blocks: u64,
     block_slots: u32,
     num_blocks: AtomicU32,
+    /// The next of [`Shm::numbers`]; a restart does not set it back.
+    next_number: AtomicU32,
     /// The processes [`Shm::forked`] was told of, or 0.
     children: [AtomicI32; 64],
     /// Counts the changes of what a key leads to ([`Shm::changes`]).
@@ -783,6 +785,7 @@ impl Shm {
                 blocks: blocks as u64,
                 block_slots,
                 num_blocks: AtomicU32::new(0),
+                next_number: AtomicU32::new(1 << 31),
                 children: [const { AtomicI32::new(0) }; 64],
                 changes: AtomicU64::new(0),
                 preload: AtomicUsize::new(0),
@@ -1791,6 +1794,21 @@ impl Shm {
         Some(block)
     }
 
+    /// The first of `count` numbers in a row, from 2^31 on, none of which any
+    /// process is ever given again; `None` when they are used up.
+    pub fn numbers(&self, count: u32) -> Option<u32> {
+        let next = |at: u32| at.checked_add(count).filter(|&end| end < u32::MAX);
+        let numbers = &self.g().next_number;
+        let mut at = numbers.load(Ordering::Relaxed);
+        loop {
+            match numbers.compare_exchange_weak(at, next(at)?, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(first) => return Some(first),
+                Err(now) => at = now,
+            }
+        }
+    }
+
     /// Debug builds: nothing may read what a restart gives up, so it is no
     /// longer what it was.
     #[cfg(debug_assertions)]
@@ -2598,11 +2616,14 @@ mod tests {
             .share_block(0, key + 1, region / 4 * 3, &mut |_| panic!("no room"))
             .is_none());
         assert_eq!(shm.num_blocks(), 1);
+        assert_eq!(shm.numbers(5), Some(1 << 31));
         shm.schedule_restart(RestartReason::User, 1000, 0, &mut |_| {});
         assert!(matches!(
             shm.restart_if_pending(1001, 1001, 0, &mut |_| {}),
             Ok(Some(RestartReason::User))
         ));
+        assert_eq!(shm.numbers(0), Some((1 << 31) + 5));
+        assert_eq!(shm.numbers(u32::MAX / 2), None);
         assert!(shm.find_block(key).is_none());
         assert_eq!(shm.num_blocks(), 0);
         // One who still reads what the restart gave up shares nothing.

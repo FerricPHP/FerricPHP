@@ -1290,6 +1290,79 @@ fn built_in_functions_are_ready_before_the_fork() {
     assert!(kb.len() == 2 && kb[0] < 1000, "{got} KB of its own");
 }
 
+/// The parameters of functions are read where the segment has them: what a
+/// worker needs of its own for a function does not grow with them.
+#[test]
+fn parameters_are_not_a_workers_own() {
+    let fpm = Fpm::start("params", &LATE_INI);
+    let functions = |params: &str, ret: &str| -> String {
+        let one = |i| format!("function f{i}({params}){ret} {{}}\n");
+        "<?php\n".to_owned() + &(0..3000).map(one).collect::<String>()
+    };
+    let six = "int $one = 1, ?string $two = null, array $three = [], ?Some\\Name $four = null, Other\\Name|bool $five = false, string $six = 'a default'";
+    let libs = [
+        ("none.php", functions("", "")),
+        ("six.php", functions(six, ": ?Third\\Name")),
+    ];
+    let mut own = Vec::new();
+    for (name, text) in &libs {
+        fpm.write(name, text);
+        let main = fpm.write(
+            &format!("main-{name}"),
+            &format!(
+                "<?php function own() {{
+                    // (Not `Private_Dirty`: the segment's pages count as the only worker's.)
+                    $s = file_get_contents('/proc/self/smaps_rollup');
+                    return (int) trim(substr($s, strpos($s, 'Anonymous:') + 10, 20));
+                }}
+                $before = own(); include '{name}'; echo own() - $before;"
+            ),
+        );
+        // (The first one compiles the scripts, the second one shares the lists.)
+        for _ in 0..2 {
+            fpm.get(&main, &[]);
+            fpm.next_worker();
+        }
+        own.push(fpm.get(&main, &[]).parse::<i64>().expect("KB"));
+    }
+    assert!(own[1] - own[0] < 700, "{own:?} KB of its own");
+}
+
+/// After a restart another function's type lies where one was that took
+/// objects of a class; it takes those of the class it names.
+#[test]
+fn types_at_the_address_of_another_after_a_restart() {
+    let fpm = Fpm::start("types", &LATE_INI);
+    let script = |ty: &str| {
+        format!(
+            "<?php class P {{}} class Q {{}} class_alias('P', 'Other');
+            function f({ty} $x, $of = 'a default value'): string {{ return get_class($x); }}
+            if (empty($_SERVER['QUERY_STRING'])) exit('made');
+            for ($i = 0; $i < 4; $i++) {{
+                foreach ([new P, new Q] as $o) {{
+                    try {{ echo f($o); }} catch (TypeError) {{ echo '-'; }}
+                }}
+            }}"
+        )
+    };
+    let reset = fpm.write("reset.php", "<?php echo json_encode(opcache_reset());");
+    let scripts = [
+        (script("P"), "P-P-P-P-"),
+        (script("Q"), "-Q-Q-Q-Q"),
+        (script("P|Q"), "PQPQPQPQ"),
+        (script("Other"), "P-P-P-P-"),
+    ];
+    for (i, (text, want)) in scripts.iter().cycle().take(12).enumerate() {
+        let main = fpm.write("main.php", text);
+        assert_eq!(fpm.get(&main, &[]), "made");
+        for _ in 0..3 {
+            let got = fpm.get(&main, &[("QUERY_STRING", "ask")]);
+            assert_eq!(got, *want, "script {i}");
+        }
+        assert_eq!(fpm.get(&reset, &[]), "true");
+    }
+}
+
 /// After a restart another script's constant array lies where one was that
 /// `in_array()` was asked about, of the same length and with the same ends:
 /// what was found out about the first one is not said of it.

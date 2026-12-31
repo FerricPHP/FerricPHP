@@ -73,6 +73,35 @@ impl<T> Few<T> {
         unsafe { std::slice::from_raw_parts(head.add(1).cast::<T>(), (*head).len) }
     }
 
+    /// The bytes a list of `len` elements takes in memory.
+    pub(crate) fn size(len: usize) -> usize {
+        Self::layout(len).size()
+    }
+
+    /// The list of `elements` at `to`, which is not counted.
+    ///
+    /// # Safety
+    /// [`size`](Self::size) bytes can be written there, 8-byte aligned. They
+    /// stay as they are for as long as the result or a copy of it is looked
+    /// at. (It may be dropped after that.)
+    pub(crate) unsafe fn write_to(
+        to: NonNull<u8>,
+        elements: impl ExactSizeIterator<Item = T>,
+    ) -> Self {
+        let head = to.cast::<Head>();
+        let most = elements.len();
+        let mut len = 0;
+        for element in elements.take(most) {
+            // SAFETY: one of `most` places after the head.
+            unsafe { head.add(1).cast::<T>().add(len).write(element) };
+            len += 1;
+        }
+        let holders = Cell::new(1);
+        // SAFETY: the contract.
+        unsafe { head.write(Head { holders, len }) };
+        Few(head.map_addr(|a| a | UNCOUNTED), PhantomData)
+    }
+
     /// Adds `value` at the end, of this copy alone.
     pub fn push(&mut self, value: T)
     where
@@ -195,6 +224,15 @@ impl<T> One<T> {
     pub fn new(value: T) -> Self {
         One(vec![value].into())
     }
+
+    /// The element of `list`.
+    ///
+    /// # Safety
+    /// It is the only one, or there is none and the result and its copies
+    /// are not looked at, only dropped.
+    pub(crate) unsafe fn of(list: Few<T>) -> Self {
+        One(list)
+    }
 }
 
 impl<T> Deref for One<T> {
@@ -254,6 +292,20 @@ mod tests {
         assert_eq!(b, [1, 2]);
         assert_eq!((&b).into_iter().sum::<u8>(), 3);
         assert_eq!(format!("{b:?}"), "[1, 2]");
+    }
+
+    /// The memory may be another list's by the time the last copy goes.
+    #[test]
+    fn an_uncounted_list_is_not_looked_at_by_copies_and_drops() {
+        let mut memory = vec![0_u64; Few::<Rc<u8>>::size(2).div_ceil(8)];
+        let element = Rc::new(7);
+        let elements = [element.clone(), element.clone()].into_iter();
+        // SAFETY: room for two, read before it is written again.
+        let a = unsafe { Few::write_to(NonNull::from(&mut memory[..]).cast(), elements) };
+        assert!(!a.is_counted() && a.iter().all(|e| Rc::ptr_eq(e, &element)));
+        memory.fill(u64::MAX);
+        drop((a.clone(), a));
+        assert_eq!(Rc::strong_count(&element), 3);
     }
 
     #[test]

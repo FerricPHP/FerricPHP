@@ -45,9 +45,11 @@
 
 use super::codec::{CountedStrings, DResult, DecodeError, Reader, StringTable};
 use super::graph;
-use crate::few::Few;
+use super::lists::Lists;
+use crate::few::{Few, One};
 use crate::func::UserFunction;
 use crate::opcode::{Code, DeclTable, ParamInfo};
+use crate::types::TypeDecl;
 use crate::zend_execute::OpArray;
 use crate::zend_opcode::{Blocks, OpBlock};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -153,6 +155,31 @@ impl SharedImage {
         image
     }
 
+    /// The memory its readers share, unless a copy is read, which outlives
+    /// the generation.
+    pub(super) fn blocks(&self) -> Option<Blocks> {
+        self.place.blocks.filter(|_| self.own.get().is_none())
+    }
+
+    /// The lists of its unit that a reader shared.
+    pub(super) fn lists(&self) -> Option<Lists> {
+        let block = (self.blocks()?.find)(self.key())?;
+        // SAFETY: `find` gives what `share_lists` made of the same image,
+        // which stays as the image does.
+        Some(unsafe { Lists::at(block) })
+    }
+
+    /// Shares the lists of its unit, if there is room.
+    pub(super) fn share_lists(&self, lists: &Lists) -> Option<Lists> {
+        lists.share(self.place.generation, self.key(), self.blocks()?)
+    }
+
+    /// What the lists are found by: the address of the image. (An op array's
+    /// is that of its bytes, which are not the first.)
+    fn key(&self) -> usize {
+        self.place.image.cast::<u8>().addr().get()
+    }
+
     /// Runs `f` on the string table and the body of the image; an error when
     /// the memory was given up before `f` was done.
     pub(super) fn read<R>(
@@ -209,8 +236,9 @@ impl SharedImage {
 pub(super) struct Shared {
     /// The functions and classes its code declares.
     pub(super) decls: Option<Rc<DeclTable>>,
-    /// Its function's parameters.
+    /// Its function's parameters and return type.
     pub(super) arg_info: Few<ParamInfo>,
+    pub(super) return_type: Option<One<TypeDecl>>,
 }
 
 /// An op array not read yet.
@@ -240,8 +268,7 @@ impl Stored {
                 .get(at..at.saturating_add(len))
                 .ok_or(DecodeError("truncated"))?;
             let mut r = Reader::asking(table, bytes, counted, false);
-            // (A copy of the image has none: it outlives the generation.)
-            let blocks = image.place.blocks.filter(|_| image.own.get().is_none());
+            let blocks = image.blocks();
             let key = bytes.as_ptr().addr();
             let block = blocks.and_then(|b| (b.find)(key));
             // SAFETY: `find` gives what `share` made of the same bytes, which
@@ -439,6 +466,7 @@ impl OpArraySlot {
                 shared: Shared {
                     decls: oa.decls.clone(),
                     arg_info: oa.arg_info.clone(),
+                    return_type: oa.return_type.clone(),
                 },
                 statics_of: oa.statics_of,
             })),
