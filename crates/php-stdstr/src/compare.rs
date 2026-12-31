@@ -55,8 +55,24 @@ fn cmp_bytes(a: &[u8], b: &[u8]) -> i64 {
     three_way(a.len(), b.len())
 }
 
+/// Eight bytes with their ASCII capitals in lower case.
+#[inline]
+const fn lower8(x: u64) -> u64 {
+    const ONES: u64 = u64::from_le_bytes([1; 8]);
+    let low = x & (0x7f * ONES);
+    // The high bit of each byte that is an ASCII `A` to `Z`.
+    let from_a = low + (0x80 - b'A' as u64) * ONES;
+    let past_z = low + (0x80 - b'Z' as u64 - 1) * ONES;
+    let capital = from_a & !past_z & !x & (0x80 * ONES);
+    x | capital >> 2
+}
+
 #[inline]
 fn cmp_bytes_ci(a: &[u8], b: &[u8]) -> i64 {
+    // (The same bytes: a literal beside itself, or two copies of a string.)
+    if std::ptr::eq(a.as_ptr(), b.as_ptr()) {
+        return three_way(a.len(), b.len());
+    }
     // Sixteen bytes a step while they are the same but for their case.
     let n = a.len().min(b.len());
     let mut at = 0;
@@ -70,6 +86,21 @@ fn cmp_bytes_ci(a: &[u8], b: &[u8]) -> i64 {
             break;
         }
         at += 16;
+    }
+    // Then eight, the last of them the last eight there are.
+    if let (Some(x), Some(y)) = (a[..n].last_chunk::<8>(), b[..n].last_chunk::<8>()) {
+        let same = |x: &[u8; 8], y: &[u8; 8]| {
+            lower8(u64::from_le_bytes(*x)) == lower8(u64::from_le_bytes(*y))
+        };
+        while let (Some(x), Some(y)) = (a[at..n].first_chunk(), b[at..n].first_chunk()) {
+            if !same(x, y) {
+                break;
+            }
+            at += 8;
+        }
+        if n - at < 8 && same(x, y) {
+            at = n;
+        }
     }
     for (&x, &y) in a[at..].iter().zip(&b[at..]) {
         let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
@@ -317,6 +348,45 @@ pub fn substr_compare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every length and place of a difference, against a byte at a time.
+    #[test]
+    fn strcasecmp_is_that_of_the_bytes() {
+        let by_bytes = |a: &[u8], b: &[u8]| {
+            let lower = |s: &[u8]| s.to_ascii_lowercase();
+            (lower(a).iter().zip(lower(b)))
+                .find(|(x, y)| **x != *y)
+                .map_or(three_way(a.len(), b.len()), |(x, y)| {
+                    i64::from(*x) - i64::from(y)
+                })
+        };
+        let mut n = 7u32;
+        let mut next = || {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (n >> 16) as usize
+        };
+        let bytes = b"aAzZ@[`{mM09\xc1\xe1\xff\0";
+        for len in 0..40 {
+            for _ in 0..60 {
+                let a: Vec<u8> = (0..len).map(|_| bytes[next() % bytes.len()]).collect();
+                let mut b: Vec<u8> = (a.iter())
+                    .map(|c| {
+                        if next() % 2 == 0 {
+                            c.to_ascii_uppercase()
+                        } else {
+                            c.to_ascii_lowercase()
+                        }
+                    })
+                    .collect();
+                assert_eq!(strcasecmp(&a, &b), 0);
+                if len > 0 {
+                    b[next() % len] = bytes[next() % bytes.len()];
+                }
+                b.truncate(len - next() % (len + 1).min(3));
+                assert_eq!(strcasecmp(&a, &b), by_bytes(&a, &b), "{a:?} {b:?}");
+            }
+        }
+    }
 
     #[test]
     fn basic_cmp() {

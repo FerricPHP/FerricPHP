@@ -226,6 +226,11 @@ impl IniMap {
         self.entries.iter().map(|(k, v)| (k, v))
     }
 
+    /// The value of the entry `at` places from the first ([`Self::iter`]).
+    pub fn value_at(&self, at: usize) -> Option<&IniValue> {
+        self.entries.get(at).map(|(_, v)| v)
+    }
+
     /// Looks up a key.
     pub fn get(&self, key: &IniKey) -> Option<&IniValue> {
         self.index.get(key).map(|&i| &self.entries[i].1)

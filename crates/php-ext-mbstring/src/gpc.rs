@@ -256,8 +256,8 @@ fn register_all(
     let utf8_both = from_enc.is_utf8() && to.is_utf8();
     for pair in list.chunks(2) {
         let (name, val): (Cow<'_, [u8]>, Cow<'_, [u8]>) = if utf8_both
-            && std::str::from_utf8(&pair[0]).is_ok()
-            && std::str::from_utf8(&pair[1]).is_ok()
+            && php_runtime::string::is_utf8(&pair[0])
+            && php_runtime::string::is_utf8(&pair[1])
         {
             (Cow::Borrowed(&pair[0]), Cow::Borrowed(&pair[1]))
         } else if convert {

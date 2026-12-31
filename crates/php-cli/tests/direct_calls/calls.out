@@ -1,0 +1,51 @@
+float(3.141592653589793) | int(0) | int(0) | bool(false) | int(2147483647) | int(2147483647) | string(8) "No error" | 
+int(0) | bool(true) | 
+bool(true) | string(25) "Backtrack limit exhausted" | 
+int(0) | 
+bool(false) | 
+[8192 Automatic conversion of false to array is deprecated @16 -()] bool(false) | 
+bool(false) | 
+float(3.141592653589793) | int(0) | int(0) | bool(false) | int(2147483647) | int(2147483647) | string(8) "No error" | 
+int(4) | bool(false) | 
+bool(true) | string(25) "Backtrack limit exhausted" | 
+int(0) | 
+array(4) { ["warning_count"]=> int(1) ["warnings"]=> array(1) { [6]=> string(29) "Double timezone specification" } ["error_count"]=> int(4) ["errors"]=> array(4) { [0]=> string(47) "The timezone could not be found in the database" [9]=> string(29) "Double timezone specification" [12]=> string(20) "Unexpected character" [16]=> string(20) "Unexpected character" } } | 
+bool(false) | 
+bool(false) | 
+float(3.141592653589793) | int(4) | int(0) | bool(false) | int(2147483647) | int(2147483647) | string(8) "No error" | 
+int(4) | bool(false) | 
+bool(true) | string(25) "Backtrack limit exhausted" | 
+int(0) | 
+array(4) { ["warning_count"]=> int(1) ["warnings"]=> array(1) { [6]=> string(29) "Double timezone specification" } ["error_count"]=> int(4) ["errors"]=> array(4) { [0]=> string(47) "The timezone could not be found in the database" [9]=> string(29) "Double timezone specification" [12]=> string(20) "Unexpected character" [16]=> string(20) "Unexpected character" } } | 
+bool(false) | 
+bool(false) | 
+int(0) | int(0) | int(-1) | int(-1) | int(0) | int(-32) | int(0) | int(1) | int(-1) | int(-32) | int(0) | 
+[8192 strcasecmp(): Passing null to parameter #1 ($string1) of type string is deprecated @22 strcasecmp(NULL,string)] [2 Undefined variable $undefined @22 -()] [8192 strcasecmp(): Passing null to parameter #1 ($string1) of type string is deprecated @22 strcasecmp(NULL,string)] int(0) | int(0) | int(1) | int(-1) | 
+[8192 get_cfg_var(): Passing null to parameter #1 ($option) of type string is deprecated @23 get_cfg_var(NULL)] bool(false) | bool(false) | string(2) "1G" | bool(false) | bool(false) | string(2) "14" | bool(false) | 
+bool(true) | bool(false) | bool(true) | bool(true) | bool(true) | bool(true) | bool(false) | 
+00001010
+int(12) | int(3) | bool(true) | int(1) | string(5) "3,1,2" | string(24) "Hello, WorldHello, World" | string(1) "x" | string(12) "Hello, WORLD" | int(3) | float(2.5) | int(1) | int(6) | bool(false) | float(1) | bool(true) | 
+[8192 ctype_digit(): Argument of type int will be interpreted as string in the future @27 ctype_digit(integer)] array(5) { [0]=> int(3) ["k"]=> int(1) [1]=> int(2) [2]=> int(3) [3]=> int(2) } | array(3) { [0]=> int(2) ["k"]=> int(1) [1]=> int(3) } | array(3) { [0]=> int(0) [1]=> string(1) "k" [2]=> int(1) } | array(3) { [3]=> int(0) [1]=> string(1) "k" [2]=> int(1) } | array(2) { ["k"]=> int(1) [0]=> int(2) } | array(3) { [0]=> int(3) ["k"]=> int(1) [1]=> int(2) } | array(2) { [0]=> string(5) "Hello" [1]=> string(6) " World" } | string(12) "HeLLo, WorLd" | int(3) | string(19) "{"0":3,"k":1,"1":2}" | string(32) "82bb413746aee42f89dea2b59614f9ef" | string(12) "68c3a96c6c6f" | string(12) "dlroW ,olleH" | bool(true) | bool(false) | 
+strcasecmp(): Argument #1 ($string1) must be of type string, array given @28 strcasecmp
+strcasecmp() expects exactly 2 arguments, 1 given 1
+mb_check_encoding(): Argument #2 ($encoding) must be a valid encoding, "nope" given mb_check_encoding
+array_chunk(): Argument #2 ($length) must be greater than 0
+json_last_error() expects exactly 0 arguments, 1 given
+int(0) | 
+int(0) | int(0) | int(-1) | int(-1) | int(0) | int(-32) | int(0) | int(1) | int(-1) | int(-32) | int(0) | 
+[8192 strcasecmp(): Passing null to parameter #1 ($string1) of type string is deprecated @22 strcasecmp(NULL,string)] [2 Undefined variable $undefined @22 -()] [8192 strcasecmp(): Passing null to parameter #1 ($string1) of type string is deprecated @22 strcasecmp(NULL,string)] int(0) | int(0) | int(1) | int(-1) | 
+[8192 get_cfg_var(): Passing null to parameter #1 ($option) of type string is deprecated @23 get_cfg_var(NULL)] bool(false) | bool(false) | string(2) "1G" | bool(false) | bool(false) | string(2) "14" | bool(false) | 
+bool(true) | bool(false) | bool(true) | bool(true) | bool(true) | bool(true) | bool(false) | 
+00001010
+int(12) | int(3) | bool(true) | int(1) | string(5) "3,1,2" | string(24) "Hello, WorldHello, World" | string(1) "x" | string(12) "Hello, WORLD" | int(3) | float(2.5) | int(1) | int(6) | bool(false) | float(1) | bool(true) | 
+[8192 ctype_digit(): Argument of type int will be interpreted as string in the future @27 ctype_digit(integer)] array(5) { [0]=> int(3) ["k"]=> int(1) [1]=> int(2) [2]=> int(3) [3]=> int(2) } | array(3) { [0]=> int(2) ["k"]=> int(1) [1]=> int(3) } | array(3) { [0]=> int(0) [1]=> string(1) "k" [2]=> int(1) } | array(3) { [3]=> int(0) [1]=> string(1) "k" [2]=> int(1) } | array(2) { ["k"]=> int(1) [0]=> int(2) } | array(3) { [0]=> int(3) ["k"]=> int(1) [1]=> int(2) } | array(2) { [0]=> string(5) "Hello" [1]=> string(6) " World" } | string(12) "HeLLo, WorLd" | int(3) | string(19) "{"0":3,"k":1,"1":2}" | string(32) "82bb413746aee42f89dea2b59614f9ef" | string(12) "68c3a96c6c6f" | string(12) "dlroW ,olleH" | bool(true) | bool(false) | 
+strcasecmp(): Argument #1 ($string1) must be of type string, array given @28 strcasecmp
+strcasecmp() expects exactly 2 arguments, 1 given 1
+mb_check_encoding(): Argument #2 ($encoding) must be a valid encoding, "nope" given mb_check_encoding
+array_chunk(): Argument #2 ($length) must be greater than 0
+json_last_error() expects exactly 0 arguments, 1 given
+int(0) | 
+array(2) { [0]=> int(1) [1]=> int(2) } | array(3) { [0]=> int(1) [1]=> int(2) [2]=> int(3) } | array(3) { [0]=> int(1) [1]=> int(2) [2]=> int(4) } | string(5) "str12" | string(5) "Str12" | string(6) "str12!" | 
+held ~1 gone
+IntlIterator many
+bool(false) | int(1) | int(0) | 

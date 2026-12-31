@@ -28,8 +28,10 @@ pub struct JsonState {
 impl JsonState {
     /// A fresh state (`PHP_RINIT_FUNCTION(json)`).
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            last_error: JsonError::NONE,
+        }
     }
 
     /// `php_json_error_details_clear`.

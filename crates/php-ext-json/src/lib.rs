@@ -29,18 +29,18 @@ use php_vm::class::InternalKind;
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, Extension, ModuleBuilder, VmResult};
 use php_vm::object::{self, oflags, ObjectData};
 use php_vm::Vm;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     /// `JSON_G(error_details)` of the running request.
-    static STATE: RefCell<JsonState> = RefCell::new(JsonState::new());
+    static STATE: Cell<JsonState> = const { Cell::new(JsonState::new()) };
     /// Cached static `ZStr` messages for the 12 `ErrorCode` variants (zero
     /// allocation on repeated `json_last_error_msg()` calls without location).
     static ERROR_MSGS: RefCell<[Option<ZStr>; 12]> = const { RefCell::new([const { None }; 12]) };
 }
 
 fn direct_last_error_msg() -> Value {
-    let err = STATE.with(|s| s.borrow().last_error);
+    let err = STATE.get().last_error;
     if err.line == 0 || err.column == 0 {
         let idx = err.code as usize;
         if idx < 12 {
@@ -64,9 +64,9 @@ fn direct_last_error_msg() -> Value {
 /// slot, so that nested `json_*` calls made from `jsonSerialize()` see (and
 /// update) a consistent state.
 fn with_state<R>(f: impl FnOnce(&mut JsonState) -> R) -> R {
-    let mut st = STATE.with(|s| *s.borrow());
+    let mut st = STATE.get();
     let r = f(&mut st);
-    STATE.with(|s| *s.borrow_mut() = st);
+    STATE.set(st);
     r
 }
 
@@ -296,7 +296,7 @@ fn finish_leaf(flags: i64, out: ZStr) -> Value {
     // `JSON_PARTIAL_OUTPUT_ON_ERROR` is not — `PLAIN_FLAGS` excludes it),
     // `JSON_G(error_details)` is left untouched on both success and error.
     if flags & THROW_ON_ERROR == 0 {
-        STATE.with(|s| s.borrow_mut().clear());
+        STATE.set(JsonState::new());
     }
     Value::Str(out)
 }
@@ -415,12 +415,12 @@ fn json_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let value = a.at(0);
     let flags = if a.has(1) { a.int(1) } else { 0 };
     let depth = if a.has(2) { a.int(2) } else { DEFAULT_DEPTH };
-    let mut st = STATE.with(|s| *s.borrow());
+    let mut st = STATE.get();
     let r = {
         let mut h = VmJsonHost::new(vm);
         functions::json_encode(&mut st, &mut h, &value, flags, depth)
     };
-    STATE.with(|s| *s.borrow_mut() = st);
+    STATE.set(st);
     if r.is_err() && php_vm::oom_pending() {
         // The output did not fit in `memory_limit`: the VM raises the
         // fatal after the call (`RETURN_OOM()`).
@@ -438,12 +438,12 @@ fn json_decode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let assoc = a.opt(1).map(|v| matches!(v.kind(), Kind::Bool(true)));
     let depth = if a.has(2) { a.int(2) } else { DEFAULT_DEPTH };
     let flags = if a.has(3) { a.int(3) } else { 0 };
-    let mut st = STATE.with(|s| *s.borrow());
+    let mut st = STATE.get();
     let r = {
         let mut h = VmJsonHost::new(vm);
         functions::json_decode(&mut st, &mut h, json.as_bytes(), assoc, depth, flags)
     };
-    STATE.with(|s| *s.borrow_mut() = st);
+    STATE.set(st);
     if php_vm::oom_pending() {
         // `RETURN_OOM()`: the VM raises the memory-limit fatal after the
         // call, even with `JSON_THROW_ON_ERROR`.
@@ -506,7 +506,7 @@ fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
     match r {
         Ok(val) => {
             if !throw {
-                STATE.with(|s| s.borrow_mut().clear());
+                STATE.set(JsonState::new());
             }
             Some(val)
         }
@@ -516,7 +516,7 @@ fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
                 // exception backtraces include the `json_decode` frame cleanly.
                 None
             } else {
-                STATE.with(|s| s.borrow_mut().last_error = e);
+                STATE.set(JsonState { last_error: e });
                 Some(Value::Null)
             }
         }
@@ -566,6 +566,10 @@ impl Extension for Json {
             json_validate,
         )
         .function_static("json_last_error(): int", json_last_error)
+        .direct(|_, args| {
+            args.is_empty()
+                .then(|| Value::Int(functions::json_last_error(&STATE.get())))
+        })
         .function_static("json_last_error_msg(): string", json_last_error_msg);
 
         let vm = m.vm();
@@ -582,7 +586,7 @@ impl Extension for Json {
         }
         php_vm::ext::set_json_encode_hook(json_encode_leaf);
         php_vm::ext::set_json_decode_hook(json_decode_leaf);
-        m.on_request_shutdown(|_| STATE.with(|s| s.borrow_mut().clear()));
+        m.on_request_shutdown(|_| STATE.set(JsonState::new()));
     }
 }
 

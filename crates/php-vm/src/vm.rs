@@ -4916,6 +4916,9 @@ pub struct Vm {
     pub ini: IniRegistry,
     /// Complete startup configuration supplied by the SAPI, if available.
     pub(crate) configuration: Option<php_support::ini::IniMap>,
+    /// The entries of `configuration` by their names (`cfg_get_entry_ex()`
+    /// looks one up by the string's hash), once asked for.
+    pub(crate) configuration_names: std::cell::OnceCell<php_runtime::HashTable>,
     /// Output buffering stack.
     pub output: OutputStack<Value>,
     /// Standard output.

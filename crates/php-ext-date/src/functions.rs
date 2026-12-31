@@ -324,6 +324,10 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             date_parse_from_format,
         )
         .function_static("date_get_last_errors(): array|false", date_get_last_errors)
+        .direct(|_, args| {
+            args.is_empty()
+                .then(|| crate::common::last_errors_value().unwrap_or(Value::Bool(false)))
+        })
         .function_static(
             "timezone_name_from_abbr(string $abbr, int $utcOffset = -1, int $isDST = -1): string|false",
             timezone_name_from_abbr,

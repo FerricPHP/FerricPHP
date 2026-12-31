@@ -7,6 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# UTF-8 validation with SSE4.2, AVX2 or NEON, as mbstring.c has it.
+simdutf8 = "0.1.5"
 
 [lints]
 workspace = true

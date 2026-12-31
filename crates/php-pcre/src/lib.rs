@@ -56,7 +56,7 @@ mod split;
 mod tables;
 mod value;
 
-pub use cache::{pattern_hash, MatchConfig, Pcre, RegexCache, PCRE_CACHE_SIZE};
+pub use cache::{last_error, pattern_hash, MatchConfig, Pcre, RegexCache, PCRE_CACHE_SIZE};
 pub use error::{CompileError, PregError};
 pub use matching::{
     flat_span, match_all, match_all_count, match_all_flat, match_all_flat_at, match_all_spans,

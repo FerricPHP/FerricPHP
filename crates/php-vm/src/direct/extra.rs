@@ -569,7 +569,7 @@ pub(crate) fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// Whether `b` is valid UTF-8 (fast ASCII short-circuit).
 #[inline]
 fn is_valid_utf8_bytes(b: &[u8]) -> bool {
-    b.is_ascii() || std::str::from_utf8(b).is_ok()
+    b.is_ascii() || php_runtime::string::is_utf8(b)
 }
 
 /// Mutable-slot [`replace_values`] for `str_replace()` and `str_ireplace()`.

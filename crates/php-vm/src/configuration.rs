@@ -13,6 +13,7 @@ impl Vm {
     /// Runtime `ini_set()` changes do not change this startup snapshot.
     pub fn set_configuration(&mut self, configuration: IniMap) {
         self.configuration = Some(configuration);
+        self.configuration_names.take();
     }
 
     /// Looks up an exact configuration key, returning a fresh array when needed.
@@ -28,6 +29,31 @@ impl Vm {
         self.ini
             .config_value(&name)
             .map(|v| Value::Str(ZStr::from(v)))
+    }
+}
+
+impl Vm {
+    /// [`Vm::configuration_value`] of a PHP string, which has its hash.
+    pub(crate) fn configuration_value_of(&self, name: &ZStr) -> Option<Value> {
+        let Some(configuration) = &self.configuration else {
+            return self.configuration_value(name.as_bytes());
+        };
+        let names = self.configuration_names.get_or_init(|| {
+            php_memlimit::cached(|| {
+                let mut names = HashTable::new();
+                for (at, (key, _)) in (0..).zip(configuration.iter()) {
+                    // (An integer key is no name.)
+                    if let IniKey::Str(key) = key {
+                        names.insert_str_raw(ZStr::from(key.as_slice()), Value::Int(at));
+                    }
+                }
+                names
+            })
+        });
+        let at = names.get_str(name)?.as_int()?;
+        configuration
+            .value_at(usize::try_from(at).ok()?)
+            .map(configuration_value)
     }
 }
 

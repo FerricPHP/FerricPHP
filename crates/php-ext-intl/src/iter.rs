@@ -35,13 +35,41 @@ pub(crate) trait IterSource {
 /// The payload of an `IntlIterator`.
 pub(crate) struct IterState {
     /// The source.
-    pub src: Box<dyn IterSource>,
+    pub src: Source,
     /// `zend_object_iterator::index`.
     pub index: i64,
     /// `zoi_with_current::wrapping_obj` of a string enumeration: the
     /// iterator references its own object, a cycle only the collector
     /// breaks (reported by [`gc_payload`]).
     pub wrapping: Option<Obj>,
+}
+
+/// The source of an iterator. A list of strings sits inline.
+pub(crate) enum Source {
+    /// A string enumeration.
+    Strings(StringList),
+    /// Any other.
+    Other(Box<dyn IterSource>),
+}
+
+impl std::ops::Deref for Source {
+    type Target = dyn IterSource;
+
+    fn deref(&self) -> &(dyn IterSource + 'static) {
+        match self {
+            Source::Strings(s) => s,
+            Source::Other(s) => &**s,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Source {
+    fn deref_mut(&mut self) -> &mut (dyn IterSource + 'static) {
+        match self {
+            Source::Strings(s) => s,
+            Source::Other(s) => &mut **s,
+        }
+    }
 }
 
 /// `IntlIterator_object_get_gc` / `zoi_with_current_get_gc`.
@@ -104,6 +132,10 @@ impl IterSource for StringList {
 
 /// Creates an `IntlIterator` (or subclass) object around `src`.
 pub(crate) fn wrap(vm: &mut Vm, class: &str, src: Box<dyn IterSource>) -> VmResult<Obj> {
+    wrap_source(vm, class, Source::Other(src))
+}
+
+fn wrap_source(vm: &mut Vm, class: &str, src: Source) -> VmResult<Obj> {
     let o = core::instantiate(vm, class)?;
     core::set_data(
         &o,
@@ -121,7 +153,7 @@ pub(crate) fn from_strings(
     vm: &mut Vm,
     items: impl Into<Cow<'static, [String]>>,
 ) -> VmResult<Value> {
-    let o = wrap(vm, "IntlIterator", Box::new(StringList::new(items)))?;
+    let o = wrap_source(vm, "IntlIterator", Source::Strings(StringList::new(items)))?;
     // `ZVAL_OBJ_COPY(&zoi->wrapping_obj, Z_OBJ_P(object))`.
     let this = o.clone();
     core::with::<IterState, _>(&o, |s| s.wrapping = Some(this));

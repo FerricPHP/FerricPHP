@@ -295,6 +295,19 @@ impl RegexCache {
     }
 }
 
+thread_local! {
+    /// `PCRE_G(error_code)`, beside the [`Pcre`] of the thread, which a
+    /// `preg_last_error()` need not borrow.
+    static LAST_ERROR: std::cell::Cell<crate::PregError> =
+        const { std::cell::Cell::new(crate::PregError::NoError) };
+}
+
+/// The value `preg_last_error()` returns.
+#[must_use]
+pub fn last_error() -> crate::PregError {
+    LAST_ERROR.get()
+}
+
 /// Per-request PCRE state owned by the VM: cache, INI settings, the
 /// `preg_last_error()` value and warnings produced while compiling.
 ///
@@ -305,7 +318,6 @@ impl RegexCache {
 pub struct Pcre {
     cache: RegexCache,
     config: MatchConfig,
-    last_error: crate::PregError,
     char_tables: HashMap<Vec<u8>, Tables>,
     warnings: Vec<Vec<u8>>,
 }
@@ -323,7 +335,7 @@ impl Pcre {
     /// `PCRE_G(pcre_cache)` lives as long as the process.
     pub fn end_request(&mut self) {
         self.config = MatchConfig::default();
-        self.last_error = crate::PregError::NoError;
+        LAST_ERROR.set(crate::PregError::NoError);
         self.warnings.clear();
     }
 
@@ -332,7 +344,6 @@ impl Pcre {
         Self {
             cache: RegexCache::new(),
             config: MatchConfig::default(),
-            last_error: crate::PregError::NoError,
             char_tables: HashMap::new(),
             warnings: Vec::new(),
         }
@@ -357,12 +368,12 @@ impl Pcre {
 
     /// `preg_last_error()`.
     pub fn last_error(&self) -> crate::PregError {
-        self.last_error
+        LAST_ERROR.get()
     }
 
     /// Stores a new `preg_last_error()` value.
     pub fn set_last_error(&mut self, e: crate::PregError) {
-        self.last_error = e;
+        LAST_ERROR.set(e);
     }
 
     /// The pattern cache.
@@ -433,7 +444,7 @@ impl Pcre {
                 Ok(re)
             }
             Err(e) => {
-                self.last_error = e.last_error();
+                LAST_ERROR.set(e.last_error());
                 Err(e)
             }
         }

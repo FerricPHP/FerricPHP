@@ -61,6 +61,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         preg_grep,
     )
     .function_static("preg_last_error(): int", preg_last_error)
+    .direct(|_, args| (args.is_empty()).then(|| Value::Int(state::last_error().code())))
     .function_static("preg_last_error_msg(): string", preg_last_error_msg);
 }
 

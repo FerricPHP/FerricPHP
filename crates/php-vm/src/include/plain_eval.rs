@@ -106,6 +106,50 @@ fn shows_nothing(oa: &OpArray) -> bool {
     })
 }
 
+/// Whether `src` may declare a function, a closure, a class or a static
+/// variable, by its words: then [`Vm::compile_plain`] would be work for
+/// nothing. (A word in a string or a comment only costs the eval its short
+/// way, and a declaration this misses is found when the code is compiled.)
+fn may_declare(src: &[u8]) -> bool {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
+    let mut at = 0;
+    // The last byte that is no blank before the word.
+    let mut before = b';';
+    while at < src.len() {
+        let c = src[at];
+        if !word(c) {
+            if !c.is_ascii_whitespace() {
+                before = c;
+            }
+            at += 1;
+            continue;
+        }
+        let len = src[at..].iter().take_while(|&&c| word(c)).count();
+        let (name, rest) = src[at..].split_at(len);
+        at += len;
+        // (`$class`, `$o->class`, `X::class` declare nothing.)
+        if !matches!(c | 0x20, b'c' | b'e' | b'f' | b'i' | b's' | b't')
+            || matches!(before, b'$' | b':' | b'>')
+        {
+            before = c;
+            continue;
+        }
+        before = c;
+        let is = |w: &[u8]| name.eq_ignore_ascii_case(w);
+        if is(b"function") || is(b"fn") || is(b"class") || is(b"interface") {
+            return true;
+        }
+        if is(b"trait") || is(b"enum") || is(b"static") {
+            // `static $n`, `static fn`, `trait T`: not `static::m()`.
+            let next = rest.iter().find(|c| !c.is_ascii_whitespace());
+            if next.is_some_and(|&c| c == b'$' || word(c)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl Vm {
     /// What the compiler is told of the builtins: asked again only when an
     /// internal function came or went.
@@ -133,25 +177,26 @@ impl Vm {
     /// The code of `eval($v)`, if it is the plain kind; `None` for the way of
     /// a file. Nothing has happened then that the other way would not do.
     pub(super) fn plain_eval(&mut self, v: &Value) -> Option<Plain> {
-        let src = v.as_str()?.clone();
+        let src = v.as_str()?;
         if crate::observer::spec_observer() || !self.user_opcode_handlers.is_empty() {
             return None;
         }
         let (file, line) = self.current_location();
         let key = (src.hash_value() ^ file.hash_value().rotate_left(17))
             .wrapping_add(u64::from(line).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let code = match self.kept_plain(key, &file, line, &src) {
+        let code = match self.kept_plain(key, &file, line, src) {
             Some(code) => code,
+            None if may_declare(src.as_bytes()) => return None,
             None => {
                 let again = src.len() <= MAX_SOURCE && self.seen_before(key);
                 let kept = if again {
-                    self.keep_plain(key, &file, line, &src)
+                    self.keep_plain(key, &file, line, src)
                 } else {
                     None
                 };
                 match kept {
                     Some(code) => code,
-                    None => Rc::from(self.compile_plain(&src, &eval_name(&file, line), None)?),
+                    None => Rc::from(self.compile_plain(src, &eval_name(&file, line), None)?),
                 }
             }
         };
@@ -377,4 +422,41 @@ pub(super) fn eval_name(file: &ZStr, line: u32) -> ZStr {
             w.push(p);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_declare;
+
+    #[test]
+    fn declarations_are_known_by_their_words() {
+        for code in [
+            "function f() {}",
+            "return fn() => 1;",
+            "return FUNCTION () {};",
+            "abstract  class A {}",
+            "enum E {}",
+            "static $n = 1;",
+            "$x = static fn() => 1;",
+            "interface I {}",
+            "new class {};",
+            "trait\nT {}",
+        ] {
+            assert!(may_declare(code.as_bytes()), "{code}");
+        }
+        for code in [
+            "return 1;",
+            "return X::class;",
+            "return X :: class;",
+            "$class = $o->function;",
+            "$enum = 1; return $trait + $static;",
+            "return static::m();",
+            "return static::$n;",
+            "functional(); $a_fn = classes();",
+            "enum(1); trait();",
+            "",
+        ] {
+            assert!(!may_declare(code.as_bytes()), "{code}");
+        }
+    }
 }

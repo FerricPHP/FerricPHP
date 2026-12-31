@@ -668,8 +668,8 @@ pub struct InternalFunction {
     /// pushes for a method it cached ([`method_rec`]); `None` for a
     /// function.
     pub scope: Option<std::rc::Rc<crate::class::Class>>,
-    /// The method's [`crate::ext::QuickMethodFn`], if its module gave one.
-    pub quick: Option<crate::ext::QuickMethodFn>,
+    /// [`Self::quick`] of a method, [`Self::direct`] of a function.
+    quick: std::cell::Cell<QuickEntry>,
     /// The method's [`crate::ext::QuickCallFn`], if its module gave one.
     pub quick_call: Option<crate::ext::QuickCallFn>,
     /// `zend_internal_function.handler`: at first [`zend_icall_resolve`],
@@ -678,6 +678,20 @@ pub struct InternalFunction {
     /// The function [`zend_icall_direct_fn`] (`ro`) or
     /// [`zend_icall_direct_mut_fn`] (`rw`) calls, selected by `handler`.
     pub(crate) direct_fn: std::cell::Cell<DirectEntry>,
+}
+
+/// [`InternalFunction`]'s entry that needs no call frame: a method's
+/// (`scope` is set) or a function's.
+#[derive(Clone, Copy)]
+union QuickEntry {
+    method: Option<crate::ext::QuickMethodFn>,
+    function: Option<crate::direct::DirectFn>,
+}
+
+impl std::fmt::Debug for QuickEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QuickEntry(..)")
+    }
 }
 
 /// 8-byte payload shared by [`zend_icall_direct_fn`] (`ro`),
@@ -709,14 +723,51 @@ impl InternalFunction {
             ty: ZEND_INTERNAL_FUNCTION,
             fn_flags: b.flags,
             ref_args: builtin_ref_args(&b),
+            quick: std::cell::Cell::new(if method.is_some() {
+                QuickEntry { method: quick }
+            } else {
+                QuickEntry {
+                    function: direct_of(&b),
+                }
+            }),
             builtin: b,
             scope: method,
-            quick,
             quick_call,
             handler: std::cell::Cell::new(zend_icall_resolve),
             direct_fn: std::cell::Cell::new(DirectEntry { mcall: None }),
         })
     }
+}
+
+impl InternalFunction {
+    /// The method's [`crate::ext::QuickMethodFn`], if its module gave one.
+    #[inline(always)]
+    pub(crate) fn quick(&self) -> Option<crate::ext::QuickMethodFn> {
+        self.scope.as_ref()?;
+        // SAFETY: a method's record.
+        unsafe { self.quick.get().method }
+    }
+
+    /// What answers a call of the function from its arguments where they are
+    /// ([`zend_init_fcall_direct_handler`]), if there is such a thing.
+    #[inline(always)]
+    fn direct(&self) -> Option<crate::direct::DirectFn> {
+        debug_assert!(self.scope.is_none(), "a method called by name");
+        // SAFETY: a function's record: no other is in the slot of an
+        // `INIT_FCALL`.
+        unsafe { self.quick.get().function }
+    }
+}
+
+/// The direct function of `b`: its module's, or the VM's own of that name.
+/// None for a function whose calls say something themselves.
+fn direct_of(b: &crate::func::Builtin) -> Option<crate::direct::DirectFn> {
+    use crate::func::flags;
+    if b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+        return None;
+    }
+    b.direct()
+        .or_else(|| crate::direct::fn_of_name(b.name.as_bytes()))
 }
 
 impl std::ops::Deref for InternalFunction {
@@ -10619,7 +10670,7 @@ unsafe fn zend_do_fcall_method(
             let n = (*call).num_args() as usize;
             if !named && !vm.observer.enabled {
                 if n == 0 {
-                    if let Some(q) = f.quick {
+                    if let Some(q) = f.quick() {
                         if let Some(res) = zend_do_mcall_quick(vm, ex, opline, call, q, o) {
                             return res;
                         }
@@ -10738,7 +10789,7 @@ unsafe fn zend_do_fcall_method_general(
             let n = (*call).num_args() as usize;
             // A read the module answers from the object (`top()`,
             // `count()`, `current()` & co.): no arguments, no handler.
-            if let (Some(q), Some(o)) = (f.quick, this) {
+            if let (Some(q), Some(o)) = (f.quick(), this) {
                 if n == 0 && !vm.observer.enabled {
                     if let Some(mut v) = q(o) {
                         (*ex).opline = opline.cast();
@@ -13774,10 +13825,16 @@ const NATIVE_READ_WORD: usize = 1 << (usize::BITS - 4);
 /// at once. Read and write ops hold distinct cache slots.
 const NATIVE_WRITE_WORD: usize = 1 << (usize::BITS - 5);
 
-/// The smallest cache word that is not a declared slot: the magic and
-/// native words above and, read as unsigned, every dynamic word
+/// The first of the direct-read cache words: with `n` added, a name read by
+/// the `n`th of the class's functions that each read one property
+/// ([`crate::ext::ClassHooks::direct_reads`]). A read that finds it calls
+/// the function, which knows its property without looking at the name.
+const DIRECT_READ_WORD: usize = 1 << (usize::BITS - 6);
+
+/// The smallest cache word that is not a declared slot: the magic, native
+/// and direct words above and, read as unsigned, every dynamic word
 /// ([`is_dyn_word`]). One compare tells a declared slot from all of them.
-const SPECIAL_WORD_MIN: usize = NATIVE_WRITE_WORD;
+const SPECIAL_WORD_MIN: usize = DIRECT_READ_WORD;
 
 /// Whether the class has a native handler for this kind of property
 /// access (`read_property` for a read, `write_property` for a write).
@@ -14336,6 +14393,18 @@ unsafe fn prop_cache_look_up(
         // hands the name on with the cache slot. Without a list every
         // access is the handlers'.
         if native_prop_handler(cls, write) {
+            let direct = cls.hooks.as_ref().and_then(|h| h.direct_reads);
+            if let Some(n) = direct
+                .filter(|_| !write)
+                .and_then(|d| d.iter().position(|(n, _)| *n == name.as_bytes()))
+            {
+                let word = DIRECT_READ_WORD + n;
+                *pair = cls_word;
+                *pair.add(1) = word;
+                *pair.add(2) = u32::MAX as usize;
+                prop_poly_put(pair, cls_word, word, u32::MAX);
+                return Some((word, u32::MAX));
+            }
             let word = native_prop_word(cls, name, write)?;
             if word != 0 {
                 *pair = cls_word;
@@ -14529,6 +14598,10 @@ unsafe fn prop_cache_read(
             }
         };
         if slot >= SPECIAL_WORD_MIN {
+            if slot < NATIVE_WRITE_WORD {
+                let owned = (*o_ptr).clone();
+                return prop_cache_read_direct(vm, owned, slot - DIRECT_READ_WORD);
+            }
             if is_dyn_word(slot) {
                 let v = prop_cache_read_dyn(opline, &*o_ptr, pair, slot);
                 let ask = is_mode
@@ -14561,6 +14634,23 @@ unsafe fn prop_cache_read(
             return Ok(None);
         }
         Ok(Some(v.deref()))
+    }
+}
+
+/// `ZEND_FETCH_OBJ_R`'s hit on a [`DIRECT_READ_WORD`]: the `n`th of the
+/// class's direct reads. `Ok(None)` when it declines: the slow path's.
+#[inline]
+fn prop_cache_read_direct(vm: &mut Vm, o: php_runtime::Obj, n: usize) -> VmResult<Option<Value>> {
+    let read = crate::object::class_of(&o)
+        .hooks
+        .as_ref()
+        .and_then(|h| h.direct_reads)
+        .and_then(|d| d.get(n))
+        .map(|(_, read)| *read);
+    match read {
+        // (The object is held while it runs.)
+        Some(read) if crate::object::data(&o).not_lazy() => read(vm, &o),
+        _ => Ok(None),
     }
 }
 
@@ -20878,6 +20968,123 @@ unsafe fn zend_init_fcall_handler(
     }
 }
 
+/// The most arguments of a call [`InitFcallDirect`] makes.
+const DIRECT_ARGS: usize = 4;
+
+/// The handler of `ops[i]` when it is a `ZEND_INIT_FCALL` whose whole call
+/// follows at once: up to [`DIRECT_ARGS`] literals and variables sent by value,
+/// then `ZEND_DO_ICALL`.
+fn direct_call_handler(ops: &[ZendOp], i: usize) -> Option<Handler> {
+    let user = crate::observer::has_user_opcode_handler;
+    let init = &ops[i];
+    if init.opcode != op::INIT_FCALL || user(op::INIT_FCALL) || user(op::DO_ICALL) {
+        return None;
+    }
+    let n = init.extended_value as usize;
+    if n > DIRECT_ARGS || ops.get(i + 1 + n)?.opcode != op::DO_ICALL {
+        return None;
+    }
+    let sent = |o: &ZendOp| match o.opcode {
+        op::SEND_VAL => o.op1_type == IS_CONST && o.op2_type == IS_UNUSED,
+        op::SEND_VAR => o.op1_type == IS_CV && o.op2_type == IS_UNUSED,
+        _ => false,
+    };
+    if !ops[i + 1..=i + n]
+        .iter()
+        .all(|o| sent(o) && !user(o.opcode))
+    {
+        return None;
+    }
+    Some(match n {
+        0 => tc::<InitFcallDirect<0>> as Handler,
+        1 => tc::<InitFcallDirect<1>> as Handler,
+        2 => tc::<InitFcallDirect<2>> as Handler,
+        3 => tc::<InitFcallDirect<3>> as Handler,
+        _ => tc::<InitFcallDirect<4>> as Handler,
+    })
+}
+
+/// `ZEND_INIT_FCALL` to `ZEND_DO_ICALL` in one step, for a call of `N`
+/// literals and variables ([`direct_call_handler`]) to a function that answers
+/// from its arguments where they are ([`InternalFunction::direct`]): no frame,
+/// no argument copied or counted, as C's `ZEND_FRAMELESS_ICALL_*` has it for
+/// its functions. What the function does not answer (it would report, throw or
+/// convert, which shows its frame), an undefined variable and a call an
+/// observer sees are made by the ops, from the first on.
+///
+/// # Safety
+/// `opline` is an op [`direct_call_handler`] took, of the live frame `ex`.
+#[inline(always)]
+unsafe fn zend_init_fcall_direct_handler<const N: usize>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the caller's; the frame's run-time cache has the op's slot, and
+    // nothing changes the operands while the function reads them.
+    unsafe {
+        let fbc = *(*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add((*opline).result as usize)
+            .cast::<usize>();
+        let general = Ok(Flow::Tail(tc::<InitFcall> as Handler));
+        // (A user function took the name of one the compiler knew.)
+        if fbc == 0 || *(fbc as *const u8) != ZEND_INTERNAL_FUNCTION {
+            return general;
+        }
+        let Some(df) = (*(fbc as *const InternalFunction)).direct() else {
+            return general;
+        };
+        if vm.observer.enabled {
+            return general;
+        }
+        let mut args = [const { std::mem::MaybeUninit::<&Value>::uninit() }; N];
+        // (The sum of a few lengths of live blocks cannot wrap.)
+        let mut budget = 0usize;
+        for (i, arg) in args.iter_mut().enumerate() {
+            let send = opline.add(1 + i);
+            let p: *const Value = if (*send).op1_type == IS_CONST {
+                rt_constant(send, (*send).op1)
+            } else {
+                zval_deref(ex_var(ex, (*send).op1))
+            };
+            let t = (*p).ty();
+            if t >= ty::STRING {
+                if t == ty::STRING {
+                    budget += (*p.cast::<ZStr>()).len();
+                } else if t == ty::ARRAY {
+                    budget += (*p.cast::<php_runtime::ZArray>()).len() * 64;
+                }
+            } else if t == ty::UNDEF {
+                return general;
+            }
+            arg.write(&*p);
+        }
+        if !php_runtime::hint::expected(flf_budget_fits(budget)) {
+            return general;
+        }
+        let args = std::slice::from_raw_parts(args.as_ptr().cast::<&Value>(), N);
+        let call = opline.add(1 + N);
+        let used = (*call).result_type != IS_UNUSED;
+        let mut scratch = std::mem::MaybeUninit::<Value>::uninit();
+        let ret = if used {
+            ex_var(ex, (*call).result)
+        } else {
+            scratch.as_mut_ptr()
+        };
+        if !zval_take_result(ret, df(vm, args)) {
+            return general;
+        }
+        if php_runtime::hint::unexpected((!used && (*ret).is_refcounted()) || icall_attention()) {
+            // (What is reported from here on is the call's line.)
+            (*ex).opline = call.cast();
+            icall_after_slow(vm, ret, used)?;
+        }
+        next(call)
+    }
+}
+
 /// `ZEND_INIT_FCALL`'s first run at a site: the function looked up and
 /// stored in the op's run-time cache slot (`CACHE_PTR`), then the op run.
 #[inline(always)]
@@ -21833,7 +22040,10 @@ fn icall_handler(b: &InternalFunction) -> crate::func::ZendIcallFn {
         b"exp" if float1(b, ff::EXP) => zend_icall_float1::<{ ff::EXP }>,
         b"log" if float1(b, ff::LOG) => zend_icall_float1::<{ ff::LOG }>,
         name => {
-            if let Some(df) = crate::direct::mut_fn_of_name(name) {
+            if let Some(df) = b.builtin.direct() {
+                b.direct_fn.set(DirectEntry { ro: df });
+                zend_icall_direct_fn
+            } else if let Some(df) = crate::direct::mut_fn_of_name(name) {
                 b.direct_fn.set(DirectEntry { rw: df });
                 zend_icall_direct_mut_fn
             } else if let Some(df) = crate::direct::fn_of_name(name) {
@@ -28481,6 +28691,14 @@ impl<const T1: u8> OpBody for Cast<T1> {
         unsafe { zend_cast_handler::<T1>(vm, ex, opline) }
     }
 }
+struct InitFcallDirect<const N: usize>;
+impl<const N: usize> OpBody for InitFcallDirect<N> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; `direct_call_handler` took the op.
+        unsafe { zend_init_fcall_direct_handler::<N>(vm, ex, opline) }
+    }
+}
 struct InitFcall;
 impl OpBody for InitFcall {
     #[inline(always)]
@@ -30106,7 +30324,7 @@ unsafe fn quick_method_at_init(
 ) -> Option<Body> {
     // SAFETY: the caller's.
     unsafe {
-        let q = (*rec).quick?;
+        let q = (*rec).quick()?;
         let call_op = opline.add(1);
         if !matches!(
             (*call_op).opcode,
@@ -30174,7 +30392,7 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                             // op) gets its result, and no frame is pushed.
                             if (T1 == IS_CV || T1 == IS_UNUSED)
                                 && (*opline).extended_value == 0
-                                && (*((w1 & !3) as *const InternalFunction)).quick.is_some()
+                                && (*((w1 & !3) as *const InternalFunction)).quick().is_some()
                             {
                                 return Ok(Flow::Tail(tc_cold::<InitMethodQuick<T1>> as Handler));
                             }
@@ -34475,6 +34693,9 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
     }
     for i in 1..ops.len() {
         if let Some(h) = fused_dim_handler(&ops[i - 1], &ops[i]) {
+            ops[i - 1].handler = h as usize;
+        }
+        if let Some(h) = direct_call_handler(ops, i - 1) {
             ops[i - 1].handler = h as usize;
         }
     }

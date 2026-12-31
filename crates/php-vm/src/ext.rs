@@ -33,6 +33,12 @@ pub use crate::builtins::sig::{parse_sig_borrowed as parse_signature, parse_sig_
 pub use crate::compiler::attrs::ExtAttributeValidator;
 pub use crate::fiber::{register_zend_test_fiber, FiberState};
 pub use crate::func::{Args, BeforeArgsFn, BuiltinFn as NativeFn};
+
+/// A function's answer from the arguments where they are, without a call
+/// frame ([`ModuleBuilder::direct`]): `None`, with nothing changed, for any
+/// call it would report, throw or convert in, which the function's handler
+/// then makes. It runs no PHP code: the arguments may be a frame's variables.
+pub type DirectFn = fn(&Vm, &[&Value]) -> Option<Value>;
 pub use crate::observer::{FiberContext, ObservedFrame, ObserverHooks};
 pub use crate::vm::{Throw, VmResult};
 
@@ -1133,6 +1139,17 @@ impl<'a> ModuleBuilder<'a> {
         self
     }
 
+    /// Gives the function registered last `f`, which answers a call from its
+    /// arguments where they are, without a call frame (see [`DirectFn`]).
+    pub fn direct(&mut self, f: DirectFn) -> &mut Self {
+        if let Some(lc) = &self.last_function {
+            if let Some(crate::func::Func::Builtin(b)) = self.vm.functions.get(lc) {
+                b.set_direct(f);
+            }
+        }
+        self
+    }
+
     /// Registers `alias` for an already registered function.
     pub fn alias(&mut self, alias: &str, target: &str) -> &mut Self {
         crate::builtins::alias(self.vm, alias, &target.to_ascii_lowercase());
@@ -1409,6 +1426,9 @@ pub trait NativeIterator {
     }
 }
 
+/// Reads the one property it is for ([`ClassHooks::direct_reads`]).
+pub type DirectRead = fn(&mut Vm, &Obj) -> VmResult<Option<Value>>;
+
 /// Object handlers of a native class (`zend_object_handlers`). Every hook
 /// is optional; `Ok(None)` from a hook means "use the default behaviour".
 /// Hooks are inherited by subclasses (including user classes).
@@ -1456,6 +1476,12 @@ pub struct ClassHooks {
     /// (`get_property_ptr_ptr` returning NULL). `read_property` must not
     /// run user code for a listed name.
     pub native_props: Option<&'static [&'static [u8]]>,
+    /// Functions that read one property each, by its name. A site that reads
+    /// a listed name of an object of the class goes to its function at once.
+    /// It gives what `read_property` would, or `Ok(None)`, having done
+    /// nothing, when `read_property` has to be asked. It must not run user
+    /// code.
+    pub direct_reads: Option<&'static [(&'static [u8], DirectRead)]>,
     /// For a class whose property handlers depend on the object
     /// (`ARRAY_AS_PROPS`): whether they decline every name of this one, so
     /// that its properties are the standard handlers'. It must not run

@@ -35,6 +35,8 @@ pub(crate) enum Data {
     None,
     /// An `IntlTimeZone`'s zone.
     Zone(php_intl::timezone::TimeZone),
+    /// An `IntlIterator`'s state.
+    Iter(crate::iter::IterState),
     /// Any other payload.
     Boxed(Box<dyn Any>),
 }
@@ -45,6 +47,7 @@ impl Data {
         match self {
             Data::None => None,
             Data::Zone(z) => Some(z),
+            Data::Iter(i) => Some(i),
             Data::Boxed(b) => Some(&mut **b),
         }
     }
@@ -54,6 +57,7 @@ impl Data {
         match self {
             Data::None => None,
             Data::Zone(z) => Some(z),
+            Data::Iter(i) => Some(i),
             Data::Boxed(b) => Some(&**b),
         }
     }
@@ -68,6 +72,11 @@ impl Data {
                 return Data::Zone(z);
             }
         }
+        if let Some(i) = (&mut v as &mut dyn Any).downcast_mut::<Option<crate::iter::IterState>>() {
+            if let Some(i) = i.take() {
+                return Data::Iter(i);
+            }
+        }
         match v {
             Some(v) => Data::Boxed(Box::new(v)),
             None => Data::None,
@@ -79,6 +88,7 @@ impl Data {
         match std::mem::take(self) {
             Data::None => None,
             Data::Zone(z) => Some(Box::new(z)),
+            Data::Iter(i) => Some(Box::new(i)),
             Data::Boxed(b) => Some(b),
         }
     }

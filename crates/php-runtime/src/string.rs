@@ -939,6 +939,15 @@ unsafe fn new_block_extended(len: usize, flags: u32) -> *mut u8 {
     }
 }
 
+/// Whether `bytes` are valid UTF-8 (`zend_string` validity, and
+/// `mb_fast_check_utf8` in `ext/mbstring/mbstring.c`): with the vector
+/// instructions the processor has, from 64 bytes on.
+#[inline]
+#[must_use]
+pub fn is_utf8(bytes: &[u8]) -> bool {
+    simdutf8::basic::from_utf8(bytes).is_ok()
+}
+
 /// The length of `parts` together, and whether all of them are valid UTF-8
 /// ([`F_VALID_UTF8`]) as far as that is known; `None` as soon as one is
 /// empty.
@@ -1607,7 +1616,7 @@ impl ZStr {
         if self.is_valid_utf8() {
             return true;
         }
-        let valid = std::str::from_utf8(self.as_bytes()).is_ok();
+        let valid = is_utf8(self.as_bytes());
         if valid {
             self.mark_valid_utf8();
         }

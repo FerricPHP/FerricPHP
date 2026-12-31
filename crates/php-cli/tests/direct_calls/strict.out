@@ -1,0 +1,7 @@
+ours0003
+strcasecmp(): Argument #1 ($string1) must be of type string, int given @8
+get_cfg_var(): Argument #1 ($option) must be of type string, int given
+strcasecmp(): Argument #1 ($string1) must be of type string, int given @8
+get_cfg_var(): Argument #1 ($option) must be of type string, int given
+3.14
+0,0

@@ -158,7 +158,7 @@ fn get_cfg_var(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     };
     Some(
-        vm.configuration_value(name.as_bytes())
+        vm.configuration_value_of(name)
             .unwrap_or(Value::Bool(false)),
     )
 }

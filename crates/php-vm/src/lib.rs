@@ -325,6 +325,7 @@ impl Vm {
             request_id: vm::next_request_id(),
             ini,
             configuration: None,
+            configuration_names: std::cell::OnceCell::new(),
             output: php_support::output::OutputStack::new(),
             stdout,
             error_reporting: 30719,

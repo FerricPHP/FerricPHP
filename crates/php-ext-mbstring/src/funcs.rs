@@ -896,7 +896,7 @@ pub fn check_encoding_utf8(s: &ZStr) -> bool {
     if s.is_valid_utf8() {
         return true;
     }
-    if std::str::from_utf8(s.as_bytes()).is_ok() {
+    if php_runtime::string::is_utf8(s.as_bytes()) {
         s.mark_valid_utf8();
         true
     } else {

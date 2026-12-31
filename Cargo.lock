@@ -3228,6 +3228,9 @@ dependencies = [
 [[package]]
 name = "php-runtime"
 version = "0.1.0"
+dependencies = [
+ "simdutf8",
+]
 
 [[package]]
 name = "php-sapi"

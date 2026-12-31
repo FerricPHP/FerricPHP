@@ -768,7 +768,7 @@ fn mb_check_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         if s.is_valid_utf8() {
             return Some(Value::Bool(true));
         }
-        let ok = std::str::from_utf8(s.as_bytes()).is_ok();
+        let ok = php_runtime::string::is_utf8(s.as_bytes());
         if ok {
             s.mark_valid_utf8();
         }
@@ -987,7 +987,7 @@ fn mb_convert_encoding_general(s: &ZStr, to: &ZStr, from: Option<&[u8]>) -> Opti
             return Ok(None);
         }
         let unchanged = if to_enc.is_utf8() && from_enc.is_utf8() {
-            s.is_valid_utf8() || std::str::from_utf8(s.as_bytes()).is_ok()
+            s.is_valid_utf8() || php_runtime::string::is_utf8(s.as_bytes())
         } else {
             ascii_transparent(to_enc) && ascii_transparent(from_enc) && s.as_bytes().is_ascii()
         };
@@ -1026,7 +1026,7 @@ fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let to = str_at(args, 1)?;
     let from = opt_str(args, 2)?;
     if is_utf8(Some(to.as_bytes())) && is_utf8(from) {
-        if !s.is_valid_utf8() && std::str::from_utf8(s.as_bytes()).is_err() {
+        if !s.is_valid_utf8() && !php_runtime::string::is_utf8(s.as_bytes()) {
             return None;
         }
         if s.len() > LARGE && !super::strings::fits(super::strings::zstr_size(s.len())) {
@@ -1067,7 +1067,7 @@ fn mb_convert_encoding_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
         let to = args[1].as_str()?;
         let from = opt_str_val(args, 2)?;
         if is_utf8(Some(to.as_bytes())) && is_utf8(from) {
-            if !s.is_valid_utf8() && std::str::from_utf8(s.as_bytes()).is_err() {
+            if !s.is_valid_utf8() && !php_runtime::string::is_utf8(s.as_bytes()) {
                 // Invalid UTF-8 must run substitution and update `illegalchars`.
                 return None;
             }

@@ -29,7 +29,7 @@ pub(crate) mod text;
 
 /// One direct function: the VM (read only: the sent values borrow its frame), the sent values, the result or `None` (not a shape
 /// it answers).
-pub(crate) type DirectFn = fn(&Vm, &[&Value]) -> Option<Value>;
+pub(crate) type DirectFn = crate::ext::DirectFn;
 
 /// One direct function with mutable access to the call frame's owned argument
 /// slots (`slots[0..n]`), allowing `rc == 1` temporaries to be mutated or

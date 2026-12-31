@@ -317,7 +317,7 @@ pub(crate) fn set_last_error(e: PregError) {
 
 /// The current `preg_last_error()` value.
 pub(crate) fn last_error() -> PregError {
-    with(|p| p.last_error())
+    php_pcre::last_error()
 }
 
 /// `RSHUTDOWN`: resets the request's state; the compiled patterns stay

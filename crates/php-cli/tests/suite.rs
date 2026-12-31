@@ -94,6 +94,7 @@ mod php_cli_tests {
     mod debug_zval_dump_references;
     mod declared_values;
     mod dimension_exceptions;
+    mod direct_calls;
     mod dom_kept_items;
     mod dom_node_arguments_memory;
     mod dom_read_only_nodes;

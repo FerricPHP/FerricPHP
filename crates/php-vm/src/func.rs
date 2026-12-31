@@ -628,6 +628,8 @@ pub struct Builtin {
     quick_call: OnceCell<Option<crate::ext::QuickCallFn>>,
     /// [`Builtin::before_args`], when the function has one.
     before_args: Cell<Option<BeforeArgsFn>>,
+    /// [`Builtin::direct`], when its module gave one.
+    direct: Cell<Option<crate::direct::DirectFn>>,
 }
 
 /// One parameter's entry of [`Builtin::cached_default`].
@@ -815,10 +817,20 @@ impl Builtin {
             quick: OnceCell::new(),
             quick_call: OnceCell::new(),
             before_args: Cell::new(None),
+            direct: Cell::new(None),
         }
     }
 
     /// Gives the function the [`BeforeArgsFn`] `f`.
+    pub(crate) fn set_direct(&self, f: crate::direct::DirectFn) {
+        self.direct.set(Some(f));
+    }
+
+    /// The function's [`crate::ext::DirectFn`], if its module gave one.
+    pub(crate) fn direct(&self) -> Option<crate::direct::DirectFn> {
+        self.direct.get()
+    }
+
     pub(crate) fn set_before_args(&self, f: BeforeArgsFn) {
         self.before_args.set(Some(f));
     }
@@ -959,6 +971,7 @@ impl Builtin {
             quick: OnceCell::new(),
             quick_call: OnceCell::new(),
             before_args: Cell::new(None),
+            direct: Cell::new(None),
         }
     }
 
@@ -983,6 +996,7 @@ impl Builtin {
             quick: OnceCell::new(),
             quick_call: OnceCell::new(),
             before_args: Cell::new(None),
+            direct: Cell::new(None),
         }
     }
 
