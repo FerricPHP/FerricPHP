@@ -529,6 +529,52 @@ fn a_failed_preload_script_exits_with_status_1() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What goes wrong as the preload script's request ends doesn't fail the
+/// startup: the main script runs, and the process ends with the status that
+/// was left unless the script has one of its own. Expected values from php8.5.
+#[test]
+fn the_end_of_the_preload_request_fails_no_startup() {
+    let dir = temp_dir("preload-end");
+    let fiber = "class Q { public static $w; } Q::$w = new Fiber(function () { try { Fiber::suspend(); } finally { END } }); Q::$w->start();";
+    let generator = "$w = (function () { try { yield 1; } finally { throw new Exception('x'); } })(); $w->current();";
+    let throws = "throw new Exception('x');";
+    let shutdown = |end: &str| format!("register_shutdown_function(function () {{ {end} }});");
+    for (source, status) in [
+        (shutdown(throws), 255),
+        (shutdown("exit(4);"), 4),
+        (
+            format!("class A {{ function __destruct() {{ {throws} }} }} $x = new A;"),
+            255,
+        ),
+        (
+            format!("class A {{ public static $o; function __destruct() {{ {throws} }} }} A::$o = new A;"),
+            255,
+        ),
+        (generator.to_string(), 255),
+        (fiber.replace("END", throws), 255),
+        (fiber.replace("END", "exit(5);"), 5),
+        (fiber.replace("END", "strlen('x');"), 0),
+    ] {
+        let pre = dir.join("pre.php");
+        std::fs::write(&pre, format!("<?php {source}")).unwrap();
+        let preload = format!("opcache.preload={}", pre.display());
+        let run = |code: &str| {
+            let out = php_in(&dir, &["-d", "opcache.enable_cli=1", "-d", &preload, "-r", code]);
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(stdout.ends_with("main"), "{source}: {stdout}");
+            assert_eq!(
+                stdout.contains("Uncaught Exception: x"),
+                status == 255,
+                "{source}: {stdout}"
+            );
+            out.status.code()
+        };
+        assert_eq!(run("echo 'main';"), Some(status), "{source}");
+        assert_eq!(run("echo 'main'; exit(3);"), Some(3), "{source}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `valid_environment_name()`: a variable whose name has a space, a dot or a
 /// bracket is in none of the arrays; `getenv($name)` finds it.
 #[test]

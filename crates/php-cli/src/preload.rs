@@ -5,11 +5,14 @@
 use crate::config::Config;
 use crate::startup::Reporter;
 use php_vm::{PersistentDeclarations, Throw, Vm};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 thread_local! {
     static DECLARATIONS: RefCell<Option<Rc<PersistentDeclarations>>> = const { RefCell::new(None) };
+    /// `EG(exit_status)` as the end of the preload script's request left it:
+    /// that of a main script which ends without one of its own.
+    static STATUS: Cell<i32> = const { Cell::new(0) };
 }
 
 fn enabled(cfg: &Config) -> bool {
@@ -41,7 +44,9 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
         let result = vm.run_preload(&source, &path);
         // A preload script that fails, or exits, fails the module startup,
         // whatever its own status (`exit_status = 1`, sapi/cli/php_cli.c).
-        vm.finish_preload(result).map_err(|_| 1)
+        let declarations = vm.finish_preload(result).map_err(|_| 1);
+        STATUS.set(vm.exit_status);
+        declarations
     };
     let preloaded = php_ext_opcache::preload::finish_startup(crate::new_vm(&startup_config), &run)?;
     DECLARATIONS.with(|d| *d.borrow_mut() = preloaded.map(Rc::new));
@@ -76,6 +81,8 @@ pub(crate) fn install(vm: &mut Vm) -> Result<(), Throw> {
     let persistent = DECLARATIONS.with(|d| d.borrow().clone());
     if let Some(persistent) = persistent {
         vm.install_persistent_declarations(&persistent)?;
+        // (Once: a later request of the process begins without.)
+        vm.exit_status = STATUS.take();
     }
     Ok(())
 }
