@@ -382,8 +382,9 @@ impl Vm {
         let options = super::declares::declaration_options(&c.file)?;
         let table = self.plain_evals.ready.as_ref()?.class_table.clone();
         let source = Rc::from(src.as_bytes());
-        let built =
-            crate::decl_builder::build_decls(&program, source, options, &declared, table).ok()?;
+        let built = crate::decl_builder::build_decls(&program, source, options, &declared, table);
+        self.forget_asked();
+        let built = built.ok()?;
         if !built.warnings.is_empty() || built.main_num_statics != 0 {
             return None;
         }
@@ -429,6 +430,14 @@ impl Vm {
             self.plain_evals.ready = Some(php_memlimit::cached(|| self.make_ready(from, file)));
         }
         self.plain_evals.ready.as_ref().expect("made just now")
+    }
+
+    /// Drops what the lookups noted for the eval just compiled: the next would
+    /// look through it, and it is the request's memory.
+    pub(super) fn forget_asked(&self) {
+        if let Some(r) = &self.plain_evals.ready {
+            drop(r.asked.take());
+        }
     }
 
     fn make_ready(&mut self, from: MadeFrom, file: &ZStr) -> Ready {
@@ -562,10 +571,7 @@ impl Vm {
         let _persist = crate::zend_opcode::PersistImmutableLiterals::new(false);
         let compiled =
             crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env);
-        if let Some(r) = &self.plain_evals.ready {
-            // (The list itself is the request's memory.)
-            drop(r.asked.take());
-        }
+        self.forget_asked();
         let constants = asked.map(|a| a.take()).unwrap_or_default();
         Some((compiled.ok()?, constants))
     }

@@ -14,7 +14,7 @@
 use super::later::{function_waits, hand_over, method_waits, LeftOut};
 use super::LiteralCompile;
 use crate::compiler::meta::DeclMeta;
-use crate::compiler::CompileOptions;
+use crate::compiler::{CompileOptions, CompiledUnit};
 use crate::decl_builder::{build_fn_host, build_main_host, build_unit_from_decls, FnAst};
 use crate::opcode::DeclTable;
 use crate::vm::{Vm, VmResult};
@@ -123,10 +123,29 @@ impl Vm {
         if !only_declares(&program) {
             return None;
         }
-        let ready = self.ready(&file, line, false);
+        let made = self.make_declarations(&mut program, src, &file, line);
+        self.forget_asked();
+        drop(compiling);
+        let unit = made?;
+        // (As a file's: `Vm::compile_source_default`.)
+        ZStr::permanentize_literals(literals);
+        php_memlimit::lasting(|| self.units.push(unit.clone()));
+        Some(self.declare_all(&unit).map(|()| Value::Null))
+    }
+
+    /// The unit of `program`, which only declares, with nothing declared yet;
+    /// `None` when that is for the full way.
+    fn make_declarations(
+        &mut self,
+        program: &mut Program,
+        src: &ZStr,
+        file: &ZStr,
+        line: u32,
+    ) -> Option<Rc<CompiledUnit>> {
+        let ready = self.ready(file, line, false);
         let options = declaration_options(&ready.env)?;
         let (class_table, alone) = (ready.class_table.clone(), ready.alone.clone());
-        let mut meta = DeclMeta::new(&program, Rc::from(src.as_bytes()), &options);
+        let mut meta = DeclMeta::new(program, Rc::from(src.as_bytes()), &options);
         meta.class_table = class_table;
         let table = DeclTable::default();
         let mut left = Vec::new();
@@ -207,7 +226,6 @@ impl Vm {
         if !meta.warnings.is_empty() {
             return None;
         }
-        drop(compiling);
         let table = Rc::new(table);
         let main = build_main_host(table.clone(), options.filename, false, 0);
         let unit = Rc::new(build_unit_from_decls(
@@ -223,16 +241,13 @@ impl Vm {
             main,
             self.anon_counter,
         ));
-        hand_over(&mut program, left);
-        // (As a file's: `Vm::compile_source_default`.)
-        ZStr::permanentize_literals(literals);
-        php_memlimit::lasting(|| self.units.push(unit.clone()));
-        Some(self.declare_all(&unit).map(|()| Value::Null))
+        hand_over(program, left);
+        Some(unit)
     }
 
     /// Declares what `unit` has: before its code would run what can be, then
     /// what its code would.
-    fn declare_all(&mut self, unit: &Rc<crate::compiler::CompiledUnit>) -> VmResult<()> {
+    fn declare_all(&mut self, unit: &Rc<CompiledUnit>) -> VmResult<()> {
         self.declare_hoisted(unit)?;
         let classes = unit.decls.classes.borrow();
         for d in classes.iter() {
