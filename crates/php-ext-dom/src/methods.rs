@@ -21,7 +21,7 @@ use crate::hooks::{builtin_of, builtin_of_class};
 use crate::host::VmHost;
 use crate::run;
 use crate::state::{
-    bytes, dom_object, existing_node_object, node_of, set_dom_object, to_dom, to_value,
+    bytes, dom_object, existing_node_object, item_value, node_of, set_dom_object, to_dom, to_value,
 };
 
 /// A method declaration: declaring class and method.
@@ -324,11 +324,18 @@ pub(crate) fn method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     if name.eq_ignore_ascii_case("getIterator") {
         let mut it = crate::hooks::new_iter(Some(d), Some(this.clone()));
-        it.ensure(vm)?;
+        // The first element's object is made between the iterator and its
+        // `InternalIterator`, which takes the handle given back here.
+        let handle = php_vm::object::HandleGuard::reserve();
+        it.first(vm)?;
+        drop(handle);
         return Ok(Value::Object(vm.new_internal_iterator(Box::new(it))?));
     }
     let dargs = convert_args(vm, a, &meta)?;
-    let r = invoke(vm, a, &meta, || dispatch::call(&d, name, &dargs, &VmHost))?;
+    let r = match invoke(vm, a, &meta, || dispatch::call(&d, name, &dargs, &VmHost))? {
+        Ok(v) => return item_value(vm, &d, v),
+        r => r,
+    };
     finish(vm, r, || {
         method_ctx(
             builtin,
@@ -402,11 +409,11 @@ pub(crate) fn handler(name: &str) -> BuiltinFn {
 /// check and the call, and a call that was made is never made again: its
 /// error is reported here ([`direct_error`]).
 fn direct_method<const M: u8>(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let r = match a.this.as_ref().and_then(dom_object) {
-        Some(d) => run::direct(vm, || direct_call::<M>(&d, passed(a)))?,
-        None => None,
+    let Some(d) = a.this.as_ref().and_then(dom_object) else {
+        return method(vm, a);
     };
-    match r {
+    match run::direct(vm, || direct_call::<M>(&d, passed(a)))? {
+        Some(Ok(v)) if M == ITEM => item_value(vm, &d, v),
         Some(Ok(v)) => to_value(vm, v),
         Some(Err(e)) => direct_error(vm, a, e),
         None => method(vm, a),
@@ -592,12 +599,19 @@ pub(crate) fn quick_call(class: &[u8], method: &[u8]) -> Option<QuickCallFn> {
 /// report, without the VM. An error, or a node that has no PHP object yet,
 /// is left to the method's handler, which does it over.
 fn read_call<const M: u8>(o: &Obj, args: &[Value]) -> Option<Value> {
-    match direct_call::<M>(&dom_object(o)?, args)?.ok()? {
+    let d = dom_object(o)?;
+    match direct_call::<M>(&d, args)?.ok()? {
         DomValue::Null => Some(Value::Null),
         DomValue::Bool(b) => Some(Value::Bool(b)),
         DomValue::Int(i) => Some(Value::Int(i)),
         DomValue::Shared(s) => Some(Value::Str(s)),
-        DomValue::Node(n) => existing_node_object(&n).map(Value::Object),
+        DomValue::Node(n) => {
+            let o = existing_node_object(&n)?;
+            if let DomObject::NodeList(l) = &d {
+                l.hold(&n, &o);
+            }
+            Some(Value::Object(o))
+        }
         _ => None,
     }
 }

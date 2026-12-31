@@ -29,8 +29,36 @@ pub(crate) struct DomState {
     /// run yet, e.g. a `DOMXPath`, or a class without native state).
     pub obj: Option<DomObject>,
     /// PHP objects kept alive by this object (the node objects of a fixed
-    /// node list, which PHP stores in the list's `baseobj` array).
+    /// node list, which PHP stores in the list's `baseobj` array; what a node
+    /// has in property slots, such as its `children`).
     pub keep: Vec<Value>,
+}
+
+/// `dom_nnodemap_objects_free_storage`: a list first lets go of the item it
+/// returned last, then of its nodes or its `baseobj`; what others hold too is
+/// a possible root (`OBJ_RELEASE`).
+impl Drop for DomState {
+    fn drop(&mut self) {
+        if let Some(DomObject::NodeList(l)) = &self.obj {
+            l.let_go();
+        }
+        self.keep.drain(..).for_each(Value::release_noted);
+    }
+}
+
+/// `zend_std_get_gc` of a node's object, whose property slots hold its
+/// `children` and the like, and `dom_html_collection_get_gc`: the `baseobj`.
+/// What other objects keep, and the item a list returned last, C's handlers
+/// don't tell of either.
+pub(crate) fn gc_traverse(s: &DomState, v: &mut php_vm::gc::GcVisitor<'_>) {
+    let told = match &s.obj {
+        Some(DomObject::Node(n)) => n.namespace_parent().is_none(),
+        Some(DomObject::NodeList(l)) => l.class_name() == "Dom\\HTMLCollection",
+        _ => false,
+    };
+    if told {
+        v.values(&s.keep);
+    }
 }
 
 thread_local! {
@@ -263,6 +291,21 @@ pub(crate) fn to_value(vm: &mut Vm, v: DomValue) -> VmResult<Value> {
     })
 }
 
+/// [`to_value`] of what `d` returned by [`NodeList::item`]: a list then has a
+/// reference to the object of the item (`dom_map_cache_obj`).
+///
+/// [`NodeList::item`]: php_dom::lists::NodeList::item
+pub(crate) fn item_value(vm: &mut Vm, d: &DomObject, v: DomValue) -> VmResult<Value> {
+    match (d, v) {
+        (DomObject::NodeList(l), DomValue::Node(n)) => {
+            let o = node_object(vm, &n)?;
+            l.hold(&n, &o);
+            Ok(Value::Object(o))
+        }
+        (_, v) => to_value(vm, v),
+    }
+}
+
 /// Builds a `Dom\NamespaceInfo` object.
 fn namespace_info(vm: &mut Vm, ni: NamespaceInfo) -> VmResult<Value> {
     let Some(cls) = vm.find_class(b"Dom\\NamespaceInfo") else {
@@ -381,6 +424,17 @@ impl DomIter {
         Ok(())
     }
 
+    /// Creates the object of a node collection's first element
+    /// (`php_dom_get_iterator`: `get_item(objmap, 0, &iterator->curobj)`),
+    /// once the iterator itself has its handle.
+    pub(crate) fn first(&mut self, vm: &mut Vm) -> VmResult<()> {
+        self.ensure(vm)?;
+        if !self.tokens && self.cur.is_none() {
+            self.cur = Some(self.fetch_current(vm)?);
+        }
+        Ok(())
+    }
+
     /// The value of the element at the current position (`get_item` into
     /// `curobj`: the node's object is created now if it does not exist).
     fn fetch_current(&self, vm: &mut Vm) -> VmResult<Value> {
@@ -388,7 +442,10 @@ impl DomIter {
             Some(h) => h.0.borrow().current(),
             None => DomValue::Null,
         };
-        to_value(vm, v)
+        match &self.source {
+            Some(d) => item_value(vm, d, v),
+            None => to_value(vm, v),
+        }
     }
 }
 
@@ -410,13 +467,7 @@ impl NativeIterator for DomIter {
             return Ok(());
         }
         self.started = true;
-        self.ensure(vm)?;
-        if !self.tokens {
-            // `php_dom_get_iterator`: `get_item(objmap, 0, &iterator->curobj)`.
-            let first = self.fetch_current(vm)?;
-            self.cur = Some(first);
-        }
-        Ok(())
+        self.first(vm)
     }
 
     fn valid(&mut self, vm: &mut Vm) -> VmResult<bool> {

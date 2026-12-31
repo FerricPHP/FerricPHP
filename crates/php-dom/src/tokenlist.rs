@@ -9,7 +9,7 @@
 //! leave tombstones so that iterator positions behave identically.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::error::{DomError, DomExceptionCode as C, DomResult};
 use crate::lists::Offset;
@@ -105,6 +105,15 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct TokenList(Rc<Inner>);
 
+/// A [`TokenList`] its element knows without keeping it.
+pub(crate) struct WeakTokenList(Weak<Inner>);
+
+impl WeakTokenList {
+    pub(crate) fn upgrade(&self) -> Option<TokenList> {
+        self.0.upgrade().map(TokenList)
+    }
+}
+
 impl PartialEq for TokenList {
     fn eq(&self, o: &Self) -> bool {
         Rc::ptr_eq(&self.0, &o.0)
@@ -126,6 +135,10 @@ impl TokenList {
         }
         *t.0.cached.borrow_mut() = v;
         t
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakTokenList {
+        WeakTokenList(Rc::downgrade(&self.0))
     }
 
     /// The element this list reflects.
