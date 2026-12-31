@@ -1,0 +1,64 @@
+SELECT EXISTS (SELECT 1 FROM u WHERE f(a) > 1): 1|1 calls 2
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE f(a) > 1): 1|1 2|2 3|3 calls 2
+SELECT k FROM t WHERE k = 2 AND EXISTS (SELECT 1 FROM u WHERE f(a) > 1): 2|2 calls 2
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE f(a) > t.k): 1|1 2|2 calls 9
+SELECT (SELECT 1 FROM u WHERE f(a) > 1): 1|1 calls 2
+SELECT (SELECT a FROM u WHERE f(a) > 0): 1|1 calls 1
+SELECT CASE WHEN k > 9 AND f(k) THEN 1 END FROM t: | | | calls 0
+SELECT CASE WHEN k < 9 OR f(k) THEN 1 END FROM t: 1|1 1|1 1|1 calls 0
+SELECT CASE WHEN NOT (k < 9 OR f(k)) THEN 1 END FROM t: | | | calls 0
+SELECT iif(k > 9 AND f(k), 1, 2) FROM t: 2|2 2|2 2|2 calls 0
+SELECT CASE k WHEN f(1) THEN 1 WHEN f(2) THEN 2 END FROM t: 1|1 2|2 | calls 5
+SELECT k > 9 AND f(k) FROM t: 0|0 0|0 0|0 calls 3
+SELECT sum(k) FILTER (WHERE k > 9 AND f(k)) FROM t: | calls 0
+SELECT k FROM t GROUP BY k HAVING k > 9 AND f(k):  calls 0
+SELECT k FROM t WHERE (k > 9 AND f(k)) OR k = 1: 1|1 calls 0
+SELECT k FROM t WHERE CASE WHEN k > 9 AND f(k) THEN 1 END:  calls 0
+SELECT k BETWEEN 5 AND f(k) FROM t: 0|0 0|0 0|0 calls 3
+SELECT k IN (1, f(2), f(3)) FROM t: 1|1 1|1 1|1 calls 3
+SELECT coalesce(k, f(k)), ifnull(k, f(k)), nullif(k, f(k)) FROM t: 1|1|1|1|| 2|2|2|2|| 3|3|3|3|| calls 3
+SELECT coalesce(k, ) FROM t: near ")": syntax error
+SELECT max(k, 1, ) FROM t: near ")": syntax error
+SELECT sum(k,) FROM t: near ")": syntax error
+INSERT INTO t VALUES (9, 9, ): near ")": syntax error
+SELECT k IN (1, 2, ) FROM t: near ")": syntax error
+CREATE TABLE q(a, b, ): near ")": syntax error
+SELECT k, FROM t: near "FROM": syntax error
+SELECT f(,1): near ",": syntax error
+CREATE INDEX qq ON t(k, ): near ")": syntax error
+INSERT INTO t(k, v, ) VALUES (11, 1): near ")": syntax error
+SELECT 1 ORDER BY 1, : incomplete input
+WITH c(a, ) AS (SELECT 1) SELECT * FROM c: near ")": syntax error
+SELECT group_concat(k ORDER BY k, ) FROM t: near ")": syntax error
+SELECT CASE WHEN k > 9 THEN abs(-9223372036854775807 - 1) ELSE 1 END FROM t: 1|1 1|1 1|1 calls 0 
+SELECT CASE WHEN k > 9 AND abs(-9223372036854775807 - 1) > 1 THEN 1 END FROM t: | | | calls 0 
+SELECT k FROM t WHERE k > 9 AND abs(-9223372036854775807 - 1) > 1:  calls 0 integer overflow
+SELECT k FROM t WHERE v > 9 AND abs(-9223372036854775807 - 1) > 1:  calls 0 integer overflow
+SELECT k FROM t WHERE v > 9 OR abs(-9223372036854775807 - 1) > 1:  calls 0 integer overflow
+SELECT coalesce(k, abs(-9223372036854775807 - 1)) FROM t: 1|1 2|2 3|3 calls 0 
+SELECT iif(k < 9, 1, abs(-9223372036854775807 - 1)) FROM t: 1|1 1|1 1|1 calls 0 
+SELECT k > 9 AND abs(-9223372036854775807 - 1) FROM t:  calls 0 integer overflow
+SELECT k FROM t WHERE 'a' COLLATE nocase:  calls 0 
+SELECT k FROM t WHERE k COLLATE nocase: 1|1 2|2 3|3 calls 0 
+SELECT k FROM t WHERE k = 1 AND (k COLLATE nocase): 1|1 calls 0 
+SELECT CASE WHEN k > 1 AND k COLLATE nocase THEN k END FROM t: | 2|2 3|3 calls 0 
+SELECT CASE WHEN json_valid(v) AND json_extract(v, '$.a') = 1 THEN 1 ELSE 0 END FROM (SELECT 'x' v UNION ALL SELECT '{"a":1}'): 0|0 1|1 calls 0 
+SELECT sum(1) FILTER (WHERE json_valid(v) AND json_extract(v, '$.a') = 1) FROM (SELECT 'x' v UNION ALL SELECT '{"a":1}'): 1|1 calls 0 
+SELECT coalesce(k, : incomplete input
+SELECT k IN (1,: incomplete input
+SELECT f(k, , 1) FROM t: near ",": syntax error
+SELECT CASE WHEN (k > 1) AND (NOT (k = 2 OR f(k) = 9)) THEN k END FROM t: | | 3|3 calls 1 
+SELECT CASE WHEN NULL OR k = 2 THEN 1 WHEN NOT (NULL AND k) THEN 2 ELSE 3 END FROM t: 3|3 1|1 3|3 calls 0 
+SELECT CASE WHEN k AND NULL THEN 1 ELSE 2 END, CASE WHEN NOT (k AND NULL) THEN 1 ELSE 2 END, CASE WHEN NOT (k > 1 OR NULL) THEN 1 ELSE 2 END FROM t: 2|2|2|2|2|2 2|2|2|2|2|2 2|2|2|2|2|2 calls 0 
+SELECT sum(k) FILTER (WHERE k > 1 OR f(k)) OVER (ORDER BY k) FROM t: 1|1 3|3 6|6 calls 3 
+SELECT k FROM t WHERE f(1) AND 0:  calls 0 
+SELECT k FROM t WHERE 1 OR f(1): 1|1 2|2 3|3 calls 0 
+SELECT CASE WHEN 1 OR f(k) THEN 2 END FROM t: 2|2 2|2 2|2 calls 0 
+WHEN NEW.v > 9 AND abs(-9223372036854775807 - NEW.k): 4 calls 0
+WHEN NEW.v AND NEW.w:  calls 0
+WHEN NOT NEW.v: 2 calls 0
+WHEN NEW.v < 9 OR f(NEW.v): 1,2,4 calls 2
+WHEN NEW.w: 3 calls 0
+WHEN NEW.k > 1 AND NEW.w IS NULL AND NOT NEW.v > 5: 2 calls 0
+WHEN NEW.v BETWEEN 1 AND 9 AND NEW.w LIKE 'a%': 1 calls 0
+WHEN NEW.w = 'A' COLLATE nocase OR NEW.v = 77: 1,4 calls 0
