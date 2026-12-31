@@ -15,14 +15,21 @@
 //! What is kept at the end of the request is unwound with the other fibers.
 
 use crate::fiber::FiberState;
-use crate::func::Args;
+use crate::func::{Args, Builtin, Func};
 use crate::vm::{Throw, Vm, VmResult};
-use php_runtime::{Obj, Value};
+use php_runtime::{Obj, Value, ZStr};
 use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The collector's part of `zend_gc_globals` for destructors in a fiber.
 #[derive(Default)]
 struct State {
+    /// `gc_destructor_fiber`, the function of every such fiber: one, since
+    /// the VM keeps a frame record for good of each internal function that
+    /// was called ([`internal_function_for_builtin`]).
+    ///
+    /// [`internal_function_for_builtin`]: crate::zend_execute::internal_function_for_builtin
+    function: Option<Rc<Builtin>>,
     /// `dtor_fiber`: the fiber the collector owns.
     fiber: Option<Obj>,
     /// Tells it from the fibers it owned before: the number of the fiber
@@ -52,6 +59,20 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 /// The name the function has in backtraces.
 const FN_NAME: &str = "gc_destructor_fiber";
+
+/// The internal function `gc_destructor_fiber`.
+fn function() -> Rc<Builtin> {
+    state(|s| {
+        let f = s.function.get_or_insert_with(|| {
+            php_memlimit::persistent(|| {
+                let name = ZStr::from(FN_NAME);
+                let sig = "gc_destructor_fiber(): void";
+                Rc::new(Builtin::from_static_stub(name, sig, 0, gc_destructor_fiber))
+            })
+        });
+        f.clone()
+    })
+}
 
 /// The fiber is not the collector's any more.
 fn disown() -> Option<Obj> {
@@ -165,8 +186,10 @@ impl Vm {
             return Ok(());
         };
         // The function is reachable only through this fiber.
-        let lc =
-            crate::builtins::reg_dynamic(self, &format!("{FN_NAME}(): void"), gc_destructor_fiber);
+        let lc = ZStr::from(FN_NAME);
+        self.functions.insert(lc.clone(), Func::Builtin(function()));
+        crate::func::bump_func_table_version();
+        self.internal_fn_gen += 1;
         let fiber = self.new_object_with_args(&cls, vec![Value::string(FN_NAME)]);
         self.functions.remove(&lc);
         crate::func::bump_func_table_version();
