@@ -1342,7 +1342,7 @@ impl<T: 'static> Drop for NativeBlock<T> {
         {
             // All that is left of `free_object`, there being no slots.
             leave_root_buffer(&self.data);
-            free_handle(handle);
+            free_handle(handle, false);
         } else {
             free_object(&mut self.data, &mut []);
         }
@@ -1591,6 +1591,32 @@ impl ObjectStore {
         debug_assert!(!slot.is_free(), "handle {handle} freed twice");
         *slot = StoreSlot::free(next);
         self.free_head = handle;
+    }
+
+    /// [`ObjectStore::push_free`] for the handle of `o`, whose last handle is
+    /// gone and whose block is still there: the slot's weak handle is given
+    /// back without a look whether it was the last. `false`, and nothing is
+    /// done, when handles wait for others or the slot is not `o`'s.
+    ///
+    /// # Safety
+    /// `o`'s block has not been given up.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the end of the objects' releases
+    unsafe fn push_free_of(&mut self, o: &Obj, handle: u32) -> bool {
+        let next = self.free_head;
+        let Some(slot) = self.objects.get_mut((handle as usize).wrapping_sub(1)) else {
+            return false;
+        };
+        if !o.is_weak_raw(slot.0) || !self.followers.is_empty() {
+            return false;
+        }
+        // SAFETY: the slot held the weak handle, which it forgets here.
+        unsafe {
+            std::mem::forget(std::mem::replace(slot, StoreSlot::free(next)));
+            o.forget_weak_raw();
+        }
+        self.free_head = handle;
+        true
     }
 
     /// The slot of `handle` cleared, then [`ObjectStore::release_handle`].
@@ -1942,7 +1968,7 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value]) {
         // An object that was `$this` of a constructor or of a method called on
         // a temporary is in the root buffer.
         leave_root_buffer(d);
-        return free_handle(handle);
+        return free_handle(handle, false);
     }
     if bare && flags & oflags::WEAKLY_REF == 0 {
         let r = slots.as_mut_ptr_range();
@@ -1967,14 +1993,38 @@ fn leave_root_buffer(d: &ObjectData) {
     }
 }
 
-/// The handle of an object that released nothing, so queued no destructor
-/// itself: it goes back unless one is waiting ([`anchor_since`]).
+/// `ZEND_OBJECTS_STORE_PUT_FREE_LIST`: the handle of `o`, all of whose
+/// contents are released, goes back on the free list, unless it waits for a
+/// destructor ([`anchor_since`]): one that is due, or was `queued` by the
+/// release. Without a call where nothing waits, as nearly always.
+///
+/// # Safety
+/// The last handle of `o` is gone, and its block still there.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the end of the objects' releases
+unsafe fn give_handle_back(o: &Obj, handle: u32, queued: bool) {
+    let done = !queued
+        && !has_pending_destructors()
+        && STORE
+            .try_with(|s| match s.try_borrow_mut() {
+                // SAFETY: the caller's.
+                Ok(mut s) => unsafe { s.push_free_of(o, handle) },
+                Err(_) => false,
+            })
+            .unwrap_or(false);
+    if php_runtime::hint::unexpected(!done) {
+        free_handle(handle, queued);
+    }
+}
+
+/// [`give_handle_back`] where something may wait.
+#[cold]
 #[inline(never)]
-fn free_handle(handle: u32) {
-    let anchor = if php_runtime::hint::expected(!has_pending_destructors()) {
-        None
-    } else {
+fn free_handle(handle: u32, queued: bool) {
+    let anchor = if queued || has_pending_destructors() {
         last_pending_handle()
+    } else {
+        None
     };
     release_store_slot(handle, anchor);
 }
@@ -2033,17 +2083,12 @@ unsafe fn release_plain(o: &Obj) {
         }
         let handle = d.handle.get();
         o.count_down_last();
-        let end = first.add(d.slots.len());
-        let mut p = first;
-        while p != end && owns_nothing(&*p) {
-            p = p.add(1);
-        }
-        if p == end {
-            leave_root_buffer(d);
-            free_handle(handle);
-        } else {
-            free_slots(handle, p, end, &raw const d.dynamic.gc_info);
-        }
+        let seq = PENDING_SEQ.with(Cell::get);
+        // `zend_object_std_dtor`'s `i_zval_ptr_dtor` of each property, as a
+        // returning function's variables are released.
+        crate::zend_execute::release_cvs_range(first, first.add(d.slots.len()));
+        leave_root_buffer(d);
+        give_handle_back(&o, handle, PENDING_SEQ.with(Cell::get) != seq);
         drop(ptr::read(&raw const d.class));
         o.free_block();
     }
@@ -2077,7 +2122,7 @@ unsafe fn release_tailed(o: &Obj) {
         }
         let handle = d.handle.get();
         o.count_down_last();
-        let seq = PENDING_SEQ.try_with(Cell::get).unwrap_or(0);
+        let seq = PENDING_SEQ.with(Cell::get);
         if flags & oflags::TAIL_STATE != 0 {
             d.flags.set(flags & !oflags::TAIL_STATE);
             if let Some(state) = d.tail_cell().read().into_inner() {
@@ -2085,7 +2130,7 @@ unsafe fn release_tailed(o: &Obj) {
             }
         }
         leave_root_buffer(d);
-        release_store_slot(handle, anchor_since(seq));
+        give_handle_back(&o, handle, PENDING_SEQ.with(Cell::get) != seq);
         drop(ptr::read(&raw const d.class));
         o.free_block();
     }
@@ -2122,7 +2167,7 @@ unsafe fn release_closure(o: &Obj) {
             crate::closure::free_closure_data(c);
         }
         leave_root_buffer(d);
-        free_handle(handle);
+        give_handle_back(&o, handle, false);
         drop(ptr::read(&raw const d.class));
         o.free_block_of::<Block>();
     }
@@ -2167,9 +2212,10 @@ fn root_state(state: &dyn Any, in_block: bool) {
 /// `first` to `end` are values of an object without a handle left: nobody
 /// else reads them, and nobody reads or drops them after. `gc_info` is that
 /// object's.
+#[cold]
 #[inline(never)]
 unsafe fn free_slots(handle: u32, first: *mut Value, end: *mut Value, gc_info: *const Cell<u32>) {
-    let seq = PENDING_SEQ.try_with(Cell::get).unwrap_or(0);
+    let seq = PENDING_SEQ.with(Cell::get);
     // SAFETY: the caller's.
     let info = unsafe {
         crate::zend_execute::release_cvs_range(first, end);
@@ -2178,7 +2224,7 @@ unsafe fn free_slots(handle: u32, first: *mut Value, end: *mut Value, gc_info: *
     if info != 0 {
         php_runtime::ref_roots::root_freed(info);
     }
-    release_store_slot(handle, anchor_since(seq));
+    free_handle(handle, PENDING_SEQ.with(Cell::get) != seq);
 }
 
 /// Whom a handle being freed waits for: a destructor queued since the count
