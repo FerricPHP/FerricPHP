@@ -2144,6 +2144,12 @@ impl compat::Settings for Connection {
     }
 
     fn set_case_sensitive_like(&self, on: bool) {
+        // `sqlite3RegisterLikeFunctions()` puts its own in the place of others.
+        if self.rules.has_function("like") {
+            for count in [2, 3] {
+                self.create_function(b"like", count, 0, None);
+            }
+        }
         self.rules.set_case_sensitive_like(on);
     }
 
