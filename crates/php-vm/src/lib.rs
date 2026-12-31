@@ -336,6 +336,7 @@ impl Vm {
             script_cache: HashMap::default(),
             eval_cache: crate::include::EvalCache::default(),
             plain_evals: crate::include::PlainEvals::default(),
+            eval_parsed: None,
             eval_asked: None,
             autoloaders: Vec::new(),
             autoloading: Vec::new(),
@@ -863,7 +864,7 @@ impl Vm {
         };
         match php_parser::parse(src, &opts) {
             Ok(_) => Ok(()),
-            Err(e) => Err((e.message, e.line, e.kind == php_parser::ErrorKind::Parse)),
+            Err(e) => Err((e.message.clone(), e.line, e.kind == php_parser::ErrorKind::Parse)),
         }
     }
 }

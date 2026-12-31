@@ -12,7 +12,6 @@
 //! ([`super::Vm::op_include`]), which starts over and is the one that reports.
 
 use super::later::{function_waits, hand_over, method_waits, LeftOut};
-use super::LiteralCompile;
 use crate::compiler::meta::DeclMeta;
 use crate::compiler::{CompileOptions, CompiledUnit};
 use crate::decl_builder::{build_fn_host, build_main_host, build_unit_from_decls, FnAst};
@@ -20,27 +19,8 @@ use crate::opcode::DeclTable;
 use crate::vm::{Vm, VmResult};
 use crate::zend_compile::{FileEnv, FnRecord, ZendCompile};
 use php_parser::ast::{ClassDecl, ClassKind, ClassMemberKind, NameKind, Program, StmtKind};
-use php_runtime::{Value, ZStr};
+use php_runtime::ZStr;
 use std::rc::Rc;
-
-/// Whether `src` starts as a declaration does.
-fn starts_with_declaration(src: &[u8]) -> bool {
-    let src = src.trim_ascii_start();
-    let word = src
-        .iter()
-        .position(|c| !c.is_ascii_alphabetic())
-        .map_or(src, |n| &src[..n]);
-    match word.len() {
-        5 => word.eq_ignore_ascii_case(b"class") || word.eq_ignore_ascii_case(b"final"),
-        8 => {
-            word.eq_ignore_ascii_case(b"function")
-                || word.eq_ignore_ascii_case(b"abstract")
-                || word.eq_ignore_ascii_case(b"readonly")
-        }
-        9 => word.eq_ignore_ascii_case(b"interface"),
-        _ => false,
-    }
-}
 
 /// A class of properties and methods alone whose bodies can wait.
 fn plain_class(c: &ClassDecl) -> bool {
@@ -105,43 +85,18 @@ pub(super) fn declaration_options(env: &FileEnv) -> Option<CompileOptions> {
 }
 
 impl Vm {
-    /// `eval($v)` when that only declares; `None`, with nothing done, for the
-    /// other ways.
-    pub(super) fn eval_declares(&mut self, v: &Value) -> Option<VmResult<Value>> {
-        let src = v.as_str()?;
-        if !starts_with_declaration(src.as_bytes())
-            || crate::observer::spec_observer()
-            || !self.user_opcode_handlers.is_empty()
-            || self.ini.get_bool("zend.multibyte")
-        {
-            return None;
-        }
-        let (file, line) = self.current_location();
-        let literals = ZStr::begin_literal_generation();
-        let compiling = LiteralCompile;
-        let mut program = self.parse_source(src.as_bytes(), true, false).ok()?;
-        if !only_declares(&program) {
-            return None;
-        }
-        let made = self.make_declarations(&mut program, src, &file, line);
-        self.forget_asked();
-        drop(compiling);
-        let unit = made?;
-        // (As a file's: `Vm::compile_source_default`.)
-        ZStr::permanentize_literals(literals);
-        php_memlimit::lasting(|| self.units.push(unit.clone()));
-        Some(self.declare_all(&unit).map(|()| Value::Null))
-    }
-
     /// The unit of `program`, which only declares, with nothing declared yet;
     /// `None` when that is for the full way.
-    fn make_declarations(
+    pub(super) fn make_declarations(
         &mut self,
         program: &mut Program,
         src: &ZStr,
         file: &ZStr,
         line: u32,
     ) -> Option<Rc<CompiledUnit>> {
+        if !only_declares(program) {
+            return None;
+        }
         let ready = self.ready(file, line, false);
         let options = declaration_options(&ready.env)?;
         let (class_table, alone) = (ready.class_table.clone(), ready.alone.clone());
@@ -247,41 +202,12 @@ impl Vm {
 
     /// Declares what `unit` has: before its code would run what can be, then
     /// what its code would.
-    fn declare_all(&mut self, unit: &Rc<CompiledUnit>) -> VmResult<()> {
+    pub(super) fn declare_all(&mut self, unit: &Rc<CompiledUnit>) -> VmResult<()> {
         self.declare_hoisted(unit)?;
         let classes = unit.decls.classes.borrow();
         for d in classes.iter() {
             self.declare_class_stmt(d)?;
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::starts_with_declaration;
-
-    #[test]
-    fn declarations_start_with_their_words() {
-        for code in [
-            "class A {}",
-            "\n  final class A {}",
-            "abstract class A {}",
-            "FUNCTION f() {}",
-            "interface I {}",
-            "readonly class A {}",
-        ] {
-            assert!(starts_with_declaration(code.as_bytes()), "{code}");
-        }
-        for code in [
-            "return 1;",
-            "",
-            "  ",
-            "classes();",
-            "$class = 1;",
-            "if (1) {}",
-        ] {
-            assert!(!starts_with_declaration(code.as_bytes()), "{code}");
-        }
     }
 }

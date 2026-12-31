@@ -126,6 +126,90 @@ pub struct Lexer<'a> {
     skip_trivia: bool,
 }
 
+/// What a byte starts for [`Lexer::quick_token`].
+mod quick {
+    /// Something [`super::Lexer::next_kind`] has to look at.
+    pub const OTHER: u8 = 0;
+    /// A label.
+    pub const LABEL: u8 = 1;
+    /// A variable.
+    pub const DOLLAR: u8 = 2;
+    /// A token of this byte alone, whatever follows.
+    pub const ONE: u8 = 3;
+    /// A token of this byte alone unless it, `=` or `>` follows.
+    pub const OPERATOR: u8 = 4;
+    /// A bracket that opens, and one that closes.
+    pub const OPEN: u8 = 5;
+    pub const CLOSE: u8 = 6;
+    /// `(`, which may start a cast.
+    pub const PAREN: u8 = 7;
+    /// `.`, which may start a number.
+    pub const DOT: u8 = 8;
+    /// `-`, which may start `->`.
+    pub const MINUS: u8 = 9;
+}
+
+/// What a byte starts, and which token it is alone.
+static QUICK: [(u8, TokenKind); 256] = {
+    use TokenKind as T;
+    let mut t = [(quick::OTHER, T::BadCharacter); 256];
+    let mut i = 0;
+    while i < 256 {
+        if matches!(i, 0x41..=0x5a | 0x5f | 0x61..=0x7a | 0x80..) {
+            t[i] = (quick::LABEL, T::String);
+        }
+        i += 1;
+    }
+    t[b'$' as usize] = (quick::DOLLAR, T::Variable);
+    t[b';' as usize] = (quick::ONE, T::Semicolon);
+    t[b',' as usize] = (quick::ONE, T::Comma);
+    t[b'=' as usize] = (quick::OPERATOR, T::Equals);
+    t[b':' as usize] = (quick::OPERATOR, T::Colon);
+    t[b'+' as usize] = (quick::OPERATOR, T::Plus);
+    t[b'*' as usize] = (quick::OPERATOR, T::Star);
+    t[b'%' as usize] = (quick::OPERATOR, T::Percent);
+    t[b'!' as usize] = (quick::OPERATOR, T::Bang);
+    t[b'>' as usize] = (quick::OPERATOR, T::Gt);
+    t[b'<' as usize] = (quick::OPERATOR, T::Lt);
+    t[b'[' as usize] = (quick::OPEN, T::LBracket);
+    t[b'{' as usize] = (quick::OPEN, T::LBrace);
+    t[b'(' as usize] = (quick::PAREN, T::LParen);
+    t[b'}' as usize] = (quick::CLOSE, T::RBrace);
+    t[b')' as usize] = (quick::CLOSE, T::RParen);
+    t[b']' as usize] = (quick::CLOSE, T::RBracket);
+    t[b'.' as usize] = (quick::DOT, T::Dot);
+    t[b'-' as usize] = (quick::MINUS, T::Minus);
+    t
+};
+
+/// The end of the label that `src[from]` is in: eight bytes at a time, each
+/// byte's highest bit telling whether it is a letter, a digit, `_` or not
+/// ASCII.
+#[inline]
+fn label_end(src: &[u8], mut from: usize) -> usize {
+    const fn all(b: u8) -> u64 {
+        u64::from_le_bytes([b; 8])
+    }
+    while let Some(chunk) = src.get(from..).and_then(<[u8]>::first_chunk::<8>) {
+        let w = u64::from_le_bytes(*chunk);
+        let x = w & all(0x7f);
+        // (`x + (0x80 - a)` has the bit for a byte of at least `a`.)
+        let digit = (x + all(0x80 - b'0')) & !(x + all(0x7f - b'9'));
+        let lower = x | all(0x20);
+        let letter = (lower + all(0x80 - b'a')) & !(lower + all(0x7f - b'z'));
+        let underscore = !((x ^ all(b'_')) + all(0x7f));
+        let other = !(digit | letter | underscore | w) & all(0x80);
+        if other != 0 {
+            return from + (other.trailing_zeros() / 8) as usize;
+        }
+        from += 8;
+    }
+    while src.get(from).is_some_and(|&c| LABEL_CHAR[usize::from(c)]) {
+        from += 1;
+    }
+    from
+}
+
 /// [`is_label_char`] (`[a-zA-Z0-9_\x80-\xff]`) as a lookup table.
 static LABEL_CHAR: [bool; 256] = {
     let mut t = [false; 256];
@@ -621,6 +705,129 @@ impl<'a> Lexer<'a> {
         self.last
     }
 
+    /// The next token, for a parser ([`LexMode::Parser`]) that skips trivia,
+    /// when it is one of the usual ones: a name, a keyword, a variable, a
+    /// bracket or an operator of one character, which have no value and
+    /// nothing to report. `None` before any other, with only blanks skipped:
+    /// [`Lexer::next_kind`] scans that one. (They are three quarters of the
+    /// tokens of a script.)
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the parser's, once for each token
+    pub fn quick_token(&mut self) -> Option<Token> {
+        use TokenKind as T;
+        let Input::Borrowed(src) = self.src else {
+            return None;
+        };
+        let property = match self.state {
+            State::InScripting => false,
+            State::LookingForProperty => true,
+            _ => return None,
+        };
+        if self.increment_line || self.done || self.value.is_some() || self.error.is_some() {
+            return None;
+        }
+        debug_assert!(self.skip_trivia && self.parser_mode() && self.encoding.is_none());
+        let mut p = self.pos;
+        let c = loop {
+            match src.get(p) {
+                Some(b' ' | b'\t') => p += 1,
+                Some(b'\n') => {
+                    self.line += 1;
+                    p = skip_spaces(src, p + 1);
+                }
+                Some(&c) => break c,
+                None => {
+                    // (The lines are counted.)
+                    self.pos = p;
+                    return None;
+                }
+            }
+        };
+        self.pos = p;
+        let (starts, mut kind) = QUICK[usize::from(c)];
+        let mut end = p + 1;
+        if starts == quick::LABEL {
+            end = label_end(src, end);
+            if property {
+                self.pop_state();
+            } else {
+                let label = &src[p..end];
+                if at(src, end) == b'\\' || label.len() == 1 {
+                    return None;
+                }
+                match keyword(label) {
+                    // (What follows these makes other tokens of them.)
+                    Some(T::Yield | T::Public | T::Protected | T::Private) => return None,
+                    Some(k) => kind = k,
+                    None if label.len() == 4 && label.eq_ignore_ascii_case(b"enum") => return None,
+                    None => {}
+                }
+            }
+        } else if property || starts == quick::OTHER {
+            return None;
+        } else if starts != quick::ONE {
+            let next = at(src, end);
+            match starts {
+                quick::DOLLAR => {
+                    if !is_label_start(next) {
+                        return None;
+                    }
+                    end = label_end(src, end + 1);
+                }
+                quick::OPERATOR => {
+                    if next == c || next == b'=' || next == b'>' {
+                        return None;
+                    }
+                }
+                quick::CLOSE => {
+                    // (`)` is one after `(`, the others two.)
+                    if self
+                        .nesting
+                        .last()
+                        .is_none_or(|n| c.wrapping_sub(n.0).wrapping_sub(1) > 1)
+                    {
+                        return None;
+                    }
+                    self.nesting.pop();
+                    if c == b'}' {
+                        self.pop_state();
+                    }
+                }
+                quick::DOT => {
+                    if next.is_ascii_digit() || next == b'.' || next == b'=' {
+                        return None;
+                    }
+                }
+                quick::MINUS => {
+                    if next == b'>' {
+                        end += 1;
+                        kind = T::ObjectOperator;
+                        self.push_state(State::LookingForProperty);
+                    } else if next == b'-' || next == b'=' {
+                        return None;
+                    }
+                }
+                _ => {
+                    if c == b'(' && (next.is_ascii_alphabetic() || next == b' ' || next == b'\t') {
+                        return None;
+                    }
+                    if c == b'{' {
+                        self.push_state(State::InScripting);
+                    }
+                    self.nesting.push((c, self.line));
+                }
+            }
+        }
+        self.tok_start = p;
+        self.pos = end;
+        self.last = Token {
+            kind,
+            span: Span::new(p, end, self.line),
+            end_line: self.line,
+        };
+        Some(self.last)
+    }
+
     /// Scans the next token, as [`Lexer::next_token_or_end`], and returns
     /// its kind; the rest of it is [`Lexer::last_token`]. The kind comes back in a
     /// register where a whole `Token` came back through memory.
@@ -889,16 +1096,7 @@ impl<'a> Lexer<'a> {
 
     #[inline]
     fn scan_label_end(&self, from: usize) -> usize {
-        let src: &[u8] = &self.src;
-        match src.get(from..) {
-            Some(rest) => {
-                from + rest
-                    .iter()
-                    .position(|&c| !LABEL_CHAR[usize::from(c)])
-                    .unwrap_or(rest.len())
-            }
-            None => from,
-        }
+        label_end(&self.src, from)
     }
 
     /// Matches `{WHITESPACE_OR_COMMENTS}` (one or more) starting at `p`,

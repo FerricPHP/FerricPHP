@@ -17,9 +17,28 @@ pub enum ErrorKind {
     Compile,
 }
 
-/// A fatal error raised while parsing a file.
+/// A fatal error raised while parsing a file: a [`ParseFailure`], behind a
+/// pointer, as every step of the parser returns either what it parsed or this.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParseError {
+pub struct ParseError(Box<ParseFailure>);
+
+impl std::ops::Deref for ParseError {
+    type Target = ParseFailure;
+
+    fn deref(&self) -> &ParseFailure {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ParseError {
+    fn deref_mut(&mut self) -> &mut ParseFailure {
+        &mut self.0
+    }
+}
+
+/// What a [`ParseError`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseFailure {
     /// Parse or compile error.
     pub kind: ErrorKind,
     /// The message, exactly as PHP prints it (without the `Parse error: `
@@ -40,33 +59,32 @@ pub struct ParseError {
 impl ParseError {
     /// Creates a `ParseError`-class error.
     pub fn parse(message: impl Into<String>, line: u32) -> Self {
-        Self {
+        Self(Box::new(ParseFailure {
             kind: ErrorKind::Parse,
             message: message.into(),
             line,
             warnings: Vec::new(),
             thrown: true,
-        }
+        }))
     }
 
     /// Creates a `CompileError`-class error.
     pub fn compile(message: impl Into<String>, line: u32) -> Self {
-        Self {
+        Self(Box::new(ParseFailure {
             kind: ErrorKind::Compile,
             message: message.into(),
             line,
             warnings: Vec::new(),
             thrown: false,
-        }
+        }))
     }
 
     /// Creates a `CompileError` thrown as an exception (see
-    /// [`ParseError::thrown`]).
+    /// [`ParseFailure::thrown`]).
     pub fn compile_exception(message: impl Into<String>, line: u32) -> Self {
-        Self {
-            thrown: true,
-            ..Self::compile(message, line)
-        }
+        let mut e = Self::compile(message, line);
+        e.thrown = true;
+        e
     }
 
     /// The prefix PHP prints before the message (`Parse error` or

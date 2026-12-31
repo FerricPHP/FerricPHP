@@ -355,7 +355,7 @@ impl Parser<'_> {
                 let mut vars = Vec::new();
                 loop {
                     let v = self.expect1(T::Variable)?;
-                    let name = Ident::new(v.text()[1..].to_vec(), v.span);
+                    let name = Ident::new(&v.text()[1..], v.span);
                     let default = if self.eat_kind(T::Equals) {
                         Some(self.parse_expr()?)
                     } else {
@@ -375,6 +375,7 @@ impl Parser<'_> {
                     }
                 }
                 self.advance();
+                self.declares.names = true;
                 StmtKind::Static(vars)
             }
             T::Echo => {
@@ -896,7 +897,7 @@ impl Parser<'_> {
             }
             let var = if self.peek() == T::Variable {
                 let v = self.bump();
-                Some(Ident::new(v.text()[1..].to_vec(), v.span))
+                Some(Ident::new(&v.text()[1..], v.span))
             } else {
                 None
             };

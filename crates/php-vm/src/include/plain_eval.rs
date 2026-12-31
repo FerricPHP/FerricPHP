@@ -56,6 +56,8 @@ pub(crate) struct PlainEvals {
     kept: HashMap<u64, Kept, rustc_hash::FxBuildHasher>,
     /// What the last eval was compiled with.
     ready: Option<Ready>,
+    /// The settings, as of that generation of them and that stack.
+    settings: Cell<Option<((u64, usize), EvalSettings)>>,
     /// What the compiler is told of the builtins, and the generation of the
     /// internal functions it was asked under.
     builtins: Cell<Option<(u64, Builtins)>>,
@@ -67,9 +69,18 @@ impl Default for PlainEvals {
             seen: Box::default(),
             kept: HashMap::default(),
             ready: None,
+            settings: Cell::new(None),
             builtins: Cell::new(None),
         }
     }
+}
+
+/// The settings an eval asks for each time.
+#[derive(Clone, Copy)]
+struct EvalSettings {
+    multibyte: bool,
+    short_tags: bool,
+    stack: super::CompileStack,
 }
 
 /// What all that a [`Ready`] environment was made from is known by.
@@ -119,14 +130,8 @@ pub(super) enum Plain {
     Code(Rc<OpArray>),
     /// The unit of code that makes closures, which they are declared in.
     Unit(Rc<CompiledUnit>),
-}
-
-/// What code declares, going by its words ([`declares`]).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Declares {
-    Nothing,
-    Closures,
-    More,
+    /// That of code that does nothing but declare.
+    Declarations(Rc<CompiledUnit>),
 }
 
 /// The value of `oa` when all it does is to return a constant.
@@ -148,65 +153,6 @@ fn shows_nothing(oa: &OpArray) -> bool {
         Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_) => false,
         _ => true,
     })
-}
-
-/// Whether `src` may declare a closure, or a function, a class or a static
-/// variable, by its words: for those [`Vm::compile_plain`] would be work for
-/// nothing. (A word in a string or a comment only costs the eval its short
-/// way, and a declaration this misses is found when the code is compiled.)
-fn declares(src: &[u8]) -> Declares {
-    let mut found = Declares::Nothing;
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
-    let mut at = 0;
-    // The last byte that is no blank before the word.
-    let mut before = b';';
-    while at < src.len() {
-        let c = src[at];
-        if !word(c) {
-            if !c.is_ascii_whitespace() {
-                before = c;
-            }
-            at += 1;
-            continue;
-        }
-        let len = src[at..].iter().take_while(|&&c| word(c)).count();
-        let (name, rest) = src[at..].split_at(len);
-        at += len;
-        // (`$class`, `$o->class`, `X::class` declare nothing.)
-        if !matches!(c | 0x20, b'c' | b'e' | b'f' | b'i' | b's' | b't')
-            || matches!(before, b'$' | b':' | b'>')
-        {
-            before = c;
-            continue;
-        }
-        before = c;
-        let is = |w: &[u8]| name.eq_ignore_ascii_case(w);
-        if is(b"function") || is(b"fn") {
-            // `function (`, `function &(`: not `function f(`.
-            let mut next = rest.iter().filter(|c| !c.is_ascii_whitespace());
-            let first = next.next();
-            let first = first.filter(|c| **c != b'&').or_else(|| next.next());
-            if first != Some(&b'(') {
-                return Declares::More;
-            }
-            found = Declares::Closures;
-        }
-        if is(b"class") || is(b"interface") {
-            return Declares::More;
-        }
-        if is(b"trait") || is(b"enum") || is(b"static") {
-            // `static $n`, `static fn`, `trait T`: not `static::m()`.
-            let next = rest.iter().find(|c| !c.is_ascii_whitespace());
-            let closure = is(b"static")
-                && rest.trim_ascii_start().get(..2).is_some_and(|w| {
-                    w.eq_ignore_ascii_case(b"fn") || w.eq_ignore_ascii_case(b"fu")
-                });
-            if !closure && next.is_some_and(|&c| c == b'$' || word(c)) {
-                return Declares::More;
-            }
-        }
-    }
-    found
 }
 
 /// Whether there is a `use` or a `const` among `stmts`. What C refuses or warns
@@ -249,41 +195,104 @@ impl Vm {
     /// a file. Nothing has happened then that the other way would not do.
     pub(super) fn plain_eval(&mut self, v: &Value) -> Option<Plain> {
         let src = v.as_str()?;
-        if crate::observer::spec_observer() || !self.user_opcode_handlers.is_empty() {
+        if crate::observer::spec_observer()
+            || !self.user_opcode_handlers.is_empty()
+            || self.eval_settings().multibyte
+        {
             return None;
         }
         let (file, line) = self.current_location();
         let key = (src.hash_value() ^ file.hash_value().rotate_left(17))
             .wrapping_add(u64::from(line).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let code = match self.kept_plain(key, &file, line, src) {
-            Some(code) => code,
-            None => {
-                match declares(src.as_bytes()) {
-                    Declares::Nothing => {}
-                    // (Evaluated again it is kept: `Vm::keep_eval`.)
-                    Declares::Closures if !self.seen_before(key) => {
-                        return self
-                            .compile_with_closures(src, &file, line)
-                            .map(Plain::Unit);
-                    }
-                    _ => return None,
+        let code = if let Some(code) = self.kept_plain(key, &file, line, src) {
+            code
+        } else {
+            let again = src.len() <= MAX_SOURCE && self.seen_before(key);
+            let kept = if again {
+                // (One with closures is kept as its unit.)
+                if let Some(u) = self.kept_eval(src.as_bytes(), &eval_name(&file, line)) {
+                    return Some(Plain::Unit(u));
                 }
-                let again = src.len() <= MAX_SOURCE && self.seen_before(key);
-                let kept = if again {
-                    self.keep_plain(key, &file, line, src)
-                } else {
-                    None
-                };
-                match kept {
-                    Some(code) => code,
-                    None => Rc::from(self.compile_plain(src, &file, line)?),
-                }
+                self.keep_plain(key, &file, line, src)
+            } else {
+                None
+            };
+            match kept {
+                Some(code) => code,
+                None => match self.compile_new(src, &file, line, again)? {
+                    Plain::Code(code) => code,
+                    made => return Some(made),
+                },
             }
         };
         Some(match returned_constant(&code) {
             Some(v) => Plain::Constant(v),
             None => Plain::Code(code),
         })
+    }
+
+    /// The settings an eval asks for.
+    fn eval_settings(&self) -> EvalSettings {
+        // (A fiber has a stack of its own size.)
+        let as_of = (self.ini.generation(), self.native_stack_size);
+        if let Some((g, s)) = self.plain_evals.settings.get() {
+            if g == as_of {
+                return s;
+            }
+        }
+        let s = EvalSettings {
+            multibyte: self.ini.get_bool("zend.multibyte"),
+            short_tags: self.ini.get_bool("short_open_tag"),
+            stack: self.compile_stack(),
+        };
+        self.plain_evals.settings.set(Some((as_of, s)));
+        s
+    }
+
+    /// `zendparse()` of an eval's code, without `zend.multibyte`.
+    fn parse_eval(&self, src: &ZStr) -> Option<php_parser::Program> {
+        let options = php_parser::ParseOptions {
+            short_open_tag: self.eval_settings().short_tags,
+            start_in_scripting: true,
+            skip_shebang: false,
+            ..Default::default()
+        };
+        php_parser::parse(src.as_bytes(), &options).ok()
+    }
+
+    /// What `src` is to run, by what it declares; `again`: it was evaluated
+    /// here before.
+    fn compile_new(&mut self, src: &ZStr, file: &ZStr, line: u32, again: bool) -> Option<Plain> {
+        let literals = ZStr::begin_literal_generation();
+        let compiling = LiteralCompile;
+        let mut program = self.parse_eval(src)?;
+        let made = if program.declares.names {
+            // (Only a declaration of its own is a name's here.)
+            self.make_declarations(&mut program, src, file, line)
+                .map(Plain::Declarations)
+        } else if !program.declares.closures {
+            let made = self.compile_plain(&program, file, line, None);
+            made.map(|(oa, _)| Plain::Code(Rc::from(oa)))
+        } else if again {
+            // (`Vm::keep_eval` keeps it.)
+            None
+        } else {
+            self.compile_with_closures(&program, src, file, line)
+                .map(Plain::Unit)
+        };
+        self.forget_asked();
+        drop(compiling);
+        let Some(made) = made else {
+            // The full way need not parse it again.
+            self.eval_parsed = Some((src.clone(), program));
+            return None;
+        };
+        if let Plain::Declarations(unit) | Plain::Unit(unit) = &made {
+            // (As a file's: `Vm::compile_source_default`.)
+            ZStr::permanentize_literals(literals);
+            php_memlimit::lasting(|| self.units.push(unit.clone()));
+        }
+        Some(made)
     }
 
     /// Notes the eval `key`; whether it was the last one noted in its place.
@@ -322,8 +331,10 @@ impl Vm {
             // (Copies: the strings of the request go with it.)
             let (file, src) = (ZStr::from(file.as_bytes()), ZStr::from(src.as_bytes()));
             let asked = Rc::new(RefCell::new(Vec::new()));
-            let (oa, constants) =
-                self.compile_plain_told(&src, &file, line, Some(asked.clone()))?;
+            let _ = ZStr::begin_literal_generation();
+            let _compiling = LiteralCompile;
+            let program = self.parse_eval(&src)?;
+            let (oa, constants) = self.compile_plain(&program, &file, line, Some(asked.clone()))?;
             let facts = asked.take();
             if !shows_nothing(&oa) || facts.iter().any(evals::Fact::is_of_request) {
                 return None;
@@ -349,25 +360,15 @@ impl Vm {
         })
     }
 
-    fn compile_plain(&mut self, src: &ZStr, file: &ZStr, line: u32) -> Option<Box<OpArray>> {
-        self.compile_plain_told(src, file, line, None)
-            .map(|(oa, _)| oa)
-    }
-
     /// The unit of `src`, which makes closures and declares nothing else.
     fn compile_with_closures(
         &mut self,
+        program: &php_parser::Program,
         src: &ZStr,
         file: &ZStr,
         line: u32,
     ) -> Option<Rc<CompiledUnit>> {
-        if self.ini.get_bool("zend.multibyte") {
-            return None;
-        }
-        let literals = ZStr::begin_literal_generation();
-        let compiling = LiteralCompile;
-        let program = self.parse_source(src.as_bytes(), true, false).ok()?;
-        let (mut c, _) = self.compile_tree(&program, file, line, None)?;
+        let (mut c, _) = self.compile_tree(program, file, line, None)?;
         let declared = c.take_record();
         let anon_counter = self.anon_counter;
         let nothing_else = declared.functions.iter().all(|f| f.uses.is_some())
@@ -382,9 +383,8 @@ impl Vm {
         let options = super::declares::declaration_options(&c.file)?;
         let table = self.plain_evals.ready.as_ref()?.class_table.clone();
         let source = Rc::from(src.as_bytes());
-        let built = crate::decl_builder::build_decls(&program, source, options, &declared, table);
-        self.forget_asked();
-        let built = built.ok()?;
+        let built =
+            crate::decl_builder::build_decls(program, source, options, &declared, table).ok()?;
         if !built.warnings.is_empty() || built.main_num_statics != 0 {
             return None;
         }
@@ -397,13 +397,8 @@ impl Vm {
         );
         let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_counter);
         crate::zend_execute::attach_unit_op_arrays(c, &name, &unit)?;
-        drop(compiling);
         self.activate_compiled_auto_globals();
-        // (As a file's: `Vm::compile_source_default`.)
-        let unit = Rc::new(unit);
-        ZStr::permanentize_literals(literals);
-        php_memlimit::lasting(|| self.units.push(unit.clone()));
-        Some(unit)
+        Some(Rc::new(unit))
     }
 
     /// The environment to compile an eval in at `line` of `file`: the one of
@@ -496,20 +491,17 @@ impl Vm {
 
     /// `compile_string()`: `src` as an op array, with the constants it had
     /// substituted when `told` asks what it depends on.
-    fn compile_plain_told(
+    fn compile_plain(
         &mut self,
-        src: &ZStr,
+        program: &php_parser::Program,
         file: &ZStr,
         line: u32,
         told: Option<evals::Told>,
     ) -> Option<(Box<OpArray>, Vec<crate::compiler::CtLookup>)> {
-        if self.ini.get_bool("zend.multibyte") {
+        if program.declares.closures {
             return None;
         }
-        let _ = ZStr::begin_literal_generation();
-        let _compiling = LiteralCompile;
-        let program = self.parse_source(src.as_bytes(), true, false).ok()?;
-        let (mut c, constants) = self.compile_tree(&program, file, line, told)?;
+        let (mut c, constants) = self.compile_tree(program, file, line, told)?;
         let declared = c.take_record();
         if !(declared.functions.is_empty()
             && declared.classes.is_empty()
@@ -539,21 +531,14 @@ impl Vm {
         crate::zend_compile::ZendCompile,
         Vec<crate::compiler::CtLookup>,
     )> {
-        if !program.warnings.is_empty()
+        if program.declares.names
+            || !program.warnings.is_empty()
             || program.halt_compiler_offset.is_some()
             || has_use_or_const(&program.statements)
         {
             return None;
         }
         let strict_types = Vm::file_strict_types(&program.statements).ok()?;
-        let scanned = crate::zend_compile::scan_file_decls(&program.statements);
-        if !(scanned.functions.is_empty()
-            && scanned.file_classes.is_empty()
-            && scanned.inner_classes.is_empty()
-            && scanned.anon_classes.is_empty())
-        {
-            return None;
-        }
         let (of_file, asked) = match told {
             None => (self.ready(file, line, strict_types).env.clone(), None),
             Some(told) => {
@@ -563,17 +548,15 @@ impl Vm {
                 (self.plain_env(found, name, strict_types), Some(log))
             }
         };
-        let mut env = crate::zend_compile::ZendCompile::of_file(of_file);
-        env.anon_base = self.anon_counter;
-        env.anon_next = self.anon_counter;
-        env.stack_limit = self.compile_stack_limit();
-        env.is_eval = true;
+        let mut c = crate::zend_compile::ZendCompile::of_file(of_file);
+        c.anon_base = self.anon_counter;
+        c.anon_next = self.anon_counter;
+        c.stack_limit = self.eval_settings().stack.limit(self);
+        c.is_eval = true;
         let _persist = crate::zend_opcode::PersistImmutableLiterals::new(false);
-        let compiled =
-            crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env);
-        self.forget_asked();
+        c.compile_script_here(&program.statements).ok()?;
         let constants = asked.map(|a| a.take()).unwrap_or_default();
-        Some((compiled.ok()?, constants))
+        Some((c, constants))
     }
 
     /// Runs `eval($v)` from the frame `ex` when it is code that declares
@@ -592,12 +575,12 @@ impl Vm {
         if v.as_str().is_some_and(ZStr::is_empty) {
             return Some(Ok(Value::Bool(false)));
         }
-        if let Some(r) = self.eval_declares(v) {
-            return Some(r);
-        }
         let (code, unit);
         let code: &OpArray = match self.plain_eval(v)? {
             Plain::Constant(v) => return Some(Ok(v)),
+            Plain::Declarations(u) => {
+                return Some(self.declare_all(&u).map(|()| Value::Null));
+            }
             Plain::Code(c) => {
                 code = c;
                 &code
@@ -655,46 +638,4 @@ pub(super) fn eval_name(file: &ZStr, line: u32) -> ZStr {
             w.push(p);
         }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{declares, Declares};
-
-    #[test]
-    fn declarations_are_known_by_their_words() {
-        for code in [
-            "function f() {}",
-            "abstract  class A {}",
-            "enum E {}",
-            "static $n = 1;",
-            "interface I {}",
-            "new class {};",
-            "trait\nT {}",
-        ] {
-            assert_eq!(declares(code.as_bytes()), Declares::More, "{code}");
-        }
-        for code in [
-            "return 1;",
-            "return X::class;",
-            "return X :: class;",
-            "$class = $o->function;",
-            "$enum = 1; return $trait + $static;",
-            "return static::m();",
-            "return static::$n;",
-            "functional(); $a_fn = classes();",
-            "enum(1); trait();",
-            "",
-        ] {
-            assert_eq!(declares(code.as_bytes()), Declares::Nothing, "{code}");
-        }
-        for code in [
-            "return fn() => 1;",
-            "return FUNCTION &($a) {};",
-            "$x = static fn() => 1;",
-            "return static function () {};",
-        ] {
-            assert_eq!(declares(code.as_bytes()), Declares::Closures, "{code}");
-        }
-    }
 }

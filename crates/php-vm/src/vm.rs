@@ -4948,6 +4948,8 @@ pub struct Vm {
     pub(crate) eval_cache: crate::include::EvalCache,
     /// The op arrays of `eval()`'d code that declares nothing.
     pub(crate) plain_evals: crate::include::PlainEvals,
+    /// The code of an `eval()` its short ways left to the full one, parsed.
+    pub(crate) eval_parsed: Option<(ZStr, php_parser::Program)>,
     /// What the last eval's compile asked for.
     pub(crate) eval_asked: Option<crate::include::Asked>,
     /// Registered class loaders, in call order

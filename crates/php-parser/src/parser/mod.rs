@@ -11,7 +11,7 @@ mod decl;
 mod expr;
 mod stmt;
 
-use crate::ast::{Diagnostic, DiagnosticLevel, Ident, Name, NameKind, Program, Span};
+use crate::ast::{Declares, Diagnostic, DiagnosticLevel, Ident, Name, NameKind, Program, Span};
 use crate::error::{syntax_error_message, ParseError};
 use php_lexer::{
     LexError, LexMode, Lexer, LexerOptions, ScriptEncodingOptions, Token, TokenKind, TokenValue,
@@ -332,6 +332,8 @@ pub(crate) struct Parser<'a> {
     pub identifier_tokens: Option<Vec<usize>>,
     /// See [`Program::foreach_ref_keys`].
     pub foreach_ref_keys: Vec<usize>,
+    /// [`crate::ast::Program::declares`].
+    declares: Declares,
     /// Current recursion depth (bounded like bison's stack).
     pub depth: u32,
     /// Native stack address below which recursion must stop.
@@ -408,6 +410,7 @@ impl<'a> Parser<'a> {
             warnings: Vec::new(),
             identifier_tokens: opts.record_identifier_tokens.then(Vec::new),
             foreach_ref_keys: Vec::new(),
+            declares: Declares::default(),
             depth: 0,
             stack_limit: None,
             stack_exhausted: false,
@@ -436,6 +439,16 @@ impl<'a> Parser<'a> {
     /// to the front slot (a constant at each call, folded away).
     fn push_lexed(&mut self, front: bool) -> Option<TokenKind> {
         if let (false, Some(src)) = (self.lexer_stopped, self.plain_src) {
+            if let Some(t) = self.lexer.quick_token() {
+                let text = src.get(t.span.lo()..t.span.hi()).unwrap_or_default();
+                if front {
+                    self.buf
+                        .push_fields_front(t.kind, t.end_line, t.span, None, text);
+                } else {
+                    self.buf.push_fields(t.kind, t.end_line, t.span, None, text);
+                }
+                return Some(t.kind);
+            }
             let kind = self.lexer.next_kind();
             if self.lexer.warnings().is_empty()
                 && !matches!(
@@ -762,7 +775,7 @@ impl<'a> Parser<'a> {
 
     /// The identifier text of a token.
     pub fn ident_of(&self, tok: &Tok<'a>) -> Ident {
-        Ident::new(tok.text().to_vec(), tok.span)
+        Ident::new(tok.text(), tok.span)
     }
 
     /// The identifier of a token used as `identifier` (`zend_lex_tstring`):
@@ -881,6 +894,7 @@ fn parse_program_inner(p: &mut Parser<'_>) -> Result<Program, ParseError> {
                 warnings: std::mem::take(&mut p.warnings),
                 identifier_tokens,
                 foreach_ref_keys: std::mem::take(&mut p.foreach_ref_keys),
+                declares: p.declares,
             })
         }
         Err(mut e) => {
@@ -948,7 +962,9 @@ mod tok_tests {
         assert_eq!(p.prev_span.line, 4);
         p.advance();
         assert_eq!(p.prev_span, Span::new(31, 32, 4));
-        let err = p.expect1_skip(TokenKind::LParen).map_err(|e| e.message);
+        let err = p
+            .expect1_skip(TokenKind::LParen)
+            .map_err(|e| e.message.clone());
         assert_eq!(
             err,
             Err("syntax error, unexpected token \";\", expecting \"(\"".into())

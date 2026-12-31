@@ -5,6 +5,7 @@
 //! the grammar that decide which postfix operations are allowed.
 
 use super::{is_identifier_token, is_name_token, PResult, Parser};
+use crate::ast::ShortBytes;
 use crate::ast::{
     Arg, ArgKind, ArgList, ArrayItem, ArraySyntax, BinaryOp, Callee, CastKind, ClassRef, Expr,
     ExprKind, Ident, IncDecOp, IncludeKind, InterpPart, InterpSyntax, MagicConst, MatchArm,
@@ -95,7 +96,7 @@ impl Cat {
     }
 }
 
-fn binary_info(k: T) -> Option<(u8, Assoc, BinaryOp)> {
+const fn binary_info(k: T) -> Option<(u8, Assoc, BinaryOp)> {
     use prec::{
         ADDITIVE, BIT_AND, BIT_OR, BIT_XOR, BOOL_AND, BOOL_OR, COALESCE, COMPARISON, CONCAT,
         EQUALITY, LOGICAL_AND, LOGICAL_OR, LOGICAL_XOR, MULTIPLICATIVE, POW, SHIFT,
@@ -134,8 +135,55 @@ fn binary_info(k: T) -> Option<(u8, Assoc, BinaryOp)> {
     })
 }
 
+/// What a token does behind an operand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Follows {
+    /// It ends the expression.
+    Nothing,
+    /// It is part of the operand, or assigns to it.
+    Operand,
+    /// It takes the operand as its left one.
+    Operator,
+}
+
+/// What `k` does behind an operand that is a variable.
+#[inline]
+fn follows(k: T) -> Follows {
+    static TABLE: [Follows; 256] = {
+        let mut t = [Follows::Nothing; 256];
+        let mut i = 0;
+        while i < T::ALL.len() {
+            let k = T::ALL[i];
+            i += 1;
+            t[k as usize] = if matches!(k, T::Question | T::Instanceof | T::PipeOp)
+                || binary_info(k).is_some()
+            {
+                Follows::Operator
+            } else if assign_op(k).is_some()
+                || matches!(
+                    k,
+                    T::Inc
+                        | T::Dec
+                        | T::LBracket
+                        | T::ObjectOperator
+                        | T::NullsafeObjectOperator
+                        | T::PaamayimNekudotayim
+                        | T::LParen
+                )
+            {
+                Follows::Operand
+            } else {
+                Follows::Nothing
+            };
+        }
+        t
+    };
+    TABLE[k as usize]
+}
+
 /// An assignment operator: `=` (`None`) or a compound operator.
-fn assign_op(k: T) -> Option<AssignOp> {
+const fn assign_op(k: T) -> Option<AssignOp> {
     Some(match k {
         T::Equals => None,
         T::PlusEqual => Some(BinaryOp::Add),
@@ -327,15 +375,40 @@ impl Parser<'_> {
     /// Parses an expression, absorbing binary operators of precedence
     /// level `min` or higher.
     pub(crate) fn parse_expr_bp(&mut self, min: u8) -> PResult<Expr> {
-        let lhs = self.parse_unary()?;
+        let mut lhs = if self.peek() == T::Variable {
+            // (The usual operand, without the steps in between.)
+            let e = self.variable();
+            let next = self.peek();
+            if follows(next) == Follows::Operand {
+                let (e, cat) = self.postfix_if_any(e, Cat::Var)?;
+                self.finish_variable_if_any(e, cat)?
+            } else {
+                e
+            }
+        } else {
+            self.parse_unary()?
+        };
         // Most operands end their expression (`;`, `,`, `)` follows): the
         // loop, which would stop at once, is not called (a call that
         // moves the expression in and out).
-        let k = self.peek();
-        if !matches!(k, T::Question | T::Instanceof | T::PipeOp) && binary_info(k).is_none() {
-            return Ok(lhs);
+        if follows(self.peek()) == Follows::Operator {
+            lhs = self.parse_binary_loop(lhs, min)?;
         }
-        self.parse_binary_loop(lhs, min)
+        Ok(lhs)
+    }
+
+    /// Takes the variable that is the current token.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the most frequent operand
+    fn variable(&mut self) -> Expr {
+        // The name copied from the token in its slot, which is then
+        // consumed there (`advance`): a variable token owns nothing,
+        // and moving it out cost the drop glue's call.
+        let t = self.front();
+        let name = ShortBytes::new(t.text().get(1..).unwrap_or_default());
+        let span = t.span;
+        self.advance();
+        Expr::new(ExprKind::Var(VarName::Name(Ident::new(name, span))), span)
     }
 
     /// Continues an expression whose first operand has been parsed.
@@ -764,20 +837,7 @@ impl Parser<'_> {
     pub(crate) fn parse_simple_variable(&mut self) -> PResult<Expr> {
         let start = self.cur_span();
         match self.peek() {
-            T::Variable => {
-                // The name copied from the token in its slot, which is then
-                // consumed there (`advance`): a variable token owns nothing,
-                // and moving it out cost the drop glue's call.
-                let (name, span) = {
-                    let t = self.front();
-                    (t.text().get(1..).unwrap_or_default().to_vec(), t.span)
-                };
-                self.advance();
-                Ok(Expr::new(
-                    ExprKind::Var(VarName::Name(Ident::new(name, span))),
-                    span,
-                ))
-            }
+            T::Variable => Ok(self.variable()),
             T::Dollar => {
                 self.advance();
                 match self.peek() {
@@ -1433,6 +1493,7 @@ impl Parser<'_> {
             || matches!(self.peek(), T::Class | T::Abstract | T::Final | T::Readonly)
         {
             let (decl, args) = self.parse_anonymous_class(attrs)?;
+            self.declares.names = true;
             let span = self.span_from(start);
             return Ok((
                 Expr::new(
@@ -1970,7 +2031,7 @@ impl Parser<'_> {
                     let k1 = self.peek_nth(1);
                     if k1 == T::RBrace || k1 == T::LBracket {
                         let t = self.bump();
-                        let name = Ident::new(t.text().to_vec(), t.span);
+                        let name = Ident::new(t.text(), t.span);
                         let var = Expr::new(ExprKind::Var(VarName::Name(name)), t.span);
                         if self.eat_kind(T::LBracket) {
                             let idx = self.parse_expr()?;

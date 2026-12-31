@@ -11,6 +11,7 @@
 //! PHP source text is a byte string, so identifiers and string literals are
 //! stored as `Vec<u8>`.
 
+pub use crate::short::ShortBytes;
 pub use php_lexer::Span;
 
 /// A parsed file (`ZEND_AST_STMT_LIST` at the top level).
@@ -38,6 +39,17 @@ pub struct Program {
     /// key was written by reference (`foreach ($a as &$k => $v)`), which the
     /// compiler rejects ("Key element cannot be a reference").
     pub foreach_ref_keys: Vec<usize>,
+    /// What the file declares, anywhere in it.
+    pub declares: Declares,
+}
+
+/// Which declarations a file has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Declares {
+    /// A closure or an arrow function.
+    pub closures: bool,
+    /// A function with a name, a class, a constant or a static variable.
+    pub names: bool,
 }
 
 /// A non-fatal diagnostic (compile warning or deprecation).
@@ -66,19 +78,19 @@ pub enum DiagnosticLevel {
 /// name without the `$`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ident {
-    /// The identifier bytes, as written. (Boxed, not a vector: an
-    /// identifier never grows, and sixteen bytes instead of twenty-four in
-    /// the expressions that name something keep every expression smaller.)
-    pub name: Box<[u8]>,
+    /// The identifier bytes, as written. (Sixteen bytes instead of a
+    /// vector's twenty-four in the expressions that name something keep
+    /// every expression smaller.)
+    pub name: ShortBytes,
     /// Location.
     pub span: Span,
 }
 
 impl Ident {
     /// Creates an identifier.
-    pub fn new(name: impl Into<Vec<u8>>, span: Span) -> Self {
+    pub fn new(name: impl Into<ShortBytes>, span: Span) -> Self {
         Self {
-            name: name.into().into_boxed_slice(),
+            name: name.into(),
             span,
         }
     }

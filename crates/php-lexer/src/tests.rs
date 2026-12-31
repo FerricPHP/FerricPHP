@@ -494,3 +494,159 @@ fn parser_mode_escape_free_and_interpolated_strings() {
         ]
     );
 }
+
+/// Every token of `src` as a parser gets them, with [`Lexer::quick_token`]
+/// asked first or not at all.
+fn parser_tokens(src: &[u8], quick: bool) -> Vec<(Token, Option<TokenValue>, Option<LexError>)> {
+    let mut lexer = Lexer::with_options(
+        src,
+        LexerOptions {
+            mode: LexMode::Parser,
+            start_in_scripting: true,
+            ..LexerOptions::default()
+        },
+    );
+    lexer.set_skip_trivia(true);
+    let mut out = Vec::new();
+    loop {
+        let token = quick.then(|| lexer.quick_token()).flatten();
+        let token = token.unwrap_or_else(|| lexer.next_token_or_end());
+        out.push((token, lexer.take_value(), lexer.error().cloned()));
+        if matches!(token.kind, TokenKind::End | TokenKind::Error) || out.len() > 5000 {
+            return out;
+        }
+    }
+}
+
+#[test]
+fn quick_tokens_are_the_tokens() {
+    let pieces: &[&str] = &[
+        "$a",
+        "$abcdefgh12",
+        "$",
+        "foo",
+        "Foo\\Bar",
+        "\\Foo",
+        "namespace\\x",
+        "enum",
+        "enum X",
+        "enum extends",
+        "yield",
+        "yield from",
+        "public(set)",
+        "private",
+        "b",
+        "b'x'",
+        "class",
+        "FUNCTION",
+        "__halt_compiler",
+        "_",
+        "a_long_identifier_of_many_letters",
+        "\u{e9}t\u{e9}",
+        "->",
+        "?->",
+        "->class",
+        "-> /* c */ x",
+        "->\n\t y",
+        "--",
+        "-=",
+        "-",
+        "+",
+        "++",
+        "+=",
+        "=",
+        "==",
+        "===",
+        "=>",
+        "=&",
+        "!",
+        "!=",
+        "!!",
+        ":",
+        "::",
+        "?",
+        "??",
+        "??=",
+        "?:",
+        "*",
+        "**",
+        "*=",
+        "%",
+        "%=",
+        "<",
+        "<<",
+        "<=",
+        "<=>",
+        "<>",
+        ">",
+        ">>",
+        ">=",
+        ".",
+        "..",
+        "...",
+        ".5",
+        ".=",
+        ",",
+        ";",
+        "(",
+        ")",
+        "[",
+        "]",
+        "{",
+        "}",
+        "(int)",
+        "( string )",
+        "(x)",
+        "( $",
+        "(\t",
+        "1",
+        "0x1F",
+        "1.5",
+        "'s'",
+        "\"a $b[0] {$c->d} \"",
+        "\"",
+        "`",
+        "#c\n",
+        "//c\n",
+        "/* c */",
+        "/** d */",
+        "#[",
+        "?>x<?php ",
+        "@",
+        "~",
+        "&",
+        "&&",
+        "|",
+        "|>",
+        "^",
+        "\n",
+        "\r\n",
+        "\r",
+        "    ",
+        "\t",
+        " ",
+        "\0",
+        "\x01",
+        "<<<X\na\nX;\n",
+    ];
+    // (Numerical Recipes' generator: the same texts each time.)
+    let mut seed = 1u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as usize % n
+    };
+    for _ in 0..20_000 {
+        let mut src = String::new();
+        for _ in 0..=next(14) {
+            src.push_str(pieces[next(pieces.len())]);
+            if next(3) == 0 {
+                src.push(' ');
+            }
+        }
+        assert_eq!(
+            parser_tokens(src.as_bytes(), true),
+            parser_tokens(src.as_bytes(), false),
+            "{src:?}"
+        );
+    }
+}

@@ -348,6 +348,25 @@ enum OtherFiles {
     Told(Rc<std::cell::RefCell<Vec<evals::Fact>>>),
 }
 
+/// How much stack a compile may take, by the settings: `None` unchecked.
+#[derive(Clone, Copy)]
+struct CompileStack(Option<usize>);
+
+impl CompileStack {
+    /// With what is taken now.
+    fn limit(self, vm: &Vm) -> Option<compiler::CompileStackLimit> {
+        const COMPILE_BASE_BYTES: usize = 24 << 10;
+        let size = self.0?;
+        let marker = 0u8;
+        let here = std::ptr::addr_of!(marker) as usize;
+        let running = vm.native_stack_base.saturating_sub(here) / crate::fiber::STACK_SCALE;
+        Some(compiler::CompileStackLimit {
+            used: COMPILE_BASE_BYTES.saturating_add(running),
+            size,
+        })
+    }
+}
+
 /// What [`Vm::compile_lookups`] gives a compile to ask. The closures read the
 /// VM's tables: they go before anything changes there.
 struct CompileLookups {
@@ -868,7 +887,11 @@ impl Vm {
         // (What the compile leaves allocated is what keeping its unit costs.)
         let usage_before = reuse.then(php_memlimit::usage);
         // (The tree is the request's, though the script may be kept.)
-        let parsed = php_memlimit::as_request(|| self.parse_source(&src, is_eval, skip_shebang));
+        let parsed = match self.eval_parsed.take() {
+            // (`Vm::plain_eval` has just parsed it.)
+            Some((s, program)) if is_eval && s.as_bytes() == &*src => Ok(program),
+            _ => php_memlimit::as_request(|| self.parse_source(&src, is_eval, skip_shebang)),
+        };
         let program = match parsed {
             Ok(p) => p,
             Err(e) => {
@@ -1582,8 +1605,12 @@ impl Vm {
     /// `main()` down to the first `zend_compile_expr()`).
     #[cold]
     fn compile_stack_limit(&self) -> Option<compiler::CompileStackLimit> {
+        self.compile_stack().limit(self)
+    }
+
+    /// The settings [`Vm::compile_stack_limit`] goes by.
+    fn compile_stack(&self) -> CompileStack {
         const DEFAULT_RESERVED: usize = 48 << 10;
-        const COMPILE_BASE_BYTES: usize = 24 << 10;
         /// `zend_call_stack_init()` when the stack cannot be detected:
         /// `zend_call_stack_default_size()` (8 MiB on Linux) less the
         /// 32 KiB it takes off because the base is not the real one.
@@ -1594,20 +1621,14 @@ impl Vm {
         };
         let stack = match usize::try_from(self.ini.get_long("zend.max_allowed_stack_size")) {
             // -1: unchecked.
-            Err(_) => return None,
+            Err(_) => return CompileStack(None),
             // 0: detect; a thread of unknown stack size (declared 0) gets
             // php-src's fallback instead of an empty budget.
             Ok(0) if self.native_stack_size == 0 => UNDETECTED_STACK_BYTES,
             Ok(0) => self.native_stack_size / crate::fiber::STACK_SCALE,
             Ok(m) => m,
         };
-        let marker = 0u8;
-        let here = std::ptr::addr_of!(marker) as usize;
-        let running = self.native_stack_base.saturating_sub(here) / crate::fiber::STACK_SCALE;
-        Some(compiler::CompileStackLimit {
-            used: COMPILE_BASE_BYTES.saturating_add(running),
-            size: stack.saturating_sub(reserved),
-        })
+        CompileStack(Some(stack.saturating_sub(reserved)))
     }
 
     /// Runs the main script; returns normally after shutdown work is done
@@ -4051,6 +4072,7 @@ impl Vm {
             let (file, line) = self.current_location();
             let fname = plain_eval::eval_name(&file, line);
             if let Some(unit) = self.kept_eval(s.as_bytes(), &fname) {
+                self.eval_parsed = None;
                 self.declare_hoisted(&unit)?;
                 self.push_include_frame(&unit, FrameKind::Eval, dst, None);
                 return Ok(true);

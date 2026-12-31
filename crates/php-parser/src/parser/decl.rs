@@ -504,7 +504,7 @@ impl Parser<'_> {
         let by_ref = self.eat_kind(T::AmpersandFollowedByVarOrVararg);
         let variadic = self.eat_kind(T::Ellipsis);
         let var = self.expect1(T::Variable)?;
-        let name = Ident::new(var.text()[1..].to_vec(), var.span);
+        let name = Ident::new(&var.text()[1..], var.span);
         let default = if self.eat_kind(T::Equals) {
             Some(self.parse_expr()?)
         } else {
@@ -572,6 +572,7 @@ impl Parser<'_> {
         }
         let (body, is_generator) = self.parse_body_block()?;
         let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
+        self.declares.names = true;
         Ok(Stmt {
             kind: crate::ast::StmtKind::Function(Box::new(FunctionDecl {
                 attributes,
@@ -623,6 +624,7 @@ impl Parser<'_> {
             let is_generator = self.generator_stack.pop().unwrap_or(false);
             let body = body?;
             let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
+            self.declares.closures = true;
             return Ok(Expr::new(
                 ExprKind::ArrowFn(Box::new(ArrowFn {
                     attributes,
@@ -664,7 +666,7 @@ impl Parser<'_> {
                 }
                 let v = self.bump();
                 uses.push(ClosureUse {
-                    name: Ident::new(v.text()[1..].to_vec(), v.span),
+                    name: Ident::new(&v.text()[1..], v.span),
                     by_ref,
                     span: self.span_from(ustart),
                 });
@@ -687,6 +689,7 @@ impl Parser<'_> {
         }
         let (body, is_generator) = self.parse_body_block()?;
         let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
+        self.declares.closures = true;
         Ok(Expr::new(
             ExprKind::Closure(Box::new(Closure {
                 attributes,
@@ -778,6 +781,7 @@ impl Parser<'_> {
         }
         let members = self.parse_class_body()?;
         let span = Span::new(start.lo(), self.prev_span.hi(), line);
+        self.declares.names = true;
         Ok(Stmt {
             kind: crate::ast::StmtKind::Class(Box::new(ClassDecl {
                 attributes,
@@ -1037,7 +1041,7 @@ impl Parser<'_> {
         let mut props = Vec::new();
         loop {
             let v = self.expect1(T::Variable)?;
-            let name = Ident::new(v.text()[1..].to_vec(), v.span);
+            let name = Ident::new(&v.text()[1..], v.span);
             let default = if self.eat_kind(T::Equals) {
                 Some(self.parse_expr()?)
             } else {

@@ -233,6 +233,23 @@ pub(crate) struct FileEnv {
     pub(crate) precision: Option<i64>,
 }
 
+/// A word that tells most names apart: the first bytes and the last ones,
+/// with the length.
+#[inline]
+fn name_word(name: &[u8]) -> u64 {
+    let (first, last) = match (name.first_chunk::<8>(), name.last_chunk::<8>()) {
+        (Some(f), Some(l)) => (u64::from_le_bytes(*f), u64::from_le_bytes(*l)),
+        _ => {
+            let mut w = [0; 8];
+            for (to, from) in w.iter_mut().zip(name) {
+                *to = *from;
+            }
+            (u64::from_le_bytes(w), 0)
+        }
+    };
+    first ^ last.rotate_left(29) ^ (name.len() as u64).rotate_right(8)
+}
+
 /// A file's [`FileEnv`], shared by the compilers of its functions. (The empty
 /// one, which a compiler starts with, is one for all.)
 #[derive(Clone)]
@@ -337,6 +354,8 @@ pub struct ZendCompile {
     pub literals: Vec<Value>,
     /// `vars`.
     pub vars: Vec<ZStr>,
+    /// A word of each of `vars`' names ([`name_word`]).
+    var_words: Vec<u64>,
     /// `T`.
     pub t: u32,
     /// `CG(zend_lineno)`.
@@ -1528,34 +1547,30 @@ impl ZendCompile {
     /// new.
     #[allow(clippy::cast_possible_truncation)] // a few thousand variables at most
     fn lookup_cv(&mut self, name: &[u8]) -> u32 {
-        // Linear scan for small functions (avoids allocating/hashing a map
-        // for the >95% of PHP functions with <= 16 compiled variables);
-        // switches to FxHashMap above 16 so large functions are not quadratic.
-        if self.vars.len() <= 16 && self.var_index.is_empty() {
-            if let Some(i) = self.vars.iter().position(|v| v.as_bytes() == name) {
-                return ex_num_to_var(i as u32);
+        // Most functions have a few variables: their names are looked
+        // through by a word of each, a map takes over past 64 of them (a
+        // large function must not take time by the square of them).
+        let word = name_word(name);
+        let known = if self.vars.len() <= 64 {
+            (self.var_words.iter().zip(&self.vars))
+                .position(|(w, v)| *w == word && v.as_bytes() == name)
+        } else {
+            if self.var_index.len() != self.vars.len() {
+                self.var_index = (self.vars.iter().enumerate())
+                    .map(|(i, v)| (v.as_bytes().to_vec(), i as u32))
+                    .collect();
             }
+            self.var_index.get(name).map(|&i| i as usize)
+        };
+        let i = known.unwrap_or_else(|| {
             let i = self.vars.len();
             self.vars.push(ZStr::from(name).into_interned());
-            return ex_num_to_var(i as u32);
-        }
-        if self.var_index.len() != self.vars.len() {
-            self.var_index = self
-                .vars
-                .iter()
-                .enumerate()
-                .map(|(i, v)| (v.as_bytes().to_vec(), i as u32))
-                .collect();
-        }
-        let i = match self.var_index.get(name) {
-            Some(&i) => i as usize,
-            None => {
-                self.vars.push(ZStr::from(name).into_interned());
-                self.var_index
-                    .insert(name.to_vec(), (self.vars.len() - 1) as u32);
-                self.vars.len() - 1
+            self.var_words.push(word);
+            if i > 64 {
+                self.var_index.insert(name.to_vec(), i as u32);
             }
-        };
+            i
+        });
         ex_num_to_var(i as u32)
     }
 
@@ -3818,7 +3833,7 @@ impl ZendCompile {
                 ArgKind::Positional(_) => ArgKind::Positional(msg),
                 ArgKind::Named { .. } => ArgKind::Named {
                     name: Box::new(Ident {
-                        name: Box::from(&b"description"[..]),
+                        name: b"description"[..].into(),
                         span: a.span,
                     }),
                     value: msg,
@@ -12214,7 +12229,7 @@ impl ZendCompile {
         line: u32,
     ) -> R<()> {
         let simple_cv = |e: &Expr| match &e.kind {
-            ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => Some(n.name.clone()),
+            ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => Some(Box::from(&n.name[..])),
             _ => None,
         };
         // A value that is not a plain variable is fetched into a `VAR` and
@@ -12685,10 +12700,17 @@ impl ZendCompile {
     /// # Errors
     /// [`Unsupported`] when the script uses what is not ported yet.
     pub fn compile_script_env(stmts: &[Stmt], env: ZendCompile) -> R<ZendCompile> {
+        let mut c = env;
+        c.compile_script_here(stmts)?;
+        Ok(c)
+    }
+
+    /// [`ZendCompile::compile_script_env`] in this compiler.
+    pub(crate) fn compile_script_here(&mut self, stmts: &[Stmt]) -> R<()> {
         UNSUPPORTED_LINE.with(|l| l.set(0));
         UNSUPPORTED_SITE.with(|l| l.set(0));
         UNSUPPORTED_WHAT.with(|w| w.borrow_mut().clear());
-        let mut c = env;
+        let c = self;
         // The functions the file declares at the top level (of the file
         // or of a namespace), by their names in their namespaces.
         let declared = file_functions(stmts);
@@ -12703,8 +12725,7 @@ impl ZendCompile {
         }
         // `zend_emit_final_return(type == ZEND_USER_FUNCTION)`.
         c.emit_final_return(!c.is_eval);
-        c.resolve_brk_cont()?;
-        Ok(c)
+        c.resolve_brk_cont()
     }
 
     /// `zend_compile_top_stmt`: a declaration at the top level is bound at
