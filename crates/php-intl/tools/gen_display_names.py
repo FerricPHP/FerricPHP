@@ -23,7 +23,8 @@ Each tree file holds its bundles in name order, a pre-order dump of each:
     >key<TAB>path    an alias (num.txt only; its path starts /LOCALE/)
 
 Integer, binary and int-vector resources are left out.  Of `curr` only
-`Currencies` and `Currencies%narrow` are kept (display names and
+`Currencies`, `Currencies%narrow`, `CurrencyPlurals` and
+`CurrencyUnitPatterns` are kept (display names and
 DecimalFormatSymbols::setCurrency read nothing else), and of the locale
 bundles only `NumberElements`.  num.txt ends with a `numberingSystems`
 bundle: misc/numberingSystems.txt, its integers as strings, and a
@@ -274,7 +275,8 @@ def main():
     data, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
     for t, keep in (('lang', None), ('region', None),
-                    ('curr', {'Currencies', 'Currencies%narrow'})):
+                    ('curr', {'Currencies', 'Currencies%narrow', 'CurrencyPlurals',
+                              'CurrencyUnitPatterns'})):
         tree(os.path.join(data, t), os.path.join(out, t + '.txt'), keep)
     tree(os.path.join(data, 'locales'), os.path.join(out, 'num.txt'), {'NumberElements'},
          aliases=True,

@@ -28,6 +28,7 @@
 //! for one, falls back to root's separators there).
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use icu_locale_core::Locale;
@@ -216,6 +217,76 @@ pub fn currency_symbol(id: &str, iso: &str, narrow: bool) -> String {
         },
         _ => iso,
     }
+}
+
+/// `ucurr_getPluralName()`: the name of `iso` in locale `id` for a number of
+/// the plural category `count`, else its long name, else the code.
+pub fn currency_plural(id: &str, iso: &str, count: &str) -> String {
+    let iso = iso.to_ascii_uppercase();
+    let Ok(rb) = resbund::open(curr(), id.as_bytes(), &default_locale()) else {
+        return iso;
+    };
+    let plural = |count: &str| rb.lookup(&format!("CurrencyPlurals/{iso}/{count}"));
+    let name = plural(count).or_else(|| plural("other"));
+    let name = name.or_else(|| rb.lookup(&format!("Currencies/{iso}/1")));
+    name.map_or_else(|| iso.clone(), str::to_owned)
+}
+
+/// `collectCurrencyNames()`: calls `f` with each currency's code and a text
+/// that stands for it in locale `id`, and whether case doesn't matter. The
+/// nearest locale that knows a currency is the one that counts.
+pub fn each_currency(id: &str, mut f: impl FnMut(&str, &str, bool)) {
+    let Ok(rb) = resbund::open(curr(), id.as_bytes(), &default_locale()) else {
+        return;
+    };
+    let (mut known, mut named) = (HashSet::new(), HashSet::new());
+    for bundle in rb.bundles() {
+        if let Some(Node::Table(currencies)) = bundle.item_by_key("Currencies") {
+            for (iso, texts) in currencies.iter().filter(|(iso, _)| known.insert(*iso)) {
+                let Node::Array(texts) = texts else {
+                    continue;
+                };
+                if let Some(Node::Str(symbol)) = texts.get(0) {
+                    f(iso, symbol, false);
+                    for (one, other) in [
+                        ("¥", "￥"),
+                        ("$", "﹩"),
+                        ("$", "＄"),
+                        ("₨", "₹"),
+                        ("£", "₤"),
+                    ] {
+                        if symbol == one || symbol == other {
+                            f(iso, one, false);
+                            f(iso, other, false);
+                        }
+                    }
+                }
+                if let Some(Node::Str(name)) = texts.get(1) {
+                    f(iso, name, true);
+                }
+                f(iso, iso, true);
+            }
+        }
+        if let Some(Node::Table(plurals)) = bundle.item_by_key("CurrencyPlurals") {
+            for (iso, names) in plurals.iter().filter(|(iso, _)| named.insert(*iso)) {
+                if let Node::Table(names) = names {
+                    for (_, name) in names.iter() {
+                        if let Node::Str(name) = name {
+                            f(iso, name, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `CurrencyPluralInfo`: how locale `id` puts a number (`{0}`) and the plural
+/// name of its currency (`{1}`) together.
+pub fn currency_unit_pattern(id: &str) -> &'static str {
+    let rb = resbund::open(curr(), id.as_bytes(), &default_locale()).ok();
+    rb.and_then(|rb| rb.lookup("CurrencyUnitPatterns/other"))
+        .unwrap_or("{0} {1}")
 }
 
 /// `DecimalFormatSymbols::setCurrency()`'s format data of `iso` in locale

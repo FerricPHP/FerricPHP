@@ -3,6 +3,8 @@
 //! Plural rules (`uplrules_*`, behind `MessageFormatter`'s `plural` and
 //! `selectordinal` arguments) on ICU4X's `icu_plurals`.
 
+use std::str::FromStr;
+
 use fixed_decimal::Decimal;
 use icu_plurals::{PluralCategory, PluralRules as Rules, PluralRulesPreferences};
 
@@ -11,19 +13,33 @@ use crate::error::UErrorCode;
 
 /// A locale's cardinal or ordinal plural rules.
 #[derive(Debug)]
-pub struct PluralRules(Rules);
+pub struct PluralRules {
+    rules: Rules,
+    /// Whether they take a remainder of the number itself (`n % 100`), not of
+    /// its integer digits (`i % 100`).
+    of_number: bool,
+}
 
-/// The CLDR keyword of `c` as UTF-16.
-fn keyword(c: PluralCategory) -> Vec<u16> {
-    let k = match c {
+/// The languages whose cardinal and ordinal rules (CLDR 44) do.
+const OF_NUMBER: [&str; 2] = [
+    "ar ars be br kw lt lv mo mt prg ro",
+    "be en kk kw sq sv tk uk",
+];
+
+/// The CLDR keyword of `c`.
+fn keyword(c: PluralCategory) -> &'static str {
+    match c {
         PluralCategory::Zero => "zero",
         PluralCategory::One => "one",
         PluralCategory::Two => "two",
         PluralCategory::Few => "few",
         PluralCategory::Many => "many",
         PluralCategory::Other => "other",
-    };
-    k.encode_utf16().collect()
+    }
+}
+
+fn utf16(keyword: &str) -> Vec<u16> {
+    keyword.encode_utf16().collect()
 }
 
 impl PluralRules {
@@ -38,34 +54,44 @@ impl PluralRules {
         } else {
             Rules::try_new_cardinal(prefs)
         };
-        rules
-            .map(Self)
-            .map_err(|_| UErrorCode::MISSING_RESOURCE_ERROR)
+        let language = loc.id.language;
+        let mut of_number = OF_NUMBER[usize::from(ty == 1)].split(' ');
+        Ok(Self {
+            rules: rules.map_err(|_| UErrorCode::MISSING_RESOURCE_ERROR)?,
+            of_number: of_number.any(|l| l == language.as_str()),
+        })
     }
 
-    fn select_decimal(&self, d: Option<Decimal>) -> Vec<u16> {
+    /// The keyword of a decimal; `None` stands for NaN and the infinities.
+    pub fn select_decimal(&self, d: Option<Decimal>) -> &'static str {
         // NaN and the infinities are "other".
         keyword(d.map_or(PluralCategory::Other, |mut d| {
             // ICU's integer operand is DecimalQuantity::toLong(true), which
             // keeps the digits below 10^18 only: 1e20 has i = 0, a French
             // "one". (icu_plurals adds 10^18 instead.)
+            // `n` is a double, of which every digit counts.
+            let large = *d.absolute.magnitude_range().end() >= 18;
+            if large && self.of_number {
+                let n: f64 = d.to_string().parse().unwrap_or(0.0);
+                d = Decimal::from_str(&format!("{n:.0}")).unwrap_or(d);
+            }
             if !d.absolute.is_zero() {
                 d.absolute.set_max_position(18);
             }
-            self.0.category_for(&d)
+            self.rules.category_for(&d)
         }))
     }
 
     /// `uplrules_select()`: the keyword for `n` with the fraction digits
     /// ICU's `FixedDecimal(double)` sees.
     pub fn select(&self, n: f64) -> Result<Vec<u16>, UErrorCode> {
-        Ok(self.select_decimal(decimal::visible(n)))
+        Ok(utf16(self.select_decimal(decimal::visible(n))))
     }
 
     /// `uplrules_selectWithFormat()`: the keyword for `n` as a format with
     /// the rounding settings `r` shows it.
     pub fn select_rounded(&self, n: f64, r: &Rounding) -> Result<Vec<u16>, UErrorCode> {
-        Ok(self.select_decimal(r.apply(n)))
+        Ok(utf16(self.select_decimal(r.apply(n))))
     }
 }
 

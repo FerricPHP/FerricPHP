@@ -479,6 +479,11 @@ impl Opened {
         self.chain[entry].root()
     }
 
+    /// The root tables of the chain's bundles, the opened one's first.
+    pub fn bundles(&self) -> impl Iterator<Item = Node> + '_ {
+        self.chain.iter().map(|b| b.root())
+    }
+
     /// The resource at key path `path` (`a/b/0`: an array part is an
     /// index) in the first bundle of the chain that has it, following
     /// aliases: a `/LOCALE/` alias, met at any part of the path, restarts

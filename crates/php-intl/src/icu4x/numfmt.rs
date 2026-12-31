@@ -26,15 +26,12 @@ use std::sync::Arc;
 use fixed_decimal::{Decimal, RoundingIncrement, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu_decimal::preferences::CompactDecimalFormatterPreferences;
 use icu_decimal::CompactDecimalFormatter;
-use icu_experimental::dimension::currency::formatter::{
-    CurrencyFormatter, CurrencyFormatterPreferences,
-};
-use icu_experimental::dimension::currency::CurrencyType;
 use writeable::Writeable;
 
 use super::decimal::shortest;
 use super::numdata::{self, sym, LocaleData};
 use super::numpat::{self, Affixes, Props, Token};
+use super::plurals::PluralRules;
 use super::rbnf::{Rbnf, RbnfKind};
 use crate::error::UErrorCode;
 
@@ -299,6 +296,7 @@ struct Df {
     parse_decimal_required: bool,
     parse_case_sensitive: bool,
     fail_if_more: bool,
+    no_locale: bool,
     base: Base,
     m: Macros,
 }
@@ -458,6 +456,7 @@ impl Df {
             parse_decimal_required: false,
             parse_case_sensitive: false,
             fail_if_more: false,
+            no_locale: false,
             base: Base::new(HALF_EVEN),
             m,
         }
@@ -791,6 +790,8 @@ impl Df {
                 let mag = magnitude(&d);
                 let mult = Self::sci_multiplier(&sci, mag);
                 d.multiply_pow10(i16c(mult));
+                // The zeros of an integer are not digits of the number.
+                d.absolute.trim_end();
                 self.round(&mut d)?;
                 let mut used = mult;
                 if !d.absolute.is_zero() && magnitude(&d) != mag + mult {
@@ -963,7 +964,7 @@ impl Df {
     /// Formats a number.
     fn format(&self, data: &LocaleData, n: Num) -> Result<String, UErrorCode> {
         if let (Some(long), Num::Finite(d)) = (self.compact, &n) {
-            return Ok(Self::compact(data, long, d));
+            return Ok(self.compact(data, long, d));
         }
         let (body, negative, value) = match n {
             Num::NaN => (self.symbols[sym::NAN].clone(), false, None),
@@ -1009,23 +1010,61 @@ impl Df {
     }
 
     /// `CompactDecimalFormat`, on `icu_decimal`.
-    fn compact(data: &LocaleData, long: bool, d: &Decimal) -> String {
+    fn compact(&self, data: &LocaleData, long: bool, d: &Decimal) -> String {
         let prefs = CompactDecimalFormatterPreferences::from(&data.locale);
+        let options = icu_decimal::options::CompactDecimalFormatterOptions::default();
         let f = if long {
-            CompactDecimalFormatter::try_new_long(
-                prefs,
-                icu_decimal::options::CompactDecimalFormatterOptions::default(),
-            )
+            CompactDecimalFormatter::try_new_long(prefs, options)
         } else {
-            CompactDecimalFormatter::try_new_short(
-                prefs,
-                icu_decimal::options::CompactDecimalFormatterOptions::default(),
-            )
+            CompactDecimalFormatter::try_new_short(prefs, options)
         };
-        match f {
-            Ok(f) => f.format(d).write_to_string().into_owned(),
-            Err(_) => d.to_string(),
+        let Ok(f) = f else {
+            return d.to_string();
+        };
+        let text = f.format(d).write_to_string().into_owned();
+        // Where the number is in it.
+        let number = |s: &str| {
+            let from = s.find(char::is_numeric)?;
+            let last = s.rfind(char::is_numeric)?;
+            Some(from..last + s[last..].chars().next()?.len_utf8())
+        };
+        let (Some(n), false) = (number(&text), d.absolute.is_zero()) else {
+            return text;
+        };
+        let shown = text[n.clone()].chars().filter(|c| c.is_numeric()).count();
+        if shown < 4 || magnitude(d) < 4 {
+            return text;
         }
+        // More than three digits: whatever is between them groups them, for
+        // which the format's symbols have the text.
+        let mut out = text[..n.start].to_owned();
+        let mut digits = text[n.clone()].split(|c: char| !c.is_numeric());
+        out.push_str(digits.next().unwrap_or_default());
+        for group in digits.filter(|g| !g.is_empty()) {
+            out.push_str(&self.symbols[sym::GROUPING]);
+            out.push_str(group);
+        }
+        // Of a number from 10^18 on, plural rules see the digits below that
+        // (see `plurals.rs`): of a round one there are none.
+        let word = (shown > 18).then(|| {
+            let rules = PluralRules::open(&data.id, 0).ok()?;
+            let mut large = Decimal::from(1);
+            large.multiply_pow10(20);
+            let count = |d| rules.select_decimal(Some(d));
+            if count(large) != count(1.into()) {
+                return None;
+            }
+            // That of a single one.
+            let mut one = Decimal::from(1);
+            one.multiply_pow10(i16c(magnitude(d) + 1) - i16::try_from(shown).ok()?);
+            let one = f.format(&one).write_to_string().into_owned();
+            number(&one).map(|n| one[n.end..].to_owned())
+        });
+        match word.flatten() {
+            Some(word) => out.push_str(&word),
+            None => out.push_str(&text[n.end..]),
+        }
+        out
     }
 
     /// `getAffixImpl()`: an affix as text.
@@ -1099,30 +1138,12 @@ fn plus_for_minus(pattern: &str) -> String {
 
 /// The plural-dependent display name of `iso` for `value` (`¤¤¤`).
 fn long_name(data: &LocaleData, iso: &str, value: Option<&Decimal>) -> String {
-    let Ok(cur) = CurrencyType::try_from_str(&iso.to_ascii_lowercase()) else {
-        return iso.to_owned();
-    };
-    let prefs = CurrencyFormatterPreferences::from(&data.locale);
-    let Ok(f) = CurrencyFormatter::try_new_name(prefs, cur) else {
-        return iso.to_owned();
-    };
-    let mut v = value.cloned().unwrap_or_else(|| Decimal::from(2));
-    // Plural category depends on magnitude, not sign; keeping a negative sign
-    // makes `pre` = "-" (non-empty) and truncates the currency name to "-".
-    v.set_sign(Sign::None);
-    let s = f.format_fixed_decimal(&v).write_to_string().into_owned();
-    let is_num = |c: char| c.is_numeric() || matches!(c, ',' | '.' | '\u{a0}' | '\u{202f}' | '\'');
-    let first = s.find(|c: char| c.is_numeric()).unwrap_or(0);
-    let last = s.rfind(|c: char| c.is_numeric()).map_or(0, |i| i + 1);
-    let (pre, rest) = s.split_at(first);
-    let suf = rest.get(last - first..).unwrap_or("");
-    let name = if pre.chars().any(char::is_alphabetic) {
-        pre
-    } else {
-        suf
-    };
-    name.trim_matches(|c: char| c.is_whitespace() || is_num(c) && !c.is_alphabetic())
-        .to_owned()
+    let count = value.and_then(|v| {
+        let rules = PluralRules::open(&data.id, 0).ok()?;
+        // Of the magnitude, whatever the sign.
+        Some(rules.select_decimal(Some(v.clone().with_sign(Sign::None))))
+    });
+    numdata::currency_plural(&data.id, iso, count.unwrap_or("other"))
 }
 
 impl NumberFormat {
@@ -1218,11 +1239,17 @@ impl NumberFormat {
                     .and_then(|pos| pos.split('.').next())
                     .filter(|s| !s.is_empty())
                     .unwrap_or("#,##0");
-                (format!("{int_part}.00 ¤¤¤"), true)
+                let unit = numdata::currency_unit_pattern(&data.id);
+                let number = format!("{int_part}.00");
+                (unit.replace("{0}", &number).replace("{1}", "¤¤¤"), true)
             }
             _ => return Err(fail(UErrorCode::UNSUPPORTED_ERROR)),
         };
         let mut df = Df::new(&data);
+        df.no_locale = matches!(
+            style,
+            style::PATTERN_DECIMAL | style::COMPACT_SHORT | style::COMPACT_LONG
+        );
         numpat::apply(&pat, &mut df.props, ignore).map_err(|e| fail(e.code))?;
         match style {
             style::CASH_CURRENCY => df.cash = Some(true),
@@ -1352,6 +1379,10 @@ impl NumberFormat {
                 let mut df = df.clone();
                 df.set_currency(&self.data, iso)?;
                 Ok(df.format(&self.data, num_f64(n))?.encode_utf16().collect())
+            }
+            // `CurrencyUnit` refuses the code, whatever would come of it.
+            Kind::Rbnf(..) if matches!(iso.chars().count(), 1 | 2) => {
+                Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR)
             }
             Kind::Rbnf(..) => self.format_f64(n),
         }
@@ -1712,6 +1743,8 @@ impl NumberFormat {
     pub fn locale_by_type(&self, ty: i32) -> Result<String, UErrorCode> {
         match (ty, &self.kind) {
             (0 | 1, Kind::Rbnf(r, _)) => Ok(r.valid_locale().to_owned()),
+            // `new DecimalFormat` and `new CompactDecimalFormat` are told none.
+            (0 | 1, Kind::Decimal(df)) if df.no_locale => Ok(String::new()),
             (0 | 1, _) => Ok(self.data.valid.clone()),
             _ => Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
         }
@@ -1722,6 +1755,12 @@ impl NumberFormat {
     /// `unum_parseToUFormattable()`.
     pub fn parse_formattable(&self, text: &[u16], pos: &mut i32) -> Result<Parsed, UErrorCode> {
         let chars = utf16_chars(text);
+        if matches!(self.kind, Kind::Decimal(_))
+            && usize::try_from(*pos).map_or(true, |pos| pos > text.len())
+        {
+            // `DecimalFormat::parse()` leaves the result as it was made.
+            return Ok(Parsed::Long(0));
+        }
         let start = utf16_to_char_index(&chars, *pos)?;
         let (value, end) = match &self.kind {
             Kind::Decimal(df) => df.parse(&self.data, &chars, start, false)?,
@@ -1778,18 +1817,19 @@ impl NumberFormat {
         let r = match v {
             Parsed::Long(l) => i64::from(l),
             Parsed::Int64(l) => l,
-            Parsed::Double(d) =>
-            {
+            Parsed::Double(d) => {
                 #[allow(clippy::cast_precision_loss)]
                 if d.is_nan() {
                     0
-                } else if d >= i64::MAX as f64 || d < i64::MIN as f64 {
+                } else if d > i64::MAX as f64
+                    || d < i64::MIN as f64
+                    || (d == i64::MAX as f64 && matches!(self.kind, Kind::Decimal(_)))
+                {
                     return Err(UErrorCode::INVALID_FORMAT_ERROR);
                 } else {
-                    #[allow(clippy::cast_possible_truncation)]
-                    {
-                        d as i64
-                    }
+                    // (2^63 of a rule-based format, which has no decimals to
+                    // look at, passes, and comes to the least one in C.)
+                    crate::numfmt::c_double_to_i64(d)
                 }
             }
         };
@@ -1891,34 +1931,43 @@ impl ParsedValue {
     }
 }
 
-impl Df {
-    /// The lenient matcher's equivalents of a symbol.
-    fn equivalents(s: &str) -> Vec<String> {
-        let mut v = vec![s.to_owned()];
-        let extra: &[&str] = match s {
-            "-" | "\u{2212}" | "\u{200e}-" | "\u{200e}\u{2212}" | "\u{61c}-" => &[
-                "-", "\u{2212}", "\u{2012}", "\u{2013}", "\u{fe63}", "\u{ff0d}",
-            ],
-            "+" | "\u{200e}+" | "\u{61c}+" => &["+", "\u{fb29}", "\u{fe62}", "\u{ff0b}"],
-            "," => &[
-                ",", "\u{060c}", "\u{066b}", "\u{3001}", "\u{fe10}", "\u{fe11}", "\u{fe50}",
-                "\u{fe51}", "\u{ff0c}", "\u{ff64}",
-            ],
-            "." => &[
-                ".", "\u{2024}", "\u{3002}", "\u{fe12}", "\u{fe52}", "\u{ff0e}", "\u{ff61}",
-            ],
-            "\u{a0}" | "\u{202f}" | " " => &[
-                " ", "\u{a0}", "\u{202f}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}",
-                "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}",
-                "\u{205f}", "\u{3000}",
-            ],
-            "\u{2019}" | "'" => &["'", "\u{2019}", "\u{ff07}"],
-            _ => &[],
-        };
-        v.extend(extra.iter().map(|&e| e.to_owned()));
-        v
-    }
+/// What a parse has found so far (`ParsedNumber`).
+#[derive(Debug, Clone, Default)]
+struct Found {
+    number: Option<ParsedValue>,
+    exponent: Option<i32>,
+    negative: bool,
+    has_decimal: bool,
+    currency: Option<String>,
+    /// Whether a currency may be another than the format's.
+    any_currency: bool,
+    /// The end of what counted (`charEnd`).
+    end: usize,
+}
 
+impl Found {
+    fn seen_number(&self) -> bool {
+        self.number.is_some()
+    }
+}
+
+/// The characters that stand for a symbol (`static_unicode_sets.cpp`; root's
+/// `parse` data).
+mod unisets {
+    pub const COMMA: &str = ",，﹐︐⹁،٫、﹑､︑";
+    pub const STRICT_COMMA: &str = ",，﹐︐⹁٫";
+    pub const PERIOD: &str = ".．․﹒。｡︒";
+    pub const STRICT_PERIOD: &str = ".．․﹒｡";
+    pub const MINUS: &str = "-－﹣‐‑‒–−⁻₋➖";
+    pub const PLUS: &str = "+＋﬩﹢⁺₊➕";
+    pub const PERCENT: &str = "%％﹪٪";
+    pub const PERMILLE: &str = "‰؉";
+    /// `OTHER_GROUPING_SEPARATORS`, the apostrophes among them.
+    pub const OTHER_GROUPING: &str = "٬‘'＇’՚᾽᾿ʼ \u{a0}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\
+        \u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{202f}\u{205f}\u{3000}";
+}
+
+impl Df {
     fn digit_value(&self, c: char) -> Option<u8> {
         for n in 0..10u8 {
             let d = self.digit(n);
@@ -1931,290 +1980,430 @@ impl Df {
         u8::try_from(v).ok().filter(|&v| v < 10 && is_nd(c))
     }
 
+    /// `StringSegment::startsWith()`: where `s` ends, if it is at `at`.
     fn matches_at(chars: &[(char, usize)], at: usize, s: &str, fold: bool) -> Option<usize> {
-        // Ignorables in an affix or symbol are optional (they are left out
-        // of the text too).
-        if s.chars().all(is_bidi_control) {
-            return None;
-        }
         let mut i = at;
-        for c in s.chars().filter(|&c| !is_bidi_control(c)) {
+        for c in s.chars() {
             let &(t, _) = chars.get(i)?;
-            let eq = if fold {
-                t.to_lowercase().eq(c.to_lowercase())
-            } else {
-                t == c
-            };
-            if !eq {
+            let same = t == c || (fold && t.to_lowercase().eq(c.to_lowercase()));
+            if !same {
                 return None;
             }
             i += 1;
         }
+        (i > at).then_some(i)
+    }
+
+    /// `SymbolMatcher::match()`: `symbol`, or any character of `set`.
+    fn symbol_at(
+        chars: &[(char, usize)],
+        at: usize,
+        symbol: &str,
+        set: &str,
+        fold: bool,
+    ) -> Option<usize> {
+        Self::matches_at(chars, at, symbol, fold).or_else(|| {
+            let &(c, _) = chars.get(at)?;
+            set.contains(c).then_some(at + 1)
+        })
+    }
+
+    fn minus_at(&self, chars: &[(char, usize)], at: usize, fold: bool) -> Option<usize> {
+        Self::symbol_at(chars, at, &self.symbols[sym::MINUS], unisets::MINUS, fold)
+    }
+
+    fn plus_at(&self, chars: &[(char, usize)], at: usize, fold: bool) -> Option<usize> {
+        Self::symbol_at(chars, at, &self.symbols[sym::PLUS], unisets::PLUS, fold)
+    }
+
+    /// Skips what a matcher ignores (`IgnorablesMatcher`).
+    fn skip_ignorables(&self, chars: &[(char, usize)], mut at: usize) -> usize {
+        while chars.get(at).is_some_and(|&(c, _)| self.is_ignorable(c)) {
+            at += 1;
+        }
+        at
+    }
+
+    /// `STRICT_IGNORABLES` or, for a lenient format, `DEFAULT_IGNORABLES`.
+    fn is_ignorable(&self, c: char) -> bool {
+        is_bidi_control(c)
+            || (self.base.lenient
+                && (c == '\t'
+                    || (c.is_whitespace() && !c.is_control())
+                    || matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')))
+    }
+
+    /// `AffixPatternMatcher::match()`: the affix pattern `pattern` at `at`.
+    /// Signs and currencies it finds go to `found`.
+    fn affix_at(
+        &self,
+        data: &LocaleData,
+        chars: &[(char, usize)],
+        at: usize,
+        pattern: &str,
+        found: &mut Found,
+    ) -> Option<usize> {
+        let fold = !self.parse_case_sensitive;
+        let mut new = found.clone();
+        let mut i = at;
+        for t in numpat::tokens(pattern) {
+            if self.base.lenient {
+                i = self.skip_ignorables(chars, i);
+            }
+            let symbol = |n: usize, set| Self::symbol_at(chars, i, &self.symbols[n], set, fold);
+            i = match t {
+                Token::Literal(c) if self.base.lenient && self.is_ignorable(c) => i,
+                Token::Literal(c) => Self::matches_at(chars, i, c.encode_utf8(&mut [0; 4]), fold)?,
+                Token::Minus => {
+                    new.negative = true;
+                    self.minus_at(chars, i, fold)?
+                }
+                Token::Plus => self.plus_at(chars, i, fold)?,
+                Token::Percent => symbol(sym::PERCENT, unisets::PERCENT)?,
+                Token::PerMille => symbol(sym::PERMILL, unisets::PERMILLE)?,
+                Token::Currency(_) => self.currency_at(data, chars, i, &mut new)?,
+            };
+        }
+        *found = new;
+        (i > at).then_some(i)
+    }
+
+    /// `CombinedCurrencyMatcher::match()`: a currency at `at`, with the space
+    /// that is put between it and the number.
+    fn currency_at(
+        &self,
+        data: &LocaleData,
+        chars: &[(char, usize)],
+        at: usize,
+        found: &mut Found,
+    ) -> Option<usize> {
+        if found.currency.is_some() {
+            return None;
+        }
+        let space = |i: usize| i + usize::from(chars.get(i).is_some_and(|&(c, _)| c == NBSP));
+        let from = if found.seen_number() { space(at) } else { at };
+        let (end, iso) = self.match_currency(data, chars, from, found.any_currency)?;
+        found.currency = Some(iso);
+        found.end = end;
+        Some(if found.seen_number() { end } else { space(end) })
+    }
+
+    /// `DecimalMatcher::validateGroup()`: whether a group of `count` digits
+    /// may stand after a separator of kind `separator` (-1: none before, 0:
+    /// the first group, 1: grouping, 2: decimal).
+    fn group_is_valid(&self, separator: i32, count: i32, primary: bool) -> bool {
+        let (g1, g2) = (self.m.g1, self.m.g2);
+        if self.base.lenient {
+            return separator != 1 || count != 1;
+        }
+        match (separator, primary) {
+            (0, false) => count != 0 && count <= g2,
+            (1, true) => count == g1,
+            (1, false) => count == g2,
+            _ => true,
+        }
+    }
+
+    /// `DecimalMatcher::match()`: the digits at `at` with their separators.
+    fn decimal_at(
+        &self,
+        chars: &[(char, usize)],
+        at: usize,
+        money: bool,
+        found: &mut Found,
+    ) -> Option<usize> {
+        let fold = !self.parse_case_sensitive;
+        let strict = !self.base.lenient;
+        let (grouping, decimal) = if money {
+            (sym::MONETARY_GROUPING, sym::MONETARY_SEPARATOR)
+        } else {
+            (sym::GROUPING, sym::DECIMAL)
+        };
+        let (grouping, decimal) = (&self.symbols[grouping], &self.symbols[decimal]);
+        let [commas, periods] = if strict {
+            [unisets::STRICT_COMMA, unisets::STRICT_PERIOD]
+        } else {
+            [unisets::COMMA, unisets::PERIOD]
+        };
+        let is_single = |set: &str| {
+            let mut c = decimal.chars();
+            c.next().is_some_and(|c| set.contains(c)) && c.next().is_none()
+        };
+        let decimals = if is_single(commas) {
+            commas
+        } else if is_single(periods) {
+            periods
+        } else {
+            decimal.get(..decimal.chars().next().map_or(0, char::len_utf8))?
+        };
+        let groups = |c: char| {
+            commas.contains(c) || periods.contains(c) || unisets::OTHER_GROUPING.contains(c)
+        };
+        let no_groups = self.m.g1 <= 0;
+        let mut digits: Option<String> = Some(String::new());
+        let mut fraction = 0usize;
+        // The separators as they were written first.
+        let (mut group_text, mut decimal_text): (Option<String>, Option<String>) = (None, None);
+        // Offset, kind of the separator before, and digits of the group that
+        // is read and of the one before it.
+        let (mut offset, mut kind, mut count) = (at, 0, 0);
+        let (mut last_offset, mut last_kind, mut last_count) = (at, -1, -1);
+        let mut i = at;
+        while let Some(&(c, _)) = chars.get(i) {
+            if let Some(v) = self.digit_value(c) {
+                if let Some(d) = &mut digits {
+                    d.push(char::from(b'0' + v));
+                }
+                count += 1;
+                fraction += usize::from(decimal_text.is_some());
+                i += 1;
+                continue;
+            }
+            let (mut is_decimal, mut is_group) = (false, false);
+            if decimal_text.is_none() && Self::matches_at(chars, i, decimal, fold).is_some() {
+                is_decimal = true;
+                decimal_text = Some(decimal.clone());
+            }
+            if let Some(g) = &group_text {
+                is_group = Self::matches_at(chars, i, g, fold).is_some();
+            } else if !no_groups
+                && decimal_text.is_none()
+                && Self::matches_at(chars, i, grouping, fold).is_some()
+            {
+                is_group = true;
+                group_text = Some(grouping.clone());
+            }
+            if !is_group && decimal_text.is_none() && decimals.contains(c) {
+                is_decimal = true;
+                decimal_text = Some(c.to_string());
+            }
+            if !no_groups && group_text.is_none() && decimal_text.is_none() && groups(c) {
+                is_group = true;
+                group_text = Some(c.to_string());
+            }
+            if !(is_decimal || is_group)
+                || (is_decimal && self.props.parse_int_only)
+                || (kind == 2 && is_group)
+            {
+                break;
+            }
+            let before_is_valid = self.group_is_valid(last_kind, last_count, false);
+            let is_valid = self.group_is_valid(kind, count, true);
+            if !before_is_valid || (is_decimal && !is_valid) {
+                if !(is_group && count == 0) && strict {
+                    digits = None;
+                }
+                break;
+            } else if strict && count == 0 && kind == 1 {
+                break;
+            }
+            last_offset = offset;
+            last_count = count;
+            last_kind = if is_decimal { -1 } else { kind };
+            if count != 0 {
+                offset = i;
+            }
+            (kind, count) = (if is_group { 1 } else { 2 }, 0);
+            let text = if is_group { &group_text } else { &decimal_text };
+            i += text.as_ref().map_or(1, |t| t.chars().count());
+        }
+        // A separator at the end is not part of the number.
+        if kind != 2 && count == 0 {
+            i = offset;
+            (offset, kind, count) = (last_offset, last_kind, last_count);
+            (last_offset, last_kind, last_count) = (at, 0, 1);
+        }
+        let before_is_valid = self.group_is_valid(last_kind, last_count, false);
+        let is_valid = self.group_is_valid(kind, count, true);
+        if strict {
+            if kind != 2 && !(before_is_valid && is_valid) {
+                digits = None;
+            }
+        } else {
+            let mut extra = 0;
+            if !before_is_valid {
+                i = last_offset;
+                extra = last_count + count;
+            } else if !is_valid && (last_kind != 0 || last_count != 0) {
+                i = offset;
+                extra = count;
+            }
+            if let Some(d) = &mut digits {
+                d.truncate(d.len() - usize::try_from(extra).unwrap_or(0).min(d.len()));
+            }
+        }
+        let mut digits = digits.filter(|d| !d.is_empty())?;
+        if fraction > 0 && fraction <= digits.len() {
+            digits.insert(digits.len() - fraction, '.');
+        }
+        if digits.starts_with('.') {
+            digits.insert(0, '0');
+        }
+        found.number = Some(ParsedValue::Decimal(Decimal::from_str(&digits).ok()?));
+        found.has_decimal = decimal_text.is_some();
+        found.end = i;
         Some(i)
     }
 
-    /// The longest of `cands` at `at`.
-    fn longest(chars: &[(char, usize)], at: usize, cands: &[String], fold: bool) -> Option<usize> {
-        cands
-            .iter()
-            .filter_map(|s| Self::matches_at(chars, at, s, fold))
-            .max()
+    /// `ScientificMatcher::match()`: the exponent at `at`.
+    fn exponent_at(&self, chars: &[(char, usize)], at: usize, found: &mut Found) -> Option<usize> {
+        let fold = !self.parse_case_sensitive;
+        let i = Self::matches_at(chars, at, &self.symbols[sym::EXPONENTIAL], fold)?;
+        let i = self.skip_ignorables(chars, i);
+        let (i, sign) = if let Some(i) = self.minus_at(chars, i, fold) {
+            (i, -1)
+        } else {
+            (self.plus_at(chars, i, fold).unwrap_or(i), 1)
+        };
+        let i = self.skip_ignorables(chars, i);
+        let digit = |i: usize| chars.get(i).and_then(|&(c, _)| self.digit_value(c));
+        let digits: String = (i..)
+            .map_while(digit)
+            .map(|v| char::from(b'0' + v))
+            .collect();
+        if digits.is_empty() {
+            return None;
+        }
+        found.exponent = Some(sign * digits.parse::<i32>().unwrap_or(i32::MAX / 2));
+        found.end = i + digits.len();
+        Some(found.end)
     }
 
-    /// The parse loop: affixes, digits, separators and exponent from
-    /// `start`; `with_currency` also matches any currency symbol or code.
-    #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+    /// `NumberParserImpl::parse()`, greedily, with the matchers of
+    /// `createParserFromProperties()`; `any_currency` for `parseCurrency()`.
     fn parse_inner(
         &self,
         data: &LocaleData,
         chars: &[(char, usize)],
         start: usize,
-        with_currency: bool,
+        any_currency: bool,
     ) -> Result<(ParsedValue, usize, Option<String>), UErrorCode> {
         let fold = !self.parse_case_sensitive;
-        let text = |pat: &str| -> String {
-            self.expand(data, pat, None)
-                .into_iter()
-                .map(|(c, _)| c)
-                .collect()
-        };
         let a = &self.m.affixes;
-        let (pp, ps, np, ns) = (
-            text(&a.pos_prefix),
-            text(&a.pos_suffix),
-            text(&a.neg_prefix),
-            text(&a.neg_suffix),
-        );
-        // An affix whose pattern holds `¤` matched the formatter's own
-        // currency (ICU's AffixMatcher sets the parsed currency from it).
-        let own = |pat: &str| {
-            numpat::tokens(pat)
-                .iter()
-                .any(|t| matches!(t, Token::Currency(_)))
-                .then(|| self.m.currency.clone())
+        let money = any_currency || self.m.use_currency;
+        let (plus, plain);
+        let positive = if self.sign_always {
+            plus = self.affix_patterns(false);
+            [plus.0.as_str(), plus.1.as_str()]
+        } else {
+            plain = (&a.pos_prefix, &a.pos_suffix);
+            [plain.0.as_str(), plain.1.as_str()]
         };
-        // STRICT_IGNORABLES: bidi controls are skipped wherever they
-        // are; the text is matched without them, its entries keeping their
-        // index in `all`.
-        let all = chars;
-        let kept: Vec<(char, usize)> = all
-            .iter()
-            .enumerate()
-            .filter(|(_, &(c, _))| !is_bidi_control(c))
-            .map(|(k, &(c, _))| (c, k))
-            .collect();
-        let chars = kept.as_slice();
-        let start = kept
-            .iter()
-            .position(|&(_, k)| k >= start)
-            .unwrap_or(kept.len());
-        let orig = |end: usize| if end == 0 { 0 } else { kept[end - 1].1 + 1 };
+        // The pairs of prefix and suffix, longer ones first.
+        let mut affixes = vec![(positive, false)];
+        let negative = [a.neg_prefix.as_str(), a.neg_suffix.as_str()];
+        if negative != positive {
+            affixes.push((negative, true));
+        }
+        if self.base.lenient {
+            for ([prefix, suffix], neg) in affixes.clone() {
+                if !prefix.is_empty() && !suffix.is_empty() {
+                    if !neg || prefix != positive[0] {
+                        affixes.push(([prefix, ""], neg));
+                    }
+                    if !neg || suffix != positive[1] {
+                        affixes.push((["", suffix], neg));
+                    }
+                }
+            }
+        }
+        let len = |s: &str| s.encode_utf16().count();
+        affixes.sort_by_key(|([p, s], _)| std::cmp::Reverse((len(p), len(s))));
+        let mut found = Found {
+            any_currency,
+            ..Found::default()
+        };
+        // The prefix and suffix patterns that were found.
+        let (mut prefix, mut suffix): (Option<&str>, Option<&str>) = (None, None);
+        let is = |want: &str, got: Option<&str>| want == got.unwrap_or_default();
         let mut i = start;
-        let mut negative = false;
-        let mut currency: Option<String> = None;
-        // Prefix: the negative or positive one, the longer when both match.
-        let neg_at = Self::matches_at(chars, i, &np, fold);
-        let pos_at = Self::matches_at(chars, i, &pp, fold);
-        match (neg_at, pos_at) {
-            (Some(n), Some(p)) if n > p => {
-                negative = true;
-                i = n;
-                currency = own(&a.neg_prefix);
+        while i < chars.len() {
+            let seen = found.seen_number();
+            let affix = affixes.iter().find_map(|&([p, s], _)| {
+                let (pattern, free) = if seen {
+                    (s, suffix.is_none() && is(p, prefix))
+                } else {
+                    (p, prefix.is_none())
+                };
+                let mut new = found.clone();
+                let end = (free && !pattern.is_empty())
+                    .then(|| self.affix_at(data, chars, i, pattern, &mut new))??;
+                new.end = new.end.max(end);
+                Some((pattern, end, new))
+            });
+            if let Some((pattern, end, new)) = affix {
+                *(if seen { &mut suffix } else { &mut prefix }) = Some(pattern);
+                (found, i) = (new, end);
+                continue;
             }
-            (_, Some(p)) => {
-                i = p;
-                currency = own(&a.pos_prefix);
-            }
-            (Some(n), None) => {
-                negative = true;
-                i = n;
-                currency = own(&a.neg_prefix);
-            }
-            (None, None) => {
-                if let Some(e) = Self::longest(
-                    chars,
-                    i,
-                    &Self::equivalents(&self.symbols[sym::MINUS]),
-                    fold,
-                ) {
-                    negative = true;
-                    i = e;
-                } else if let Some(e) =
-                    Self::longest(chars, i, &Self::equivalents(&self.symbols[sym::PLUS]), fold)
-                {
-                    i = e;
-                }
-            }
-        }
-        if (with_currency || self.m.use_currency) && currency.is_none() {
-            if let Some((e, iso)) = self.match_currency(data, chars, i, fold) {
-                currency = Some(iso);
-                i = e;
-            }
-        }
-        // CombinedCurrencyMatcher: the currency spacing a prefix currency
-        // inserts (`afterPrefixInsert`).
-        if currency.is_some() && chars.get(i).is_some_and(|&(c, _)| c == NBSP) {
-            i += 1;
-        }
-        // Infinity, NaN.
-        if let Some(e) = Self::matches_at(chars, i, &self.symbols[sym::INFINITY], fold) {
-            let v = if negative {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-            return Ok((ParsedValue::Double(v), orig(e), currency));
-        }
-        if let Some(e) = Self::matches_at(chars, i, &self.symbols[sym::NAN], fold) {
-            return Ok((ParsedValue::Double(f64::NAN), orig(e), currency));
-        }
-        let money = self.m.use_currency;
-        let group = if money {
-            &self.symbols[sym::MONETARY_GROUPING]
-        } else {
-            &self.symbols[sym::GROUPING]
-        };
-        let decimal = if money {
-            &self.symbols[sym::MONETARY_SEPARATOR]
-        } else {
-            &self.symbols[sym::DECIMAL]
-        };
-        let groups = if self.props.grouping_used {
-            Self::equivalents(group)
-        } else {
-            Vec::new()
-        };
-        let decimals = Self::equivalents(decimal);
-        let mut int = String::new();
-        let mut frac = String::new();
-        let mut seen_digit = false;
-        let mut seen_decimal = false;
-        loop {
-            if let Some(&(c, _)) = chars.get(i) {
-                if let Some(v) = self.digit_value(c) {
-                    if seen_decimal {
-                        frac.push(char::from(b'0' + v));
-                    } else {
-                        int.push(char::from(b'0' + v));
-                    }
-                    seen_digit = true;
-                    i += 1;
-                    continue;
-                }
-            }
-            if !seen_decimal && !self.props.parse_int_only {
-                if let Some(e) = Self::longest(chars, i, &decimals, fold) {
-                    // A separator that is also a grouping one only counts
-                    // as decimal when a digit follows.
-                    seen_decimal = true;
-                    i = e;
-                    continue;
-                }
-            }
-            if seen_digit && !seen_decimal {
-                if let Some(e) = Self::longest(chars, i, &groups, fold) {
-                    if chars
-                        .get(e)
-                        .is_some_and(|&(c, _)| self.digit_value(c).is_some())
-                    {
-                        i = e;
-                        continue;
-                    }
-                }
-            }
-            break;
-        }
-        if !seen_digit && (!seen_decimal || frac.is_empty()) {
-            return Err(UErrorCode::PARSE_ERROR);
-        }
-        if seen_decimal && frac.is_empty() && !seen_digit {
-            return Err(UErrorCode::PARSE_ERROR);
-        }
-        let mut exponent: i32 = 0;
-        if !self.parse_no_exponent {
-            let exps = [
-                self.symbols[sym::EXPONENTIAL].clone(),
-                "E".to_owned(),
-                "e".to_owned(),
-            ];
-            if let Some(e) = Self::longest(chars, i, &exps, fold) {
-                let mut j = e;
-                let mut eneg = false;
-                if let Some(k) = Self::longest(
-                    chars,
-                    j,
-                    &Self::equivalents(&self.symbols[sym::MINUS]),
-                    fold,
-                ) {
-                    eneg = true;
-                    j = k;
-                } else if let Some(k) =
-                    Self::longest(chars, j, &Self::equivalents(&self.symbols[sym::PLUS]), fold)
-                {
-                    j = k;
-                }
-                let mut digits = String::new();
-                while let Some(v) = chars.get(j).and_then(|&(c, _)| self.digit_value(c)) {
-                    digits.push(char::from(b'0' + v));
-                    j += 1;
-                }
-                if !digits.is_empty() {
-                    exponent = digits.parse::<i32>().unwrap_or(i32::MAX / 2);
-                    if eneg {
-                        exponent = -exponent;
-                    }
-                    i = j;
-                }
-            }
-        }
-        // Suffix.
-        let mut suffix_matched = false;
-        let (suffix, suffix_pat) = if negative {
-            (&ns, &a.neg_suffix)
-        } else {
-            (&ps, &a.pos_suffix)
-        };
-        if let Some(e) = Self::matches_at(chars, i, suffix, fold) {
-            i = e;
-            suffix_matched = true;
-            currency = currency.or_else(|| own(suffix_pat));
-        }
-        if !suffix_matched && (with_currency || self.m.use_currency) && currency.is_none() {
-            // `beforeSuffixInsert`
-            let j = if chars.get(i).is_some_and(|&(c, _)| c == NBSP) {
+            let symbol = |n: usize, set| Self::symbol_at(chars, i, &self.symbols[n], set, fold);
+            let next = if let Some(end) = money
+                .then(|| self.currency_at(data, chars, i, &mut found))
+                .flatten()
+            {
+                end
+            } else if let Some(end) = (self.base.lenient && !seen)
+                .then(|| self.plus_at(chars, i, fold))
+                .flatten()
+            {
+                found.end = end;
+                end
+            } else if let Some(end) = (self.base.lenient && !seen)
+                .then(|| self.minus_at(chars, i, fold))
+                .flatten()
+            {
+                (found.negative, found.end) = (true, end);
+                end
+            } else if let Some(end) = (!seen).then(|| symbol(sym::NAN, "")).flatten() {
+                (found.number, found.end) = (Some(ParsedValue::Double(f64::NAN)), end);
+                end
+            } else if let Some(end) = (!seen).then(|| symbol(sym::INFINITY, "∞")).flatten() {
+                (found.number, found.end) = (Some(ParsedValue::Double(f64::INFINITY)), end);
+                end
+            } else if self.is_ignorable(chars[i].0)
+                || self.m.pad.is_some_and(|(pad, ..)| pad == chars[i].0)
+            {
                 i + 1
+            } else if let Some(end) = (!seen)
+                .then(|| self.decimal_at(chars, i, money, &mut found))
+                .flatten()
+            {
+                end
+            } else if let Some(end) = (seen
+                && found.exponent.is_none()
+                && (!self.parse_no_exponent || self.props.min_exp > 0))
+                .then(|| self.exponent_at(chars, i, &mut found))
+                .flatten()
+            {
+                end
             } else {
-                i
+                break;
             };
-            if let Some((e, iso)) = self.match_currency(data, chars, j, fold) {
-                currency = Some(iso);
-                i = e;
-            }
+            i = next;
         }
-        let text = format!(
-            "{}{}{}",
-            if int.is_empty() { "0" } else { int.as_str() },
-            if frac.is_empty() { "" } else { "." },
-            frac
-        );
-        let mut d = Decimal::from_str(&text).map_err(|_| UErrorCode::PARSE_ERROR)?;
-        if exponent != 0 {
-            d.multiply_pow10(i16c(exponent));
-        }
+        let pair = affixes
+            .iter()
+            .find(|([p, s], _)| is(p, prefix) && is(s, suffix));
+        let fails = (!self.base.lenient && pair.is_none())
+            || (any_currency && found.currency.is_none())
+            || (self.parse_decimal_required
+                && found.has_decimal
+                    != (self.props.decimal_always_shown || self.props.max_frac != 0));
+        let (Some(mut value), false) = (found.number, fails) else {
+            return Err(UErrorCode::PARSE_ERROR);
+        };
+        let negative = found.negative || pair.is_some_and(|&(_, neg)| neg);
         // Undo the multiplier.
         let p = &self.props;
-        let pow10 = p.magnitude_multiplier + self.multiplier_scale;
-        if pow10 != 0 {
-            d.multiply_pow10(i16c(-pow10));
-        }
-        let mut value = ParsedValue::Decimal(d);
-        if p.multiplier != 1 && p.multiplier != 0 {
-            let v: f64 = match &value {
-                ParsedValue::Decimal(d) => d.to_string().parse().unwrap_or(0.0),
-                ParsedValue::Double(v) => *v,
-            };
-            value = ParsedValue::Double(v / f64::from(p.multiplier));
+        let scale = found.exponent.unwrap_or(0) - (p.magnitude_multiplier + self.multiplier_scale);
+        if let ParsedValue::Decimal(d) = &mut value {
+            if scale != 0 {
+                d.multiply_pow10(i16c(scale));
+            }
+            if p.multiplier != 1 && p.multiplier != 0 {
+                let v: f64 = d.to_string().parse().unwrap_or(0.0);
+                value = ParsedValue::Double(v / f64::from(p.multiplier));
+            }
         }
         if negative {
             value = match value {
@@ -2225,78 +2414,42 @@ impl Df {
                 ParsedValue::Double(v) => ParsedValue::Double(-v),
             };
         }
-        Ok((value, orig(i), currency))
+        Ok((value, found.end, found.currency))
     }
 
-    /// The currency symbol or ISO code at `at`, with its code.
+    /// The currency at `at` and where it ends: the format's own by its symbol
+    /// or code, or by its names; with `any`, whatever the locale has a symbol,
+    /// a name or a code for (`uprv_parseCurrency()`).
     fn match_currency(
         &self,
         data: &LocaleData,
         chars: &[(char, usize)],
         at: usize,
-        fold: bool,
+        any: bool,
     ) -> Option<(usize, String)> {
         let iso = &self.m.currency;
-        let best = {
-            let mut best: Option<(usize, String)> = None;
-            let mut consider = |s: &str, code: &str| {
-                if let Some(e) = Self::matches_at(chars, at, s, fold) {
-                    if best.as_ref().is_none_or(|(b, _)| e > *b) {
-                        best = Some((e, code.to_owned()));
-                    }
-                }
-            };
-            consider(&self.currency_text(data, 1, None), iso);
-            consider(iso, iso);
-            if self.custom_currency {
-                consider(&self.symbols[sym::CURRENCY], iso);
+        let own = |end: usize| (end, iso.clone());
+        if let Some(end) = Self::matches_at(chars, at, &self.currency_text(data, 1, None), false) {
+            return Some(own(end));
+        }
+        if let Some(end) = Self::matches_at(chars, at, &self.currency_text(data, 2, None), true) {
+            return Some(own(end));
+        }
+        if !any {
+            let counts = ["zero", "one", "two", "few", "many", "other"];
+            let names = counts.map(|count| numdata::currency_plural(&data.id, iso, count));
+            let ends = names
+                .iter()
+                .filter_map(|n| Self::matches_at(chars, at, n, true));
+            return ends.max().map(own);
+        }
+        let mut best: Option<(usize, String)> = None;
+        numdata::each_currency(&data.id, |iso, text, fold| {
+            let end = Self::matches_at(chars, at, text, fold);
+            if let Some(end) = end.filter(|end| best.as_ref().is_none_or(|(b, _)| end > b)) {
+                best = Some((end, iso.to_owned()));
             }
-            // Any ISO code.
-            let code: String = chars
-                .get(at..at + 3)
-                .map(|cs| cs.iter().map(|&(c, _)| c).collect())
-                .unwrap_or_default();
-            if code.len() == 3 && code.chars().all(|c| c.is_ascii_uppercase()) {
-                consider(&code, &code);
-            }
-            drop(consider);
-            // Common currency symbols when not already matched by the locale's own
-            // currency (e.g. `$` parsed with a `de_DE` formatter -> `USD`).
-            if best.is_none() {
-                for &(sym_str, sym_iso) in &[
-                    ("US$", "USD"),
-                    ("CA$", "CAD"),
-                    ("A$", "AUD"),
-                    ("NZ$", "NZD"),
-                    ("HK$", "HKD"),
-                    ("NT$", "TWD"),
-                    ("R$", "BRL"),
-                    ("CN¥", "CNY"),
-                    ("JP¥", "JPY"),
-                    ("$", "USD"),
-                    ("€", "EUR"),
-                    ("£", "GBP"),
-                    ("¥", "JPY"),
-                    ("₹", "INR"),
-                    ("₩", "KRW"),
-                    ("₽", "RUB"),
-                    ("₴", "UAH"),
-                    ("₺", "TRY"),
-                    ("₪", "ILS"),
-                    ("₫", "VND"),
-                    ("฿", "THB"),
-                    ("₱", "PHP"),
-                    ("₦", "NGN"),
-                ] {
-                    if let Some(e) = Self::matches_at(chars, at, sym_str, fold) {
-                        if best.as_ref().is_none_or(|(b, _)| e > *b) {
-                            best = Some((e, sym_iso.to_owned()));
-                        }
-                    }
-                }
-            }
-            best
-        };
+        });
         best
     }
 
