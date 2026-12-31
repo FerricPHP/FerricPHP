@@ -930,8 +930,15 @@ pub fn steps(
     let set = rules.data.get();
     let mut steps = Vec::new();
     for (number, ids) in set.id_group_list.iter().enumerate() {
-        for id in ids.iter() {
-            steps.push(Step::called(&SimpleId::zero_from(id), names)?);
+        let called = ids.iter().map(|id| SimpleId::zero_from(id));
+        let block = called.map(|id| Step::called(&id, names));
+        let block = block.collect::<Option<Vec<_>>>()?;
+        if !block.is_empty() {
+            // ICU reads a block of ids as one compound id, in which a filter
+            // before the first is that of all.
+            let first = ids.iter().next().map(|id| SimpleId::zero_from(id));
+            let filter = first.and_then(|id| Points::of(&id.filter));
+            steps.push(Step::all(block).filtered(filter));
         }
         match set.rule_group_list.get(number).map(VarZeroSlice::len) {
             None | Some(0) => {}
