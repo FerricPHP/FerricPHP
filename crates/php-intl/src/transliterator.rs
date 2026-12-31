@@ -266,7 +266,6 @@ a > b; ", before or at "ä ö ;""##,
     }
 
     #[test]
-    #[ignore = "needs the Rust Transliterator (ICU was deleted)"]
     fn translit() {
         let t = Transliterator::create(b"Any-Latin; Latin-ASCII; Lower()", FORWARD).unwrap();
         assert_eq!(

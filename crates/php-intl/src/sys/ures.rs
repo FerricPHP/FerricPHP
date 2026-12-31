@@ -135,9 +135,7 @@ impl Bundle {
         };
         match self.val.as_ref() {
             ResVal::Array(items) => {
-                let v = items
-                    .get(i)
-                    .ok_or(UErrorCode::INDEX_OUTOFBOUNDS_ERROR)?;
+                let v = items.get(i).ok_or(UErrorCode::INDEX_OUTOFBOUNDS_ERROR)?;
                 Ok((
                     Self {
                         val: Arc::new(v.clone()),
@@ -150,9 +148,7 @@ impl Bundle {
                 ))
             }
             ResVal::Table(entries) => {
-                let (k, v) = entries
-                    .get(i)
-                    .ok_or(UErrorCode::INDEX_OUTOFBOUNDS_ERROR)?;
+                let (k, v) = entries.get(i).ok_or(UErrorCode::INDEX_OUTOFBOUNDS_ERROR)?;
                 Ok((
                     Self {
                         val: Arc::new(v.clone()),
@@ -521,54 +517,50 @@ fn open_icudata(
     };
 
     // Build the locale's ICU table: includes `Version`, `NumberElements`, `calendar/gregorian/DateTimePatterns`, etc.
-    let dt_patterns = ResVal::Array(vec![
-        ResVal::Str(udat::resolve_time_pattern(&actual, 0).encode_utf16().collect()),
-        ResVal::Str(udat::resolve_time_pattern(&actual, 1).encode_utf16().collect()),
-        ResVal::Str(udat::resolve_time_pattern(&actual, 2).encode_utf16().collect()),
-        ResVal::Str(udat::resolve_time_pattern(&actual, 3).encode_utf16().collect()),
-        ResVal::Str(
-            udat::resolve_date_pattern(&actual, "gregorian", 0)
-                .encode_utf16()
-                .collect(),
-        ),
-        ResVal::Str(
-            udat::resolve_date_pattern(&actual, "gregorian", 1)
-                .encode_utf16()
-                .collect(),
-        ),
-        ResVal::Str(
-            udat::resolve_date_pattern(&actual, "gregorian", 2)
-                .encode_utf16()
-                .collect(),
-        ),
-        ResVal::Str(
-            udat::resolve_date_pattern(&actual, "gregorian", 3)
-                .encode_utf16()
-                .collect(),
-        ),
-        ResVal::Str("{1}, {0}".encode_utf16().collect()),
-    ]);
+    let dt_patterns = ResVal::Array(
+        udat::date_time_patterns(&actual, "gregorian")
+            .into_iter()
+            .map(|p| ResVal::Str(p.encode_utf16().collect()))
+            .collect(),
+    );
     let gregorian = ResVal::Table(vec![("DateTimePatterns".to_owned(), dt_patterns)]);
     let calendar = ResVal::Table(vec![("gregorian".to_owned(), gregorian)]);
 
     let mut entries: Vec<(String, ResVal)> = vec![
         ("AuxExemplarCharacters".to_owned(), ResVal::Str(Vec::new())),
         ("ExemplarCharacters".to_owned(), ResVal::Str(Vec::new())),
-        ("ExemplarCharactersIndex".to_owned(), ResVal::Str(Vec::new())),
-        ("ExemplarCharactersNumbers".to_owned(), ResVal::Str(Vec::new())),
-        ("ExemplarCharactersPunctuation".to_owned(), ResVal::Str(Vec::new())),
+        (
+            "ExemplarCharactersIndex".to_owned(),
+            ResVal::Str(Vec::new()),
+        ),
+        (
+            "ExemplarCharactersNumbers".to_owned(),
+            ResVal::Str(Vec::new()),
+        ),
+        (
+            "ExemplarCharactersPunctuation".to_owned(),
+            ResVal::Str(Vec::new()),
+        ),
         ("NumberElements".to_owned(), ResVal::Table(Vec::new())),
-        ("Version".to_owned(), ResVal::Str("45".encode_utf16().collect())),
+        (
+            "Version".to_owned(),
+            ResVal::Str("45".encode_utf16().collect()),
+        ),
         ("calendar".to_owned(), calendar),
         ("delimiters".to_owned(), ResVal::Table(Vec::new())),
         ("fields".to_owned(), ResVal::Table(Vec::new())),
         ("layout".to_owned(), ResVal::Table(Vec::new())),
         ("listPattern".to_owned(), ResVal::Table(Vec::new())),
-        ("measurementSystemNames".to_owned(), ResVal::Table(Vec::new())),
+        (
+            "measurementSystemNames".to_owned(),
+            ResVal::Table(Vec::new()),
+        ),
         ("personNames".to_owned(), ResVal::Table(Vec::new())),
     ];
     // Populate real NumberElements from locdisp::num() if present
-    if let Ok(opened_num) = crate::locdisp::resbund::open(crate::locdisp::num(), actual.as_bytes(), "root") {
+    if let Ok(opened_num) =
+        crate::locdisp::resbund::open(crate::locdisp::num(), actual.as_bytes(), "root")
+    {
         if let Some(root_node) = opened_num.chain.first().map(|b| b.root()) {
             if let Some(ne) = root_node.item_by_key("NumberElements") {
                 if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == "NumberElements") {
@@ -644,7 +636,9 @@ impl<'a> ResReader<'a> {
     }
 
     fn read_string_v1(&self, word_off: usize) -> Result<Vec<u16>, UErrorCode> {
-        let off = word_off.checked_mul(4).ok_or(UErrorCode::INVALID_FORMAT_ERROR)?;
+        let off = word_off
+            .checked_mul(4)
+            .ok_or(UErrorCode::INVALID_FORMAT_ERROR)?;
         let len = self.r_u32(off)? as usize;
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
@@ -656,7 +650,11 @@ impl<'a> ResReader<'a> {
     fn read_string_v2(&self, u16_off: usize) -> Result<Vec<u16>, UErrorCode> {
         let mut off = self
             .units16_offset
-            .checked_add(u16_off.checked_mul(2).ok_or(UErrorCode::INVALID_FORMAT_ERROR)?)
+            .checked_add(
+                u16_off
+                    .checked_mul(2)
+                    .ok_or(UErrorCode::INVALID_FORMAT_ERROR)?,
+            )
             .ok_or(UErrorCode::INVALID_FORMAT_ERROR)?;
         let first = self.r_u16(off)?;
         if first == 0 {

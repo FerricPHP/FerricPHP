@@ -20,7 +20,14 @@ icu_locale_fallback = { version = "2.4.0", default-features = false, features = 
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_calendar = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_time = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-icu_datetime = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# The time zones, as ICU has them (src/sys/zones.rs).
+zoneinfo64 = { version = "0.3.0", default-features = false }
+# The new moons of the Chinese calendar in the years icu_calendar has no table
+# of (src/sys/calsys.rs).
+calendrical_calculations = { version = "0.2.4", default-features = false }
+# The date formatter, over CLDR 44.1's data baked the same way into dates/.
+php-intl-dates = { path = "dates" }
+icu_datetime = { version = "2.4.0", default-features = false }
 # "logging" sends ICU4X's data-miss warnings to the `log` crate, which has no
 # logger here: without it a debug build prints each miss to stderr.
 icu_provider = { version = "2.4.0", default-features = false, features = ["baked", "logging"] }

@@ -16,19 +16,10 @@ use std::sync::{Arc, OnceLock};
 
 use crate::common;
 use crate::error::{Error, Result, Scope, StatusExt, UErrorCode};
-use crate::sys::ucal::{self, caltype, Calendar};
-use crate::sys::udat::DateFormat;
+use crate::sys::ucal;
+use crate::sys::zone_names::{ZoneNames, ZoneStyle};
+use crate::sys::zones::{Side, ZoneSpec};
 use crate::ustr;
-
-/// `UCalendarDateFields` used here.
-const ZONE_OFFSET: i32 = 15;
-const DST_OFFSET: i32 = 16;
-/// `UCAL_TZ_TRANSITION_NEXT` / `_INCLUSIVE`.
-const TRANSITION_NEXT: i32 = 0;
-const TRANSITION_NEXT_INCLUSIVE: i32 = 1;
-/// `UCAL_TZ_LOCAL_FORMER` / `UCAL_TZ_LOCAL_LATTER`.
-const LOCAL_FORMER: i32 = 0x04;
-const LOCAL_LATTER: i32 = 0x0C;
 
 /// `IntlTimeZone::DISPLAY_*` (`TimeZone::EDisplayType`).
 pub mod display {
@@ -77,8 +68,6 @@ const UNKNOWN_U16: &[u16] = &[
     b'n' as u16,
 ];
 const GMT_U16: &[u16] = &[b'G' as u16, b'M' as u16, b'T' as u16];
-const GMT_PLUS_U16: &[u16] = &[b'G' as u16, b'M' as u16, b'T' as u16, b'+' as u16];
-const GMT_MINUS_U16: &[u16] = &[b'G' as u16, b'M' as u16, b'T' as u16, b'-' as u16];
 
 /// Cached default ICU zone ID (`TimeZone::createDefault()` caches the default
 /// zone process-wide in ICU).
@@ -167,17 +156,14 @@ pub struct TimeZone {
     unknown: bool,
 }
 
-fn zone_calendar(id: &[u16]) -> std::result::Result<Calendar, UErrorCode> {
-    Calendar::open(Some(id), Some("en_US"), caltype::GREGORIAN)
-}
-
 impl TimeZone {
     /// `TimeZone::createTimeZone(id)`: never fails; unknown IDs yield
     /// `Etc/Unknown`, custom IDs are normalised (`GMT+5` → `GMT+05:00`).
     pub fn create_u16(id: &[u16]) -> Self {
-        match zone_calendar(id).and_then(|c| c.time_zone_id()) {
-            Ok(r) if r.as_slice() == UNKNOWN_U16 && id != UNKNOWN_U16 => Self::unknown(),
-            Ok(r) => Self::from_resolved_id(r),
+        let zone = ustr::from_u16(id).map(|id| ZoneSpec::create(&id));
+        match zone {
+            Ok(ZoneSpec::Fixed { id, .. }) if id == UNKNOWN_ZONE_ID => Self::unknown(),
+            Ok(zone) => Self::from_resolved_id(ustr::str_u16(zone.id())),
             Err(_) => Self::unknown(),
         }
     }
@@ -270,167 +256,46 @@ impl TimeZone {
         ustr::from_u16(&self.id).or_intl("could not convert id to UTF-8")
     }
 
-    /// A Gregorian calendar in this zone (for queries).
-    pub(crate) fn calendar(&self) -> std::result::Result<Calendar, UErrorCode> {
-        zone_calendar(&self.id)
+    /// The zone with its rules.
+    fn zone(&self) -> ZoneSpec {
+        if self.unknown {
+            return ZoneSpec::Fixed {
+                id: UNKNOWN_ZONE_ID.to_owned(),
+                offset_ms: 0,
+            };
+        }
+        ZoneSpec::create(&ustr::from_u16_lossy(&self.id))
     }
 
     /// `IntlTimeZone::getOffset($date, $local, &$raw, &$dst)` → `(raw, dst)`.
     pub fn offset(&self, date: f64, local: bool) -> Result<(i32, i32)> {
-        let r = (|| {
-            let mut c = self.calendar()?;
-            c.set_millis(date)?;
-            if local {
-                c.offset_from_local(LOCAL_FORMER, LOCAL_LATTER)
-            } else {
-                Ok((c.get(ZONE_OFFSET)?, c.get(DST_OFFSET)?))
-            }
-        })();
-        r.or_intl("error obtaining offset")
+        let zone = self.zone();
+        Ok(if local {
+            zone.offset_from_local_ms(date, Side::Former, Side::Latter)
+        } else {
+            zone.offset_at_ms(date)
+        })
     }
 
     /// `IntlTimeZone::getRawOffset()` (raw offset now).
     pub fn raw_offset(&self) -> i32 {
-        self.offset(ucal::now(), false).map_or(0, |(r, _)| r)
+        self.zone().offset_at_ms(ucal::now()).0
     }
 
     /// `IntlTimeZone::getDSTSavings()`.
     pub fn dst_savings(&self) -> i32 {
-        if self.unknown {
-            // SimpleTimeZone's default DST savings.
-            return 3_600_000;
-        }
-        ucal::dst_savings(&self.id).unwrap_or(0)
+        self.zone().dst_savings_ms(ucal::now())
     }
 
     /// `IntlTimeZone::useDaylightTime()`: whether DST is observed at any
     /// time during the current year.
     pub fn use_daylight_time(&self) -> bool {
-        let Ok(mut c) = self.calendar() else {
-            return false;
-        };
-        let now = ucal::now();
-        if c.set_millis(now).is_err() {
-            return false;
-        }
-        // Start and end of the current (UTC) year.
-        let Ok(mut g) = Calendar::open(
-            Some(&ustr::str_u16("UTC")),
-            Some("en_US"),
-            caltype::GREGORIAN,
-        ) else {
-            return false;
-        };
-        let _ = g.set_millis(now);
-        let Ok(year) = g.get(1) else { return false };
-        g.clear();
-        g.set(1, year);
-        let start = g.millis().unwrap_or(now);
-        g.set(1, year + 1);
-        let limit = g.millis().unwrap_or(now);
-        if c.set_millis(start).is_err() {
-            return false;
-        }
-        if c.get(DST_OFFSET).is_ok_and(|d| d != 0) {
-            return true;
-        }
-        let mut t = start;
-        for _ in 0..64 {
-            let _ = c.set_millis(t);
-            match c.transition(TRANSITION_NEXT) {
-                Ok(Some(next)) if next < limit => {
-                    let _ = c.set_millis(next);
-                    if c.get(DST_OFFSET).is_ok_and(|d| d != 0) {
-                        return true;
-                    }
-                    t = next;
-                }
-                _ => break,
-            }
-        }
-        false
-    }
-
-    /// The transition history used to compare rules.
-    fn rule_fingerprint(&self) -> Vec<(i64, i32, i32)> {
-        let mut out = Vec::new();
-        let Ok(mut c) = self.calendar() else {
-            return out;
-        };
-        let mut t = -8.64e15 / 2.0;
-        let end = 4_102_444_800_000.0 * 1.5; // ~2100+
-        if c.set_millis(t).is_err() {
-            return out;
-        }
-        out.push((
-            i64::MIN,
-            c.get(ZONE_OFFSET).unwrap_or(0),
-            c.get(DST_OFFSET).unwrap_or(0),
-        ));
-        for _ in 0..2000 {
-            let _ = c.set_millis(t);
-            let Ok(Some(next)) = c.transition(if out.len() == 1 {
-                TRANSITION_NEXT_INCLUSIVE
-            } else {
-                TRANSITION_NEXT
-            }) else {
-                break;
-            };
-            if next > end {
-                break;
-            }
-            let _ = c.set_millis(next);
-            #[allow(clippy::cast_possible_truncation)]
-            out.push((
-                next as i64,
-                c.get(ZONE_OFFSET).unwrap_or(0),
-                c.get(DST_OFFSET).unwrap_or(0),
-            ));
-            t = next;
-        }
-        out
-    }
-
-    /// Whether ICU implements this zone as an `OlsonTimeZone` (system
-    /// zone) rather than a `SimpleTimeZone` (custom `GMT±hh:mm` IDs and
-    /// `Etc/Unknown`).
-    fn is_olson(&self) -> bool {
-        let custom = self.id.starts_with(GMT_PLUS_U16) || self.id.starts_with(GMT_MINUS_U16);
-        !self.unknown && !custom
+        self.zone().uses_daylight_time(ucal::now())
     }
 
     /// `IntlTimeZone::hasSameRules($other)`.
     pub fn has_same_rules(&self, other: &TimeZone) -> bool {
-        if self.id == other.id {
-            return true;
-        }
-        match (self.is_olson(), other.is_olson()) {
-            (false, false) => {
-                // SimpleTimeZone: same raw offset, neither observes DST.
-                return self.raw_offset() == other.raw_offset();
-            }
-            (true, true) => {}
-            _ => return false,
-        }
-        let a = self.rule_fingerprint();
-        let b = other.rule_fingerprint();
-        // Zones without any transition share ICU's null type map and
-        // compare equal regardless of their offsets.
-        if a.len() == 1 && b.len() == 1 {
-            return true;
-        }
-        // Compare the offset histories ignoring zero-change "transitions".
-        let norm = |v: Vec<(i64, i32, i32)>| {
-            let mut out: Vec<(i64, i32, i32)> = Vec::new();
-            for e in v {
-                if out.last().is_some_and(|l| l.1 == e.1 && l.2 == e.2) {
-                    continue;
-                }
-                out.push(e);
-            }
-            out
-        };
-        norm(a) == norm(b)
+        self.id == other.id || self.zone().has_same_rules(&other.zone())
     }
 
     /// `IntlTimeZone::getDisplayName($isDaylight, $style, $locale)`;
@@ -447,60 +312,45 @@ impl TimeZone {
         ustr::from_u16(&name).or_intl("could not convert resulting time zone id to UTF-16")
     }
 
-    fn effective_offset(&self, daylight: bool) -> i32 {
-        let raw = self.raw_offset();
-        if daylight && self.use_daylight_time() {
-            raw + self.dst_savings()
+    /// `TimeZone::getDisplayName()`.
+    fn display_name_u16(&self, daylight: bool, style: i64, locale: &str) -> Vec<u16> {
+        let zone = self.zone();
+        let now = ucal::now();
+        let (raw, dst_now) = zone.offset_at_ms(now);
+        let with_savings = raw + zone.dst_savings_ms(now);
+        let offset = if daylight && zone.uses_daylight_time(now) {
+            with_savings
         } else {
             raw
-        }
-    }
-
-    fn display_name_u16(&self, daylight: bool, style: i64, locale: &str) -> Vec<u16> {
-        match style {
+        };
+        let names = ZoneNames::new(locale);
+        let short = matches!(
+            style,
+            display::SHORT | display::SHORT_COMMONLY_USED | display::SHORT_GENERIC
+        );
+        let name = match style {
             display::LONG | display::SHORT | display::SHORT_COMMONLY_USED => {
-                // UCAL_STANDARD=0, UCAL_SHORT_STANDARD=1, UCAL_DST=2, UCAL_SHORT_DST=3
-                let ty = match (style == display::LONG, daylight) {
-                    (true, false) => 0,
-                    (false, false) => 1,
-                    (true, true) => 2,
-                    (false, true) => 3,
-                };
-                self.calendar()
-                    .and_then(|c| c.time_zone_display_name(ty, locale))
-                    .unwrap_or_default()
+                let name = names.specific(&zone, now, short, daylight);
+                name.map_or_else(|| names.gmt(offset, short), str::to_owned)
             }
-            display::LONG_GMT => localized_gmt(self.effective_offset(daylight), locale, false),
-            display::SHORT_GMT => ustr::str_u16(&iso8601_basic(self.effective_offset(daylight))),
+            display::LONG_GMT => names.gmt(offset, false),
+            display::SHORT_GMT => iso8601_basic(offset),
             _ => {
-                let pattern = match style {
-                    display::SHORT_GENERIC => "v",
-                    display::LONG_GENERIC => "vvvv",
-                    _ => "VVVV",
+                let style = match style {
+                    display::SHORT_GENERIC => ZoneStyle::ShortGeneric,
+                    display::LONG_GENERIC => ZoneStyle::LongGeneric,
+                    _ => ZoneStyle::Location,
                 };
-                let r = format_with_pattern(&self.id, locale, pattern, ucal::now());
-                // Generic names may fall back to localized GMT; then the
-                // time type of "now" decides whether it matches $isDaylight.
-                let now_dst = self.offset(ucal::now(), false).is_ok_and(|(_, d)| d != 0);
-                let short = style == display::SHORT_GENERIC;
-                let gmt_now = format_with_pattern(
-                    &self.id,
-                    locale,
-                    if short { "O" } else { "OOOO" },
-                    ucal::now(),
-                );
-                if r == gmt_now && daylight != now_dst {
-                    let raw = self.raw_offset();
-                    let off = if daylight {
-                        raw + self.dst_savings()
-                    } else {
-                        raw
-                    };
-                    return localized_gmt(off, locale, short);
+                let name = names.format(&zone, now, style);
+                // Known by its offset, that is the one of now.
+                if daylight != (dst_now != 0) && name == names.gmt(raw + dst_now, short) {
+                    names.gmt(if daylight { with_savings } else { raw }, short)
+                } else {
+                    name
                 }
-                r
             }
-        }
+        };
+        ustr::str_u16(&name)
     }
 
     /// `IntlTimeZone::toDateTimeZone()`.
@@ -527,33 +377,6 @@ impl TimeZone {
     /// The `==` comparison handler (same ID and rules).
     pub fn equals(&self, other: &TimeZone) -> bool {
         self.id == other.id && self.unknown == other.unknown
-    }
-}
-
-/// Formats `date` in zone `id` with a raw pattern.
-fn format_with_pattern(id: &[u16], locale: &str, pattern: &str, date: f64) -> Vec<u16> {
-    let p = ustr::str_u16(pattern);
-    // UDAT_PATTERN = -2
-    DateFormat::open(-2, -2, Some(locale), Some(id), Some(&p))
-        .and_then(|f| f.format(date))
-        .unwrap_or_default()
-}
-
-/// `TimeZoneFormat::formatOffsetLocalizedGMT` (long or short form).
-fn localized_gmt(offset_ms: i32, locale: &str, short: bool) -> Vec<u16> {
-    let id = ustr::str_u16(&custom_id(offset_ms));
-    format_with_pattern(&id, locale, if short { "O" } else { "OOOO" }, 0.0)
-}
-
-/// A custom `GMT±hh:mm[:ss]` zone ID for an offset in milliseconds.
-fn custom_id(offset_ms: i32) -> String {
-    let sign = if offset_ms < 0 { '-' } else { '+' };
-    let total = offset_ms.unsigned_abs() / 1000;
-    let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
-    if s == 0 {
-        format!("GMT{sign}{h:02}:{m:02}")
-    } else {
-        format!("GMT{sign}{h:02}:{m:02}:{s:02}")
     }
 }
 
@@ -722,9 +545,9 @@ pub fn equivalent_id(id: &[u8], index: i64) -> Result<String> {
     let result = usize::try_from(index)
         .ok()
         .and_then(|i| eq.get(i))
-        .cloned()
+        .copied()
         .unwrap_or_default();
-    Ok(result)
+    Ok(result.to_owned())
 }
 
 /// `IntlTimeZone::getRegion($id)`.
@@ -831,7 +654,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn basics() {
         let tz = TimeZone::create_time_zone(b"Europe/Lisbon").unwrap();
         assert_eq!(tz.id().unwrap(), "Europe/Lisbon");
@@ -849,7 +671,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn offsets() {
         let tz = TimeZone::create_time_zone(b"Europe/Lisbon").unwrap();
         // 2012-07-01T00:00Z
@@ -861,7 +682,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn equivalents_and_region() {
         assert!(count_equivalent_ids(b"Europe/Lisbon").unwrap() >= 2);
         assert_eq!(region(b"Europe/Lisbon").unwrap(), "PT");
@@ -871,7 +691,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn display_names() {
         let tz = TimeZone::create_time_zone(b"Europe/Lisbon").unwrap();
         assert_eq!(
@@ -901,7 +720,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlTimeZone (ICU was deleted)"]
     fn php_offset_subhour_and_seconds() {
         for (secs, expected_id, expected_ms) in [
             (-60, "GMT-00:01", -60_000),

@@ -45,8 +45,5 @@ impl MessageFormat {
 }
 
 fn normalize_locale(locale: &str) -> String {
-    if locale.eq_ignore_ascii_case("root") {
-        return "root".to_owned();
-    }
     loc::name(locale).unwrap_or_else(|_| locale.to_owned())
 }

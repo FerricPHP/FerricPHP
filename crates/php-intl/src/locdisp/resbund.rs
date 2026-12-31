@@ -491,7 +491,14 @@ impl Opened {
     /// (`getAliasTargetAsResourceBundle()`, for the aliases ICU's locale
     /// data has).
     pub fn lookup_node(&self, path: &str) -> Option<Node> {
-        self.lookup_at(path, 0)
+        self.lookup_at(path, 0).map(|(_, node)| node)
+    }
+
+    /// What [`Self::lookup_node`] finds, and the name of the bundle that
+    /// has it (`ULOC_ACTUAL_LOCALE`).
+    pub fn lookup_with_locale(&self, path: &str) -> Option<(&'static str, Node)> {
+        let (entry, node) = self.lookup_at(path, 0)?;
+        Some((self.chain[entry].name(), node))
     }
 
     /// The string at key path `path`, as [`Self::lookup_node`] finds it.
@@ -502,7 +509,7 @@ impl Opened {
         }
     }
 
-    fn lookup_at(&self, path: &str, depth: u32) -> Option<Node> {
+    fn lookup_at(&self, path: &str, depth: u32) -> Option<(usize, Node)> {
         // URES_MAX_ALIAS_LEVEL
         if depth > 256 {
             return None;
@@ -531,7 +538,7 @@ impl Opened {
                 }
                 rest = next;
             }
-            return Some(node);
+            return Some((e, node));
         }
         None
     }
@@ -965,11 +972,13 @@ mod tests {
 
     #[test]
     fn the_program_has_what_the_text_files_have() {
-        use crate::locdisp::{curr, lang, num, region};
+        use crate::locdisp::{cal, curr, lang, num, region, zone};
         same(lang(), &writer::parse_tree(include_str!("lang.txt")));
         same(region(), &writer::parse_tree(include_str!("region.txt")));
         same(curr(), &writer::parse_tree(include_str!("curr.txt")));
         same(num(), &writer::parse_tree(include_str!("num.txt")));
+        same(cal(), &writer::parse_tree(include_str!("cal.txt")));
+        same(zone(), &writer::parse_tree(include_str!("zone.txt")));
         same(
             crate::icu4x::rbnf::rules(),
             &writer::parse_rules(include_str!("../icu4x/rbnf_data.txt")),

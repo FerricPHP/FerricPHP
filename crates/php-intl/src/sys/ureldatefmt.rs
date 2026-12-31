@@ -300,7 +300,7 @@ impl RelDateFormatter {
     pub fn combine(&self, date: &[u16], time: &[u16]) -> Result<Vec<u16>, UErrorCode> {
         let d = crate::ustr::from_u16(date)?;
         let t = crate::ustr::from_u16(time)?;
-        let out = crate::sys::udat::glue_date_time(&self.locale, 2 /* MEDIUM */, &d, &t);
+        let out = crate::sys::udat::glue_date_time(&self.locale, &d, &t);
         Ok(out.encode_utf16().collect())
     }
 }

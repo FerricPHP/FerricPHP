@@ -1,57 +1,74 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from ICU 74.2 icu4c/source/i18n/smpdtfmt.cpp, reldtfmt.cpp, datefmt.cpp,
+// tzfmt.cpp and tzgnames.cpp
+//   © 2016 and later: Unicode, Inc. and others.
+//   Copyright (C) 1997-2016, International Business Machines Corporation and
+//   others. All Rights Reserved.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Unicode-3.0
 //! Rust date/time formatter replacing ICU's `udat_*` binding, backed by
 //! `icu_datetime`, `icu_calendar`, `icu_time`, and `sys::ucal`.
 
-use std::fmt::Write as _;
+#![allow(clippy::similar_names, clippy::too_many_lines)]
 
-use icu_calendar::types::RataDie;
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use icu_calendar::options::DateFromFieldsOptions;
+use icu_calendar::types::{Month, RataDie};
 use icu_calendar::{cal, Date};
-use icu_datetime::fieldsets::{
-    self,
-    enums::{CompositeDateTimeFieldSet, CompositeFieldSet},
-};
-use icu_datetime::input::{Time, TimeZone, ZonedDateTime};
-use icu_datetime::options::TimePrecision;
+use icu_datetime::fieldsets::enums::CompositeDateTimeFieldSet;
+use icu_datetime::input::Time;
 use icu_datetime::pattern::{DateTimePattern, FixedCalendarDateTimeNames};
 use icu_datetime::preferences::{CalendarAlgorithm, HijriCalendarAlgorithm};
-use icu_datetime::provider::pattern::GenericPatternItem;
-use icu_datetime::provider::semantic_skeletons::{marker_attrs, DatetimePatternsGlueV1};
-use icu_datetime::provider::Baked;
 use icu_datetime::scaffold::{CldrCalendar, DateTimeMarkers, TypedDateDataMarkers};
-use icu_datetime::{
-    DateTimeFormatter, DateTimeFormatterPreferences, FixedCalendarDateTimeFormatter,
-    NoCalendarFormatter,
-};
-use icu_provider::{DataIdentifierBorrowed, DataLocale, DataProvider, DataRequest};
-use icu_time::zone::{UtcOffset, ZoneNameTimestamp};
-use writeable::{TryWriteable, Writeable};
+use icu_datetime::DateTimeFormatterPreferences;
+use icu_provider::DataProvider;
+use php_intl_dates::Dates;
+use writeable::TryWriteable;
 
 use crate::error::UErrorCode;
-use crate::sys::ucal::{self, caltype, Calendar, UNIX_EPOCH_RD};
-use crate::sys::ureldatefmt::RelDateFormatter;
+use crate::icu4x::numdata::{sym, LocaleData};
+use crate::icu4x::numfmt::NumberFormat;
+use crate::locdisp::resbund::{self, Array, Node, Opened};
+use crate::sys::ucal::{self, caltype, field, Calendar, UNIX_EPOCH_RD};
+use crate::sys::zone_names::{digit_value, localized_digits, ZoneNames, ZoneStyle};
+use crate::sys::zones::{self, ZoneSpec};
 use crate::ustr;
 
-/// `UDAT_FULL`..`UDAT_SHORT`, `UDAT_NONE`, `UDAT_PATTERN`, `UDAT_RELATIVE`.
-const STYLE_FULL: i32 = 0;
-const STYLE_LONG: i32 = 1;
-const STYLE_MEDIUM: i32 = 2;
-const STYLE_SHORT: i32 = 3;
+/// `UDAT_NONE`, `UDAT_PATTERN`, `UDAT_RELATIVE`.
 const STYLE_NONE: i32 = -1;
 const STYLE_PATTERN: i32 = -2;
 const STYLE_RELATIVE_FLAG: i32 = 128;
 
 /// A date/time formatter (`udat_*`).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DateFormat {
     cal: Calendar,
     locale: String,
-    date_style: i32,
-    time_style: i32,
     pattern: String,
-    custom_pattern: bool,
+    made: Made,
+    overrides: Overrides,
     lenient: bool,
     context: i32,
+}
+
+/// Which of ICU's date formats `udat_open()` gives.
+#[derive(Debug, Clone)]
+enum Made {
+    /// A `SimpleDateFormat` of a pattern, or of a locale alone: it has no
+    /// locale IDs.
+    Bare,
+    /// A `SimpleDateFormat` of styles, and the locales of its patterns.
+    Styles { valid: String, actual: String },
+    /// A `RelativeDateFormat`: its two patterns, the one that combines them,
+    /// and its own calendar.
+    Relative {
+        date: String,
+        time: String,
+        glue: String,
+        own: Box<Calendar>,
+    },
 }
 
 impl DateFormat {
@@ -63,45 +80,36 @@ impl DateFormat {
         tz: Option<&[u16]>,
         pattern: Option<&[u16]>,
     ) -> Result<Self, UErrorCode> {
-        let loc_str = match locale {
+        let locale = match locale {
             Some(l) if !l.is_empty() => l.to_owned(),
             _ => crate::common::default_locale(),
         };
-        let cal = Calendar::open(tz, Some(&loc_str), caltype::TRADITIONAL)?;
-        let (pat, custom) = if let Some(p) = pattern {
-            (ustr::from_u16_lossy(p), true)
-        } else if date_style == STYLE_PATTERN || time_style == STYLE_PATTERN {
-            (String::new(), true)
-        } else {
+        let cal = Calendar::open(tz, Some(&locale), caltype::TRADITIONAL)?;
+        let (made, pattern, overrides) = if time_style == STYLE_PATTERN {
             (
-                resolve_style_pattern(&loc_str, &cal.cal_kind, date_style, time_style),
-                false,
+                Made::Bare,
+                pattern.map_or_else(String::new, ustr::from_u16_lossy),
+                Overrides::default(),
             )
+        } else {
+            of_styles(&locale, &cal, date_style, time_style)
         };
+        let lenient = !matches!(made, Made::Relative { .. });
         Ok(Self {
             cal,
-            locale: loc_str,
-            date_style,
-            time_style,
-            pattern: pat,
-            custom_pattern: custom,
-            lenient: true,
+            locale,
+            pattern,
+            made,
+            overrides,
+            // A `RelativeDateFormat` is lenient once it is told to be.
+            lenient,
             context: 0,
         })
     }
 
     /// `udat_clone()`.
     pub fn try_clone(&self) -> Result<Self, UErrorCode> {
-        Ok(Self {
-            cal: self.cal.try_clone()?,
-            locale: self.locale.clone(),
-            date_style: self.date_style,
-            time_style: self.time_style,
-            pattern: self.pattern.clone(),
-            custom_pattern: self.custom_pattern,
-            lenient: self.lenient,
-            context: self.context,
-        })
+        Ok(self.clone())
     }
 
     /// `udat_format()`.
@@ -127,111 +135,93 @@ impl DateFormat {
         Ok(s.encode_utf16().collect())
     }
 
+    /// `cal`'s time zone is used; its fields only if it is of the
+    /// formatter's own calendar system.
     fn format_with_cal(&self, utc_ms: f64, cal: &Calendar) -> Result<String, UErrorCode> {
-        // Relative date style (`RELATIVE_FULL..RELATIVE_SHORT`) when no custom pattern.
-        if !self.custom_pattern && self.date_style >= STYLE_RELATIVE_FLAG {
-            if let Some(rel) = self.try_format_relative(utc_ms, cal)? {
-                return Ok(rel);
-            }
-        }
-        if self.pattern.is_empty() {
-            return Ok(String::new());
-        }
-        // Hybrid Julian/Gregorian adjustment before `cal.gregorian_change` (default 1582-10-15)
-        let adj_ms = if cal.cal_kind == "gregorian" && utc_ms < cal.gregorian_change {
-            let (raw, dst) = cal.zone.offset_at_ms(utc_ms);
-            #[allow(clippy::cast_possible_truncation)]
-            let days = ((utc_ms + f64::from(raw + dst)) / 86_400_000.0).floor() as i64;
-            let (gy, _, _) = civil_from_days(days);
-            let century = gy.div_euclid(100);
-            let julian_delta_days = century - century.div_euclid(4) - 2;
-            utc_ms + (julian_delta_days as f64) * 86_400_000.0
-        } else {
-            utc_ms
+        let (own, pattern) = match &self.made {
+            Made::Relative { own, .. } => (&**own, self.relative_pattern(utc_ms, cal)),
+            _ => (&self.cal, Cow::Borrowed(self.pattern.as_str())),
         };
-        format_pattern(&self.locale, &cal.cal_kind, &cal.zone, &self.pattern, adj_ms)
+        let mut own = if own.cal_kind == cal.cal_kind {
+            cal.at_time(utc_ms)
+        } else {
+            own.at_time(utc_ms)
+        };
+        own.set_zone(cal.zone.clone());
+        format_pattern(&self.locale, &own, &pattern, &self.overrides)
     }
 
-    fn try_format_relative(
-        &self,
-        utc_ms: f64,
-        cal: &Calendar,
-    ) -> Result<Option<String>, UErrorCode> {
-        let now_ms = ucal::now();
-        let (r_now, d_now) = cal.zone.offset_at_ms(now_ms);
-        let (r_val, d_val) = cal.zone.offset_at_ms(utc_ms);
-        #[allow(clippy::cast_possible_truncation)]
-        let today = ((now_ms + f64::from(r_now + d_now)) / 86_400_000.0).floor() as i64;
-        #[allow(clippy::cast_possible_truncation)]
-        let target = ((utc_ms + f64::from(r_val + d_val)) / 86_400_000.0).floor() as i64;
-        let diff = target - today;
-        if !(-1..=1).contains(&diff) {
-            return Ok(None);
-        }
-        let base_date = self.date_style & !STYLE_RELATIVE_FLAG;
-        let width = if base_date == STYLE_SHORT { 1 } else { 0 };
-        let rel_fmt = RelDateFormatter::open(&self.locale, width, 0)?;
-        let rel_u16 = rel_fmt.format(diff as f64, 4 /* DAY */)?;
-        let rel_date = ustr::from_u16_lossy(&rel_u16);
-        let base_time = if self.time_style == STYLE_NONE {
-            STYLE_NONE
-        } else {
-            self.time_style & !STYLE_RELATIVE_FLAG
+    /// The pattern `RelativeDateFormat::format()` applies: the name of the
+    /// day, when it has one, stands for the date.
+    fn relative_pattern(&self, utc_ms: f64, cal: &Calendar) -> Cow<'_, str> {
+        let Made::Relative {
+            date, time, glue, ..
+        } = &self.made
+        else {
+            return Cow::Borrowed(&self.pattern);
         };
-        if base_time == STYLE_NONE {
-            return Ok(Some(rel_date));
+        let day = |ms: f64| {
+            let (raw, dst) = cal.zone.offset_at_ms(ms);
+            ((ms + f64::from(raw + dst)) / 86_400_000.0).floor()
+        };
+        let diff = day(utc_ms) - day(ucal::now());
+        let name = bundle(&self.locale)
+            .and_then(|b| b.lookup(&format!("fields/day/relative/{diff}")))
+            .filter(|_| !date.is_empty());
+        match name {
+            None => Cow::Borrowed(&self.pattern),
+            Some(name) => {
+                let name = format!("'{}'", name.replace('\'', "''"));
+                Cow::Owned(if time.is_empty() {
+                    name
+                } else {
+                    combine(glue, time, &name)
+                })
+            }
         }
-        let time_pat = resolve_time_pattern(&self.locale, base_time);
-        let formatted_time =
-            format_pattern(&self.locale, &cal.cal_kind, &cal.zone, &time_pat, utc_ms)?;
-        Ok(Some(glue_date_time(
-            &self.locale,
-            base_date,
-            &rel_date,
-            &formatted_time,
-        )))
     }
 
     /// `udat_parse()`.
     pub fn parse(&self, text: &[u16], pos: &mut i32) -> Result<f64, UErrorCode> {
-        let mut cal = self.cal.try_clone()?;
+        let mut cal = self.cal.clone();
         cal.clear();
         self.parse_calendar(&mut cal, text, pos)?;
-        cal.millis()
+        // A date that the calendar does not have, when it is not lenient.
+        cal.millis().map_err(|_| UErrorCode::PARSE_ERROR)
     }
 
-    /// `udat_parseCalendar()`.
+    /// `udat_parseCalendar()`: sets the fields that the text has. `pos` is
+    /// moved to where they end, or to where one is not right.
     pub fn parse_calendar(
         &self,
         cal: &mut Calendar,
         text: &[u16],
         pos: &mut i32,
     ) -> Result<(), UErrorCode> {
-        let start_u16 = usize::try_from(*pos).map_err(|_| UErrorCode::PARSE_ERROR)?;
-        if start_u16 > text.len() {
+        let start = usize::try_from(*pos).map_err(|_| UErrorCode::PARSE_ERROR)?;
+        let (Some(before), Some(rest)) = (text.get(..start), text.get(start..)) else {
             return Err(UErrorCode::PARSE_ERROR);
-        }
-        let full = ustr::from_u16_lossy(text);
-        let start_byte = utf16_to_utf8_byte(&full, start_u16).ok_or(UErrorCode::PARSE_ERROR)?;
-        let slice = &full[start_byte..];
-        match parse_pattern_into_cal(&self.locale, &self.pattern, slice, self.lenient, cal) {
-            Ok(consumed) => {
-                let consumed_u16 = full[..start_byte + consumed].encode_utf16().count();
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    *pos = consumed_u16 as i32;
-                }
-                Ok(())
-            }
-            Err((code, err_byte)) => {
-                let err_u16 = full[..start_byte + err_byte].encode_utf16().count();
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    *pos = err_u16 as i32;
-                }
-                Err(code)
-            }
-        }
+        };
+        let before = ustr::from_u16_lossy(before).chars().count();
+        let chars: Vec<char> = ustr::from_u16_lossy(text).chars().collect();
+        debug_assert!(before + rest.len() >= chars.len());
+        let own = self.cal.at_time(0.0);
+        let overrides = &self.overrides;
+        let mut reader = Reader {
+            writer: Writer::new(&self.locale, &own, &[], overrides.clone())?,
+            text: chars,
+            lenient: self.is_lenient() || matches!(self.made, Made::Relative { .. }),
+            cal,
+            ambiguous_year: false,
+            hebrew_month: None,
+            daylight: None,
+            period: None,
+        };
+        let result = reader.read(&tokenize_pattern(&self.pattern), before);
+        let (Ok(end) | Err(end)) = result;
+        let units: usize = reader.text[..end].iter().map(|c| c.len_utf16()).sum();
+        *pos = i32::try_from(units).unwrap_or(i32::MAX);
+        result.map(|_| ()).map_err(|_| UErrorCode::PARSE_ERROR)
     }
 
     /// `udat_toPattern()`.
@@ -240,9 +230,12 @@ impl DateFormat {
     }
 
     /// `udat_applyPattern()`.
+    ///
+    /// Only a `SimpleDateFormat` has a pattern to set.
     pub fn apply_pattern(&mut self, _localized: bool, pattern: &[u16]) {
-        self.pattern = ustr::from_u16_lossy(pattern);
-        self.custom_pattern = true;
+        if !matches!(self.made, Made::Relative { .. }) {
+            self.pattern = ustr::from_u16_lossy(pattern);
+        }
     }
 
     /// A copy of the formatter's calendar (`udat_getCalendar()` + clone).
@@ -262,17 +255,23 @@ impl DateFormat {
 
     /// `udat_isLenient()`.
     pub fn is_lenient(&self) -> bool {
-        self.lenient
+        self.lenient && self.cal.attribute(0) != 0
     }
 
     /// `udat_setLenient()`.
     pub fn set_lenient(&mut self, v: bool) {
         self.lenient = v;
+        self.cal.set_attribute(0, i32::from(v));
     }
 
     /// `udat_getLocaleByType()`.
     pub fn locale_by_type(&self, ty: i32) -> Result<String, UErrorCode> {
-        self.cal.locale_by_type_unexpanded(ty)
+        match (&self.made, ty) {
+            (Made::Styles { actual, .. }, 0) => Ok(actual.clone()),
+            (Made::Styles { valid, .. }, 1) => Ok(valid.clone()),
+            (_, 0 | 1) => Ok(String::new()),
+            _ => Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
+        }
     }
 
     /// `udat_setContext()`.
@@ -357,7 +356,9 @@ fn calendar_algorithm_for(kind: &str) -> CalendarAlgorithm {
         "ethiopic-amete-alem" => CalendarAlgorithm::Ethioaa,
         "hebrew" => CalendarAlgorithm::Hebrew,
         "indian" => CalendarAlgorithm::Indian,
-        "islamic" | "islamic-civil" => CalendarAlgorithm::Hijri(Some(HijriCalendarAlgorithm::Civil)),
+        "islamic" | "islamic-civil" => {
+            CalendarAlgorithm::Hijri(Some(HijriCalendarAlgorithm::Civil))
+        }
         "islamic-umalqura" => CalendarAlgorithm::Hijri(Some(HijriCalendarAlgorithm::Umalqura)),
         "islamic-tbla" => CalendarAlgorithm::Hijri(Some(HijriCalendarAlgorithm::Tbla)),
         "japanese" => CalendarAlgorithm::Japanese,
@@ -379,231 +380,199 @@ fn locale_lang_region(locale: &str) -> (String, String) {
     (lang, region)
 }
 
-/// Glue two formatted strings (`date`, `time`) with CLDR's locale glue pattern
-/// for `date_style` (`0` FULL, `1` LONG, `2` MEDIUM, `3` SHORT).
-pub(crate) fn glue_date_time(locale: &str, date_style: i32, date: &str, time: &str) -> String {
-    let (lang, _) = locale_lang_region(locale);
-    if lang == "es" && matches!(date_style, STYLE_FULL | STYLE_LONG) {
-        return format!("{date}, {time}");
-    }
-    let attr = match date_style {
-        STYLE_FULL | STYLE_LONG => marker_attrs::PATTERN_LONG_DT,
-        STYLE_SHORT => marker_attrs::PATTERN_SHORT_DT,
-        _ => marker_attrs::PATTERN_MEDIUM_DT,
-    };
-    let data_locale = DataLocale::from(crate::icu4x::loc::locale(locale).id);
-    let req = DataRequest {
-        id: DataIdentifierBorrowed::for_marker_attributes_and_locale(attr, &data_locale),
-        metadata: Default::default(),
-    };
-    if let Ok(resp) = DataProvider::<DatetimePatternsGlueV1>::load(&Baked, req) {
-        let mut out = String::with_capacity(date.len() + time.len() + 8);
-        for item in resp.payload.get().pattern.items.iter() {
-            match item {
-                GenericPatternItem::Placeholder(0) => out.push_str(time),
-                GenericPatternItem::Placeholder(1) => out.push_str(date),
-                GenericPatternItem::Literal(c) => out.push(c),
-                GenericPatternItem::Placeholder(_) => {}
-            }
-        }
-        return out;
-    }
-    format!("{date}, {time}")
+/// The bundles of `locale` with `DateTimePatterns` (`ures_open()`).
+fn bundle(locale: &str) -> Option<Rc<Opened>> {
+    let default = crate::common::default_locale();
+    resbund::open(crate::locdisp::cal(), locale.as_bytes(), &default).ok()
 }
 
-/// Glue two pattern strings (`date_pat`, `time_pat`) with CLDR's locale glue pattern.
-fn glue_date_time_patterns(locale: &str, date_style: i32, date_pat: &str, time_pat: &str) -> String {
-    let (lang, _) = locale_lang_region(locale);
-    if lang == "es" && matches!(date_style, STYLE_FULL | STYLE_LONG) {
-        return format!("{date_pat}, {time_pat}");
-    }
-    let attr = match date_style {
-        STYLE_FULL | STYLE_LONG => marker_attrs::PATTERN_LONG_DT,
-        STYLE_SHORT => marker_attrs::PATTERN_SHORT_DT,
-        _ => marker_attrs::PATTERN_MEDIUM_DT,
-    };
-    let data_locale = DataLocale::from(crate::icu4x::loc::locale(locale).id);
-    let req = DataRequest {
-        id: DataIdentifierBorrowed::for_marker_attributes_and_locale(attr, &data_locale),
-        metadata: Default::default(),
-    };
-    if let Ok(resp) = DataProvider::<DatetimePatternsGlueV1>::load(&Baked, req) {
-        if let (Ok(dp), Ok(tp)) = (
-            DateTimePattern::try_from_pattern_str(date_pat),
-            DateTimePattern::try_from_pattern_str(time_pat),
-        ) {
-            if let Ok(combined) = resp.payload.get().pattern.clone().combined(dp.into(), tp.into()) {
-                return DateTimePattern::from(combined).write_to_string().into_owned();
-            }
+/// The array `name` of the calendar `kind`, or else of the Gregorian one, and
+/// the bundle that has it.
+fn calendar_array(bundle: &Opened, kind: &str, name: &str) -> Option<(&'static str, Array)> {
+    [kind, "gregorian"].into_iter().find_map(|kind| {
+        match bundle.lookup_with_locale(&format!("calendar/{kind}/{name}"))? {
+            (locale, Node::Array(a)) => Some((locale, a)),
+            _ => None,
         }
-        // Fallback: quote ASCII letters in literal spans manually.
-        let mut out = String::new();
-        let mut in_quote = false;
-        for item in resp.payload.get().pattern.items.iter() {
-            match item {
-                GenericPatternItem::Placeholder(0) => {
-                    if in_quote {
-                        out.push('\'');
-                        in_quote = false;
-                    }
-                    out.push_str(time_pat);
-                }
-                GenericPatternItem::Placeholder(1) => {
-                    if in_quote {
-                        out.push('\'');
-                        in_quote = false;
-                    }
-                    out.push_str(date_pat);
-                }
-                GenericPatternItem::Literal(c) => {
-                    if c == '\'' {
-                        if in_quote {
-                            out.push('\'');
-                            in_quote = false;
-                        }
-                        out.push_str("''");
-                    } else if c.is_ascii_alphabetic() {
-                        if !in_quote {
-                            out.push('\'');
-                            in_quote = true;
-                        }
-                        out.push(c);
-                    } else {
-                        if in_quote {
-                            out.push('\'');
-                            in_quote = false;
-                        }
-                        out.push(c);
-                    }
-                }
-                GenericPatternItem::Placeholder(_) => {}
-            }
-        }
-        if in_quote {
-            out.push('\'');
-        }
-        return out;
-    }
-    format!("{date_pat}, {time_pat}")
-}
-
-pub(crate) fn resolve_date_pattern(locale: &str, cal_kind: &str, style: i32) -> String {
-    let (lang, region) = locale_lang_region(locale);
-    // ICU 74 / CLDR 44 patterns where ICU4X 2.4 (CLDR 47 / semantic skeletons) diverges.
-    if cal_kind == "gregorian" {
-        if lang == "pt" && region == "pt" && style == STYLE_FULL {
-            return "EEEE, d 'de' MMMM 'de' y".to_owned();
-        }
-        if lang == "vi" && style == STYLE_SHORT {
-            return "d/M/yy".to_owned();
-        }
-        if lang == "ko" && style == STYLE_SHORT {
-            return "yy. M. d.".to_owned();
-        }
-    }
-    let prefs = make_prefs(locale, cal_kind);
-    let sample = Date::from_rata_die(RataDie::new(UNIX_EPOCH_RD), cal::Iso);
-    let pat = match style {
-        STYLE_FULL => DateTimeFormatter::try_new(prefs, fieldsets::YMDE::long())
-            .ok()
-            .map(|f| f.format(&sample).pattern().write_to_string().into_owned()),
-        STYLE_LONG => DateTimeFormatter::try_new(prefs, fieldsets::YMD::long())
-            .ok()
-            .map(|f| f.format(&sample).pattern().write_to_string().into_owned()),
-        STYLE_MEDIUM => DateTimeFormatter::try_new(prefs, fieldsets::YMD::medium())
-            .ok()
-            .map(|f| f.format(&sample).pattern().write_to_string().into_owned()),
-        STYLE_SHORT => DateTimeFormatter::try_new(prefs, fieldsets::YMD::short())
-            .ok()
-            .map(|f| f.format(&sample).pattern().write_to_string().into_owned()),
-        _ => None,
-    };
-    pat.unwrap_or_else(|| match style {
-        STYLE_FULL => "EEEE, MMMM d, y".to_owned(),
-        STYLE_LONG => "MMMM d, y".to_owned(),
-        STYLE_MEDIUM => "MMM d, y".to_owned(),
-        STYLE_SHORT => "M/d/yy".to_owned(),
-        _ => String::new(),
     })
 }
 
-pub(crate) fn resolve_time_pattern(locale: &str, style: i32) -> String {
-    let (lang, _) = locale_lang_region(locale);
-    if lang == "es" && style == STYLE_FULL {
-        return "H:mm:ss (zzzz)".to_owned();
-    }
-    let prefs = make_prefs(locale, "gregorian");
-    let sample_time = Time::start_of_day();
-    let sample_zone = TimeZone::UNKNOWN
-        .with_offset(Some(UtcOffset::zero()))
-        .with_zone_name_timestamp(ZoneNameTimestamp::from_epoch_seconds(0));
-    let sample_zdt = ZonedDateTime {
-        date: Date::from_rata_die(RataDie::new(UNIX_EPOCH_RD), cal::Gregorian),
-        time: sample_time,
-        zone: sample_zone,
-    };
-    let pat = match style {
-        STYLE_FULL => FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new(
-            prefs,
-            fieldsets::T::medium()
-                .with_time_precision(TimePrecision::Second)
-                .with_zone(fieldsets::zone::SpecificLong),
-        )
-        .ok()
-        .map(|f| f.format(&sample_zdt).pattern().write_to_string().into_owned()),
-        STYLE_LONG => FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new(
-            prefs,
-            fieldsets::T::medium()
-                .with_time_precision(TimePrecision::Second)
-                .with_zone(fieldsets::zone::SpecificShort),
-        )
-        .ok()
-        .map(|f| f.format(&sample_zdt).pattern().write_to_string().into_owned()),
-        STYLE_MEDIUM => NoCalendarFormatter::try_new(
-            prefs,
-            fieldsets::T::medium().with_time_precision(TimePrecision::Second),
-        )
-        .ok()
-        .map(|f| f.format(&sample_time).pattern().write_to_string().into_owned()),
-        STYLE_SHORT => NoCalendarFormatter::try_new(
-            prefs,
-            fieldsets::T::short().with_time_precision(TimePrecision::Minute),
-        )
-        .ok()
-        .map(|f| f.format(&sample_time).pattern().write_to_string().into_owned()),
+/// A pattern of `DateTimePatterns`: a string, or an array of it and the
+/// numbering system of its numbers.
+fn pattern_at(patterns: Array, i: i32) -> Option<&'static str> {
+    match patterns.get(usize::try_from(i).ok()?)? {
+        Node::Str(s) => Some(s),
+        Node::Array(a) => match a.get(0)? {
+            Node::Str(s) => Some(s),
+            _ => None,
+        },
         _ => None,
-    };
-    pat.unwrap_or_else(|| match style {
-        STYLE_FULL => "h:mm:ss\u{202f}a zzzz".to_owned(),
-        STYLE_LONG => "h:mm:ss\u{202f}a z".to_owned(),
-        STYLE_MEDIUM => "h:mm:ss\u{202f}a".to_owned(),
-        STYLE_SHORT => "h:mm\u{202f}a".to_owned(),
-        _ => String::new(),
-    })
+    }
 }
 
-fn resolve_style_pattern(locale: &str, cal_kind: &str, date_style: i32, time_style: i32) -> String {
-    let ds = if date_style == STYLE_NONE {
-        STYLE_NONE
-    } else {
-        date_style & !STYLE_RELATIVE_FLAG
-    };
-    let ts = if time_style == STYLE_NONE {
-        STYLE_NONE
-    } else {
-        time_style & !STYLE_RELATIVE_FLAG
-    };
-    match (ds != STYLE_NONE, ts != STYLE_NONE) {
-        // ICU default when both dateStyle and timeStyle are UDAT_NONE (-1) and no pattern is given.
-        (false, false) => "yMMdd hh:mm a".to_owned(),
-        (true, false) => resolve_date_pattern(locale, cal_kind, ds),
-        (false, true) => resolve_time_pattern(locale, ts),
-        (true, true) => {
-            let dp = resolve_date_pattern(locale, cal_kind, ds);
-            let tp = resolve_time_pattern(locale, ts);
-            glue_date_time_patterns(locale, ds, &dp, &tp)
+/// The numbering system of a pattern of `DateTimePatterns`.
+fn numbers_at(patterns: Array, i: i32) -> Option<&'static str> {
+    match patterns.get(usize::try_from(i).ok()?)? {
+        Node::Array(a) => match a.get(1)? {
+            Node::Str(s) => Some(s),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `SimpleFormatter::format(time, date)` of a pattern like `{1} 'at' {0}`.
+fn combine(glue: &str, time: &str, date: &str) -> String {
+    let mut out = String::with_capacity(glue.len() + time.len() + date.len());
+    let glue = glue.replace("''", "'");
+    let mut rest = glue.as_str();
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        out.push_str(if rest[at..].starts_with("{0}") {
+            time
+        } else {
+            date
+        });
+        rest = rest.get(at + 3..).unwrap_or_default();
+    }
+    out + rest
+}
+
+/// `kDateTime`: `DateTimePatterns` has the patterns of the four time styles,
+/// those of the four date styles, and from here the ones that combine them:
+/// the default one and one of each date style.
+const GLUE: i32 = 8;
+
+/// The pattern that puts a date of `style` and a time together, `at` a time
+/// or as a list.
+fn glue_pattern(bundle: &Opened, kind: &str, style: i32, at: bool) -> Option<&'static str> {
+    let at = at.then(|| calendar_array(bundle, kind, "DateTimePatterns%atTime"));
+    if let Some((_, patterns)) = at.flatten() {
+        return pattern_at(patterns, style);
+    }
+    let (_, patterns) = calendar_array(bundle, kind, "DateTimePatterns")?;
+    pattern_at(patterns, GLUE + 1 + style).or_else(|| pattern_at(patterns, GLUE))
+}
+
+/// Joins a formatted date and time as `ureldatefmt_combineDateAndTime()`.
+pub(crate) fn glue_date_time(locale: &str, date: &str, time: &str) -> String {
+    glue_of_style(locale, 2 /* UDAT_MEDIUM */, date, time)
+}
+
+/// Puts a date of a style and a time together.
+pub(crate) fn glue_of_style(locale: &str, style: i32, date: &str, time: &str) -> String {
+    let kind = ucal::calendar_kind_from_locale(locale, caltype::TRADITIONAL);
+    let glue = bundle(locale).and_then(|b| glue_pattern(&b, &kind, style, true));
+    combine(glue.unwrap_or("{1} {0}"), time, date)
+}
+
+/// `DateFormat::create()`: the format and its pattern.
+fn of_styles(locale: &str, cal: &Calendar, date: i32, time: i32) -> (Made, String, Overrides) {
+    if date != STYLE_NONE && date & STYLE_RELATIVE_FLAG != 0 {
+        if let Some(made) = relative(locale, cal, date & !STYLE_RELATIVE_FLAG, time) {
+            return made;
         }
     }
+    simple(locale, &cal.cal_kind, date, time)
+        .unwrap_or_else(|| (Made::Bare, "yMMdd hh:mm a".to_owned(), Overrides::default()))
+}
+
+/// `RelativeDateFormat::RelativeDateFormat()`.
+fn relative(
+    locale: &str,
+    cal: &Calendar,
+    date: i32,
+    time: i32,
+) -> Option<(Made, String, Overrides)> {
+    let kind = &cal.cal_kind;
+    let (_, date_pattern, overrides) = simple(locale, kind, date, STYLE_NONE)?;
+    let (time_pattern, glue) = if time == STYLE_NONE {
+        (String::new(), "")
+    } else {
+        let bundle = bundle(locale)?;
+        let glue = glue_pattern(&bundle, "gregorian", date, false)?;
+        (simple(locale, kind, STYLE_NONE, time)?.1, glue)
+    };
+    let pattern = if time == STYLE_NONE {
+        date_pattern.clone()
+    } else {
+        combine(glue, &time_pattern, &date_pattern)
+    };
+    let made = Made::Relative {
+        date: date_pattern,
+        time: time_pattern,
+        glue: glue.to_owned(),
+        own: Box::new(cal.clone()),
+    };
+    Some((made, pattern, overrides))
+}
+
+/// `SimpleDateFormat::construct()`; `None` is a failure.
+fn simple(locale: &str, kind: &str, date: i32, time: i32) -> Option<(Made, String, Overrides)> {
+    let bundle = bundle(locale)?;
+    let (actual, patterns) = calendar_array(&bundle, kind, "DateTimePatterns")?;
+    let valid = bundle.chain[0].name();
+    let of_time = || {
+        (0..=3).contains(&time).then_some(())?;
+        time_of_region(locale, valid, time)
+            .or_else(|| pattern_at(patterns, time).map(str::to_owned))
+    };
+    let of_date = || {
+        (0..=3).contains(&date).then_some(())?;
+        pattern_at(patterns, date + 4)
+    };
+    let pattern = match (date != STYLE_NONE, time != STYLE_NONE) {
+        (true, true) => combine(
+            glue_pattern(&bundle, kind, date, true)?,
+            &of_time()?,
+            of_date()?,
+        ),
+        (false, true) => of_time()?,
+        (true, false) => of_date()?.to_owned(),
+        (false, false) => return None,
+    };
+    let made = Made::Styles {
+        valid: valid.to_owned(),
+        actual: actual.to_owned(),
+    };
+    let numbers = |style: i32| numbers_at(patterns, style);
+    let overrides = match (date != STYLE_NONE, time != STYLE_NONE) {
+        (true, true) => Overrides::new(numbers(date + 4), numbers(time)),
+        (true, false) => Overrides::new(numbers(date + 4), None),
+        _ => Overrides::new(numbers(time), None),
+    };
+    Some((made, pattern, overrides))
+}
+
+/// The time pattern of a locale whose hours are not those of its bundle: it
+/// says so (`rg`, `hours`), or its region has no bundle.
+fn time_of_region(locale: &str, valid: &str, style: i32) -> Option<String> {
+    let keyword = |k| super::loc::keyword_value(locale, k).is_ok_and(|v| !v.is_empty());
+    let base = locale.split('@').next().unwrap_or(locale);
+    let part = |f: fn(&str) -> Result<String, UErrorCode>, of| f(of).unwrap_or_default();
+    let (language, region) = (
+        part(super::loc::language, base),
+        part(super::loc::country, base),
+    );
+    let other = (!region.is_empty() && region != part(super::loc::country, valid))
+        || language != part(super::loc::language, valid);
+    if base.is_empty() || !(keyword("rg") || keyword("hours") || other) {
+        return None;
+    }
+    let skeleton = ["jmmsszzzz", "jmmssz", "jmmss", "jmm"][usize::try_from(style).ok()?];
+    let mut generator = super::udatpg::PatternGenerator::open(locale).ok()?;
+    let skeleton: Vec<u16> = skeleton.encode_utf16().collect();
+    let pattern = generator.best_pattern(&skeleton).ok()?;
+    Some(ustr::from_u16_lossy(&pattern)).filter(|p| !p.is_empty())
+}
+
+/// The `DateTimePatterns` of a calendar in `locale`.
+pub(crate) fn date_time_patterns(locale: &str, kind: &str) -> Vec<&'static str> {
+    let patterns = bundle(locale).and_then(|b| calendar_array(&b, kind, "DateTimePatterns"));
+    let Some((_, patterns)) = patterns else {
+        return Vec::new();
+    };
+    (0..).map_while(|i| pattern_at(patterns, i)).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -667,507 +636,1243 @@ fn tokenize_pattern(pattern: &str) -> Vec<PatToken> {
     out
 }
 
-fn make_zoned_inputs(
-    zone: &ucal::ZoneSpec,
-    utc_ms: f64,
-) -> (RataDie, Time, icu_time::TimeZoneInfo<icu_time::zone::models::AtTime>, i32, i32) {
-    let (raw_ms, dst_ms) = zone.offset_at_ms(utc_ms);
-    let total_off_ms = raw_ms + dst_ms;
-    let total_off_s = total_off_ms / 1000;
-    let utc_offset = UtcOffset::try_from_seconds(total_off_s).unwrap_or_else(|_| UtcOffset::zero());
-    let local_ms = utc_ms + f64::from(total_off_ms);
-    let secs_f = (local_ms / 1000.0).floor();
-    #[allow(clippy::cast_possible_truncation)]
-    let mut total_s = if secs_f.is_finite() {
-        secs_f.clamp(i64::MIN as f64 / 2.0, i64::MAX as f64 / 2.0) as i64
-    } else {
-        0
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    let mut ms_rem = if local_ms.is_finite() {
-        (local_ms - (total_s as f64) * 1000.0).round() as i64
-    } else {
-        0
-    };
-    if ms_rem >= 1000 {
-        total_s = total_s.saturating_add(1);
-        ms_rem -= 1000;
-    }
-    ms_rem = ms_rem.clamp(0, 999);
-    let epoch_days = total_s.div_euclid(86_400);
-    let sod = total_s.rem_euclid(86_400);
-    let rd = RataDie::new(epoch_days.saturating_add(UNIX_EPOCH_RD));
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let time = Time::try_new(
-        (sod / 3600) as u8,
-        ((sod % 3600) / 60) as u8,
-        (sod % 60) as u8,
-        (ms_rem as u32) * 1_000_000,
-    )
-    .unwrap_or_else(|_| Time::start_of_day());
-    let tz_id = zone.id();
-    let icu_tz = if tz_id.eq_ignore_ascii_case("UTC") || tz_id.eq_ignore_ascii_case("Etc/UTC") {
-        TimeZone::from_iana_id("Etc/UTC")
-    } else if tz_id.eq_ignore_ascii_case("GMT") || tz_id.eq_ignore_ascii_case("Etc/GMT") {
-        TimeZone::from_iana_id("Etc/GMT")
-    } else if ucal::parse_gmt_offset(tz_id).is_some() {
-        TimeZone::UNKNOWN
-    } else {
-        TimeZone::from_iana_id(tz_id)
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    let epoch_s = (utc_ms / 1000.0).floor() as i64;
-    let tz_info = icu_tz
-        .with_offset(Some(utc_offset))
-        .with_zone_name_timestamp(ZoneNameTimestamp::from_epoch_seconds(epoch_s));
-    (rd, time, tz_info, total_off_s, ms_rem as i32)
-}
-
-/// Gregorian fast path with full `CompositeFieldSet` (date + time + all timezone names).
-/// Instantiated once so the 10 timezone loaders are not duplicated across all 14 calendars.
-fn try_format_icu4x_gregorian(
+/// Writes the fields of `pattern` that ICU4X has names for: the date in
+/// `calendar`, the time.
+fn names_of<C>(
     prefs: DateTimeFormatterPreferences,
+    calendar: C,
     pattern: &str,
-    rd: RataDie,
-    time: Time,
-    tz_info: icu_time::TimeZoneInfo<icu_time::zone::models::AtTime>,
-) -> Option<String> {
-    let parsed = DateTimePattern::try_from_pattern_str(pattern).ok()?;
-    let mut names = FixedCalendarDateTimeNames::<cal::Gregorian, CompositeFieldSet>::try_new(prefs).ok()?;
-    let formatter = names.include_for_pattern(&parsed).ok()?;
-    let zdt = ZonedDateTime {
-        date: Date::from_rata_die(rd, cal::Gregorian),
-        time,
-        zone: tz_info,
-    };
-    formatter.format(&zdt).try_write_to_string().ok().map(|s| s.into_owned())
-}
-
-/// Non-Gregorian calendar formatting with `CompositeDateTimeFieldSet` (no zone loaders).
-/// Patterns containing timezone fields fall back to the token loop, which formats zone
-/// tokens via `try_format_icu4x_gregorian`.
-fn try_format_icu4x_non_greg<C>(
-    prefs: DateTimeFormatterPreferences,
-    cal: C,
-    pattern: &str,
-    rd: RataDie,
+    day: RataDie,
     time: Time,
 ) -> Option<String>
 where
     C: CldrCalendar + Copy + icu_calendar::Calendar,
-    Baked: DataProvider<C::YearNamesV1> + DataProvider<C::MonthNamesV1>,
+    Dates: DataProvider<C::YearNamesV1> + DataProvider<C::MonthNamesV1>,
     <CompositeDateTimeFieldSet as DateTimeMarkers>::D: TypedDateDataMarkers<C>,
 {
-    let parsed = DateTimePattern::try_from_pattern_str(pattern).ok()?;
+    let pattern = DateTimePattern::try_from_pattern_str(pattern).ok()?;
     let mut names =
-        FixedCalendarDateTimeNames::<C, CompositeDateTimeFieldSet>::try_new(prefs).ok()?;
-    let formatter = names.include_for_pattern(&parsed).ok()?;
-    let dt = icu_datetime::input::DateTime {
-        date: Date::from_rata_die(rd, cal),
+        FixedCalendarDateTimeNames::<C, CompositeDateTimeFieldSet>::try_new_unstable(&Dates, prefs)
+            .ok()?;
+    let formatter = names.load_for_pattern(&Dates, &pattern).ok()?;
+    let date = icu_datetime::input::DateTime {
+        date: Date::from_rata_die(day, calendar),
         time,
     };
-    formatter.format(&dt).try_write_to_string().ok().map(|s| s.into_owned())
+    let formatted = formatter.format(&date);
+    let text = formatted.try_write_to_string().ok()?;
+    Some(text.into_owned())
 }
 
-/// Returns true if `pattern` contains an unquoted field symbol that ICU4X
-/// `DateTimePattern` either treats literally or formats differently from ICU4C
-/// (e.g. `Y` week-year, `Q`/`q`, `w`/`W`, `k`, `S`, `Z`, `e`/`c`).
-fn pattern_needs_fallback(pattern: &str) -> bool {
-    let mut in_quote = false;
-    for ch in pattern.chars() {
-        if ch == '\'' {
-            in_quote = !in_quote;
-            continue;
+/// [`names_of`] in the calendar `kind`.
+fn icu4x(locale: &str, kind: &str, pattern: &str, day: RataDie, time: Time) -> Option<String> {
+    use cal::hijri::{TabularAlgorithmEpoch as Epoch, TabularAlgorithmLeapYears::TypeII};
+    use cal::{ChineseTraditional, Ethiopian, EthiopianEraStyle, Hijri, KoreanTraditional};
+    let prefs = make_prefs(locale, kind);
+    match kind {
+        "buddhist" => names_of(prefs, cal::Buddhist, pattern, day, time),
+        "chinese" => names_of(prefs, ChineseTraditional::new(), pattern, day, time),
+        "coptic" => names_of(prefs, cal::Coptic, pattern, day, time),
+        "dangi" => names_of(prefs, KoreanTraditional::new(), pattern, day, time),
+        "ethiopic" => {
+            let calendar = Ethiopian::new_with_era_style(EthiopianEraStyle::AmeteMihret);
+            names_of(prefs, calendar, pattern, day, time)
         }
-        if !in_quote && matches!(ch, 'Y' | 'Q' | 'q' | 'w' | 'W' | 'k' | 'S' | 'Z' | 'e' | 'c') {
-            return true;
+        "ethiopic-amete-alem" => {
+            let calendar = Ethiopian::new_with_era_style(EthiopianEraStyle::AmeteAlem);
+            names_of(prefs, calendar, pattern, day, time)
         }
-    }
-    false
-}
-
-fn try_format_icu4x(
-    locale: &str,
-    cal_kind: &str,
-    pattern: &str,
-    rd: RataDie,
-    time: Time,
-    tz_info: icu_time::TimeZoneInfo<icu_time::zone::models::AtTime>,
-) -> Option<String> {
-    if pattern_needs_fallback(pattern) {
-        return None;
-    }
-    let prefs = make_prefs(locale, cal_kind);
-    match cal_kind {
-        "buddhist" => try_format_icu4x_non_greg(prefs, cal::Buddhist, pattern, rd, time),
-        "chinese" => {
-            try_format_icu4x_non_greg(prefs, cal::ChineseTraditional::new(), pattern, rd, time)
+        "hebrew" => names_of(prefs, cal::Hebrew, pattern, day, time),
+        "indian" => names_of(prefs, cal::Indian, pattern, day, time),
+        "islamic" | "islamic-rgsa" | "islamic-civil" => {
+            let calendar = Hijri::new_tabular(TypeII, Epoch::Friday);
+            names_of(prefs, calendar, pattern, day, time)
         }
-        "coptic" => try_format_icu4x_non_greg(prefs, cal::Coptic, pattern, rd, time),
-        "dangi" => {
-            try_format_icu4x_non_greg(prefs, cal::KoreanTraditional::new(), pattern, rd, time)
+        "islamic-umalqura" => names_of(prefs, Hijri::new_umm_al_qura(), pattern, day, time),
+        "islamic-tbla" => {
+            let calendar = Hijri::new_tabular(TypeII, Epoch::Thursday);
+            names_of(prefs, calendar, pattern, day, time)
         }
-        "ethiopic" => try_format_icu4x_non_greg(
-            prefs,
-            cal::Ethiopian::new_with_era_style(cal::EthiopianEraStyle::AmeteMihret),
-            pattern,
-            rd,
-            time,
-        ),
-        "ethiopic-amete-alem" => try_format_icu4x_non_greg(
-            prefs,
-            cal::Ethiopian::new_with_era_style(cal::EthiopianEraStyle::AmeteAlem),
-            pattern,
-            rd,
-            time,
-        ),
-        "hebrew" => try_format_icu4x_non_greg(prefs, cal::Hebrew, pattern, rd, time),
-        "indian" => try_format_icu4x_non_greg(prefs, cal::Indian, pattern, rd, time),
-        "islamic" | "islamic-civil" => try_format_icu4x_non_greg(
-            prefs,
-            cal::Hijri::new_tabular(
-                cal::hijri::TabularAlgorithmLeapYears::TypeII,
-                cal::hijri::TabularAlgorithmEpoch::Friday,
-            ),
-            pattern,
-            rd,
-            time,
-        ),
-        "islamic-umalqura" => {
-            try_format_icu4x_non_greg(prefs, cal::Hijri::new_umm_al_qura(), pattern, rd, time)
-        }
-        "islamic-tbla" => try_format_icu4x_non_greg(
-            prefs,
-            cal::Hijri::new_tabular(
-                cal::hijri::TabularAlgorithmLeapYears::TypeII,
-                cal::hijri::TabularAlgorithmEpoch::Thursday,
-            ),
-            pattern,
-            rd,
-            time,
-        ),
-        "japanese" => try_format_icu4x_non_greg(prefs, cal::Japanese::new(), pattern, rd, time),
-        "persian" => try_format_icu4x_non_greg(prefs, cal::Persian, pattern, rd, time),
-        "roc" => try_format_icu4x_non_greg(prefs, cal::Roc, pattern, rd, time),
-        _ => try_format_icu4x_gregorian(prefs, pattern, rd, time, tz_info),
+        "japanese" => names_of(prefs, cal::Japanese::new(), pattern, day, time),
+        "persian" => names_of(prefs, cal::Persian, pattern, day, time),
+        "roc" => names_of(prefs, cal::Roc, pattern, day, time),
+        _ => names_of(prefs, cal::Gregorian, pattern, day, time),
     }
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (y + i64::from(m <= 2), m, d)
-}
+/// The numbering system each field is written in that is not the locale's
+/// (`fSharedNumberFormatters`): `d=hanidays` of a pattern of `rU年MMMd`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Overrides(Vec<(Option<char>, String)>);
 
-/// Historical ICU 74 / CLDR 44 `Europe_Further_Eastern` metazone name for `Europe/Minsk`
-/// (2011-03-27 to 2014-10-26 UTC, removed from CLDR 45+ / ICU4X 2.4).
-fn historical_minsk_zzzz(locale: &str, tz_id: &str, utc_ms: f64) -> Option<&'static str> {
-    if !tz_id.eq_ignore_ascii_case("Europe/Minsk") {
-        return None;
-    }
-    // 2011-03-27T00:00:00Z .. 2014-10-26T00:00:00Z
-    if !(1_301_184_000_000.0..1_414_281_600_000.0).contains(&utc_ms) {
-        return None;
-    }
-    let (lang, _) = locale_lang_region(locale);
-    match lang.as_str() {
-        "pt" => Some("Hora do Extremo Leste da Europa"),
-        "fr" => Some("heure de Kaliningrad"),
-        "es" => Some("hora del extremo oriental de Europa"),
-        "en" => Some("Further-eastern European Time"),
-        _ => None,
-    }
-}
+/// The fields of a date and of a time that an override of all has.
+const DATE_NUMBERS: &str = "yMdDFwWYugcLQqUr";
+const TIME_NUMBERS: &str = "kHmsShKAZO";
 
-/// Normalizes ICU4X's `pt-PT` localized GMT format (`+03:00 GMT` / `+00:00 GMT`)
-/// to ICU 74's `GMT+03:00` / `GMT`.
-fn normalize_pt_gmt(locale: &str, s: String) -> String {
-    let (lang, region) = locale_lang_region(locale);
-    if lang != "pt" || region != "pt" {
-        return s;
-    }
-    // Replace trailing or embedded `(+|-)HH:MM GMT` or `(+|-)H GMT`.
-    let mut out = s;
-    for sign in ['+', '-'] {
-        while let Some(pos) = out.find(" GMT") {
-            let before = &out[..pos];
-            let Some(spos) = before.rfind(sign) else {
-                break;
-            };
-            let off = &before[spos..];
-            if off.len() >= 2
-                && off[1..].bytes().all(|b| b.is_ascii_digit() || b == b':')
-                && (spos == 0 || !before.as_bytes()[spos - 1].is_ascii_alphanumeric())
-            {
-                let replacement = if off == "+00:00" || off == "-00:00" || off == "+0" || off == "-0" {
-                    "GMT".to_owned()
-                } else {
-                    format!("GMT{off}")
-                };
-                out.replace_range(spos..pos + 4, &replacement);
-            } else {
-                break;
+impl Overrides {
+    /// `processOverrideString()` of the date's and the time's.
+    fn new(date: Option<&str>, time: Option<&str>) -> Self {
+        let mut all = Vec::new();
+        for (text, fields) in [(date, DATE_NUMBERS), (time, TIME_NUMBERS)] {
+            for part in text.into_iter().flat_map(|t| t.split(';')) {
+                match part.split_once('=') {
+                    Some((field, system)) => all.push((field.chars().next(), system.to_owned())),
+                    None => all.extend(fields.chars().map(|c| (Some(c), part.to_owned()))),
+                }
             }
         }
+        Self(all)
     }
-    out
+
+    fn get(&self, field: char) -> Option<&str> {
+        let same = |o: &&(Option<char>, String)| o.0 == Some(field);
+        self.0.iter().rfind(same).map(|o| o.1.as_str())
+    }
+}
+
+/// A date being written.
+struct Writer<'a> {
+    locale: &'a str,
+    cal: &'a Calendar,
+    overrides: Overrides,
+    has_minute: bool,
+    has_second: bool,
+    utc_ms: f64,
+    day: RataDie,
+    /// A day in the same month and year for ICU4X, whose calendars have
+    /// neither the Julian one before the Gregorian nor the astronomical
+    /// Islamic one.
+    month_day: RataDie,
+    time: Time,
 }
 
 fn format_pattern(
     locale: &str,
-    cal_kind: &str,
-    zone: &ucal::ZoneSpec,
+    cal: &Calendar,
     pattern: &str,
-    utc_ms: f64,
+    overrides: &Overrides,
 ) -> Result<String, UErrorCode> {
-    let (rd, time, tz_info, total_off_s, ms_rem) = make_zoned_inputs(zone, utc_ms);
-    let minsk_zzzz = historical_minsk_zzzz(locale, zone.id(), utc_ms);
-    let is_astro_islamic = cal_kind == "islamic";
-    // Fast path: direct ICU4X pattern formatting (handles 98% of patterns).
-    if !is_astro_islamic && minsk_zzzz.is_none() {
-        if let Some(s) = try_format_icu4x(locale, cal_kind, pattern, rd, time, tz_info) {
-            return Ok(normalize_pt_gmt(locale, s));
-        }
+    let tokens = tokenize_pattern(pattern);
+    let kind = cal.cal_kind.as_str();
+    let mut overrides = overrides.clone();
+    if overrides.0.is_empty()
+        && kind == "japanese"
+        && locale_lang_region(locale).0 == "ja"
+        && pattern.contains('年')
+    {
+        // The first year of an era is 元年.
+        overrides = Overrides::new(Some("y=jpanyear"), None);
     }
-    // Fallback token-by-token formatter for extra UTS-35 symbols (`Y`, `Q`, `q`, `w`, `W`, `k`, `S`, `Z`, `e`, `c`),
-    // astronomical Islamic dates, historical metazones, non-Gregorian patterns with timezones,
-    // or patterns with conflicting field lengths (e.g. `MMM MMMM`).
-    let epoch_days = rd.to_i64_date() - UNIX_EPOCH_RD;
-    let astro_islamic_rd = if is_astro_islamic {
-        let (iy, im, id) = ucal::islamic_astro_from_epoch_days(epoch_days);
-        let hijri_cal = cal::Hijri::new_tabular(
-            cal::hijri::TabularAlgorithmLeapYears::TypeII,
-            cal::hijri::TabularAlgorithmEpoch::Friday,
-        );
-        let mut fields = icu_calendar::types::DateFields::default();
-        fields.extended_year = Some(iy);
-        fields.ordinal_month = Some(im);
-        fields.day = Some(id);
-        Date::try_from_fields(fields, Default::default(), hijri_cal)
-            .ok()
-            .map(|d| d.to_rata_die())
-    } else {
-        None
-    };
-    let (gy, gm, gd) = civil_from_days(epoch_days);
-    let (iso_w, iso_y) = php_date::dow::isoweek_from_date(gy, gm, gd);
+    let writer = Writer::new(locale, cal, &tokens, overrides)?;
+    if let Some(text) = writer.whole(&tokens) {
+        return Ok(text);
+    }
     let mut out = String::new();
-    for tok in tokenize_pattern(pattern) {
-        match tok {
-            PatToken::Literal(s) => out.push_str(&s),
-            PatToken::Field(ch, len) => {
-                if ch == 'z' && len >= 4 {
-                    if let Some(name) = minsk_zzzz {
-                        out.push_str(name);
-                        continue;
-                    }
-                }
-                let single: String = std::iter::repeat_n(ch, len).collect();
-                let (tok_cal, tok_rd) = if matches!(ch, 'z' | 'v' | 'O' | 'V' | 'X' | 'x') {
-                    ("gregorian", rd)
-                } else if matches!(ch, 'E' | 'e' | 'c') {
-                    // Weekday always comes from the actual calendar day, never the shifted Hijri date.
-                    (cal_kind, rd)
-                } else if let Some(h_rd) = astro_islamic_rd {
-                    ("islamic-civil", h_rd)
-                } else {
-                    (cal_kind, rd)
-                };
-                if let Some(s) = try_format_icu4x(locale, tok_cal, &single, tok_rd, time, tz_info) {
-                    if matches!(ch, 'z' | 'O') {
-                        out.push_str(&normalize_pt_gmt(locale, s));
-                    } else {
-                        out.push_str(&s);
-                    }
-                    continue;
-                }
-                match ch {
-                    'Y' => {
-                        if len == 2 {
-                            let _ = write!(out, "{:02}", iso_y.rem_euclid(100));
-                        } else {
-                            let _ = write!(out, "{iso_y:0len$}");
-                        }
-                    }
-                    'Q' | 'q' => {
-                        let q = ((gm - 1) / 3) + 1;
-                        match len {
-                            1 => {
-                                let _ = write!(out, "{q}");
-                            }
-                            2 => {
-                                let _ = write!(out, "{q:02}");
-                            }
-                            3 => {
-                                let _ = write!(out, "Q{q}");
-                            }
-                            4 => out.push_str(match q {
-                                1 => "1st quarter",
-                                2 => "2nd quarter",
-                                3 => "3rd quarter",
-                                _ => "4th quarter",
-                            }),
-                            _ => {
-                                let _ = write!(out, "{q}");
-                            }
-                        }
-                    }
-                    'w' => {
-                        let _ = write!(out, "{iso_w:0len$}");
-                    }
-                    'W' => {
-                        let wom = ((gd - 1) / 7) + 1;
-                        let _ = write!(out, "{wom:0len$}");
-                    }
-                    'k' => {
-                        let h = if time.hour.number() == 0 {
-                            24
-                        } else {
-                            time.hour.number()
-                        };
-                        let _ = write!(out, "{h:0len$}");
-                    }
-                    'S' => {
-                        // Fractional seconds from ms_rem (0..999).
-                        let mut frac = format!("{ms_rem:03}");
-                        while frac.len() < len {
-                            frac.push('0');
-                        }
-                        out.push_str(&frac[..len]);
-                    }
-                    'Z' => match len {
-                        1..=3 => {
-                            let sign = if total_off_s < 0 { '-' } else { '+' };
-                            let a = total_off_s.unsigned_abs();
-                            let _ = write!(out, "{sign}{:02}{:02}", a / 3600, (a % 3600) / 60);
-                        }
-                        4 => {
-                            if let Some(s) =
-                                try_format_icu4x(locale, "gregorian", "OOOO", rd, time, tz_info)
-                            {
-                                out.push_str(&s);
-                            } else {
-                                let sign = if total_off_s < 0 { '-' } else { '+' };
-                                let a = total_off_s.unsigned_abs();
-                                let _ =
-                                    write!(out, "GMT{sign}{:02}:{:02}", a / 3600, (a % 3600) / 60);
-                            }
-                        }
-                        _ => {
-                            if total_off_s == 0 {
-                                out.push('Z');
-                            } else {
-                                let sign = if total_off_s < 0 { '-' } else { '+' };
-                                let a = total_off_s.unsigned_abs();
-                                let _ = write!(out, "{sign}{:02}:{:02}", a / 3600, (a % 3600) / 60);
-                            }
-                        }
-                    },
-                    'e' | 'c' => {
-                        // Numeric local weekday (1..7, Sunday=1 in US, Monday=1 in ISO)
-                        let dow = (epoch_days + 4).rem_euclid(7) + 1; // 1=Sun..7=Sat
-                        let _ = write!(out, "{dow:0len$}");
-                    }
-                    _ => {
-                        // Unknown symbol: write literally as fallback
-                        out.push_str(&single);
-                    }
-                }
-            }
+    for token in &tokens {
+        match token {
+            PatToken::Literal(text) => out.push_str(text),
+            PatToken::Field(field, count) => writer.field(&mut out, *field, *count)?,
         }
     }
     Ok(out)
+}
+
+/// A day that ICU4X has the names of: its calendars end far from today, and
+/// the Gregorian one has the same days every 400 years.
+fn near(day: RataDie) -> RataDie {
+    const YEARS: i64 = 146_097;
+    let n = day.to_i64_date();
+    if (-25 * YEARS..25 * YEARS).contains(&n) {
+        day
+    } else if n > 0 {
+        RataDie::new(n.rem_euclid(YEARS) + 5 * YEARS)
+    } else {
+        RataDie::new(n.rem_euclid(YEARS) - 5 * YEARS)
+    }
+}
+
+/// The Gregorian year from 1984 on with the name of a Chinese one.
+fn cyclic_year(cal: &Calendar) -> Result<i32, UErrorCode> {
+    Ok(1984 + cal.get(field::YEAR)? - 1)
+}
+
+/// A day that ICU4X has the names of the month and the era of `cal`'s for.
+fn month_day(cal: &Calendar, day: RataDie) -> Result<RataDie, UErrorCode> {
+    let kind = cal.cal_kind.as_str();
+    let (year, month) = (cal.get(field::EXTENDED_YEAR)?, cal.get(field::MONTH)? + 1);
+    if matches!(kind, "islamic" | "islamic-rgsa") {
+        let mut fields = icu_calendar::types::DateFields::default();
+        fields.extended_year = Some(year);
+        fields.ordinal_month = u8::try_from(month).ok();
+        fields.day = Some(1);
+        let civil = cal::Hijri::new_tabular(
+            cal::hijri::TabularAlgorithmLeapYears::TypeII,
+            cal::hijri::TabularAlgorithmEpoch::Friday,
+        );
+        let date = Date::try_from_fields(fields, DateFromFieldsOptions::default(), civil);
+        return Ok(date.map_or(day, |d| d.to_rata_die()));
+    }
+    if matches!(kind, "chinese" | "dangi") {
+        // Of a year with this month in the sixty years ICU4X has tables of.
+        let leap = cal.get(field::IS_LEAP_MONTH)? != 0;
+        let number = u8::try_from(month).unwrap_or(1);
+        let month = if leap {
+            Month::leap(number)
+        } else {
+            Month::new(number)
+        };
+        let years = std::iter::once(cyclic_year(cal)?).chain(1984..2044);
+        let first = |year| {
+            let mut fields = icu_calendar::types::DateFields::default();
+            fields.extended_year = Some(year);
+            fields.month = Some(month);
+            // Late enough to be in the month for both calendars.
+            fields.day = Some(10);
+            let calendar = cal::ChineseTraditional::new();
+            Date::try_from_fields(fields, DateFromFieldsOptions::default(), calendar).ok()
+        };
+        let mut years = years;
+        return Ok(years.find_map(first).map_or(day, |d| d.to_rata_die()));
+    }
+    if cal.is_julian()? {
+        let first = php_date::time::epoch_days_from_ymd(i64::from(year), i64::from(month), 1);
+        return Ok(near(RataDie::new(first + UNIX_EPOCH_RD)));
+    }
+    Ok(near(day))
+}
+
+impl<'a> Writer<'a> {
+    fn new(
+        locale: &'a str,
+        cal: &'a Calendar,
+        tokens: &[PatToken],
+        overrides: Overrides,
+    ) -> Result<Self, UErrorCode> {
+        let has = |c| {
+            let same = |t: &PatToken| matches!(t, PatToken::Field(f, _) if *f == c);
+            tokens.iter().any(same)
+        };
+        let day = i64::from(cal.get(field::JULIAN_DAY)?) - 2_440_588 + UNIX_EPOCH_RD;
+        let day = RataDie::new(day);
+        let number = |field| cal.get(field).map(|n| u8::try_from(n).unwrap_or(0));
+        let nanos = cal.get(field::MILLISECOND)?.unsigned_abs() * 1_000_000;
+        let (hour, minute) = (number(field::HOUR_OF_DAY)?, number(field::MINUTE)?);
+        let time = Time::try_new(hour, minute, number(field::SECOND)?, nanos);
+        Ok(Self {
+            locale,
+            cal,
+            overrides,
+            has_minute: has('m'),
+            has_second: has('s'),
+            utc_ms: cal.millis()?,
+            day,
+            month_day: month_day(cal, day)?,
+            time: time.unwrap_or_else(|_| Time::start_of_day()),
+        })
+    }
+
+    /// The whole pattern by ICU4X, if it has every field as ICU has it.
+    fn whole(&self, tokens: &[PatToken]) -> Option<String> {
+        let mut pattern = String::new();
+        // Whose months have other numbers.
+        let kind = self.cal.cal_kind.as_str();
+        if matches!(kind, "hebrew" | "chinese" | "dangi" | "japanese")
+            || self.day != self.month_day
+            || !self.overrides.0.is_empty()
+            || self.cal.is_julian().ok()?
+            || self.cal.get(field::EXTENDED_YEAR).ok()? < 1
+        {
+            return None;
+        }
+        let letters = |c: char, n| std::iter::repeat_n(c, n).collect::<String>();
+        for token in tokens {
+            match token {
+                PatToken::Literal(text) => {
+                    pattern.push('\'');
+                    pattern.push_str(&text.replace('\'', "''"));
+                    pattern.push('\'');
+                }
+                PatToken::Field('y', n @ 1..=4) => pattern.push_str(&letters('y', *n)),
+                PatToken::Field(c @ ('d' | 'H' | 'h' | 'm' | 's'), n @ 1..=2) => {
+                    pattern.push_str(&letters(*c, *n));
+                }
+                PatToken::Field('E', n @ 1..=5) => pattern.push_str(&letters('E', *n)),
+                PatToken::Field(c @ ('M' | 'L'), n @ 1..=5) => pattern.push_str(&letters(*c, *n)),
+                PatToken::Field('a', 1..=4) => pattern.push_str("aaaa"),
+                PatToken::Field(..) => return None,
+            }
+        }
+        icu4x(self.locale, kind, &pattern, self.day, self.time)
+    }
+
+    /// `SimpleDateFormat::subFormat()`.
+    fn field(&self, out: &mut String, ch: char, count: usize) -> Result<(), UErrorCode> {
+        let get = |field| self.cal.get(field);
+        let kind = self.cal.cal_kind.as_str();
+        let text = match ch {
+            'G' if matches!(kind, "chinese" | "dangi") => self.number(ch, get(field::ERA)?, 1),
+            'G' => self.era(get(field::ERA)?, count).to_owned(),
+            'y' | 'Y' | 'U' => {
+                let mut year = get(if ch == 'Y' {
+                    field::YEAR_WOY
+                } else {
+                    field::YEAR
+                })?;
+                if ch == 'U' && matches!(kind, "chinese" | "dangi") {
+                    // In summer the Chinese year is that of the Gregorian one.
+                    let days = i64::from(cyclic_year(self.cal)?);
+                    let days = php_date::time::epoch_days_from_ymd(days, 7, 1);
+                    self.name('U', 1, RataDie::new(days + UNIX_EPOCH_RD))
+                } else {
+                    if self.overrides.get('y') == Some("hebr") && (5001..6000).contains(&year) {
+                        year -= 5000;
+                    }
+                    if count == 2 {
+                        self.last_digits(ch, year, 2)
+                    } else {
+                        self.number(ch, year, count)
+                    }
+                }
+            }
+            'M' | 'L' if count < 3 => {
+                let mut month = get(field::MONTH)?;
+                if kind == "hebrew" && month >= 6 && !self.cal.is_leap_hebrew_year()? {
+                    month -= 1;
+                }
+                let number = self.number(ch, month + 1, count);
+                if get(field::IS_LEAP_MONTH)? == 0 {
+                    number
+                } else {
+                    // The pattern of a leap month, around the number.
+                    let plain = (get(field::MONTH)? + 1).to_string();
+                    let leap = self.name(ch, count, self.month_day);
+                    leap.replacen(&plain, &number, 1)
+                }
+            }
+            'M' | 'L' => self.name(ch, count.min(5), self.month_day),
+            'd' => self.number(ch, get(field::DAY_OF_MONTH)?, count),
+            'D' => self.number(ch, get(field::DAY_OF_YEAR)?, count),
+            'F' => self.number(ch, get(field::DAY_OF_WEEK_IN_MONTH)?, count),
+            'g' => self.number(ch, get(field::JULIAN_DAY)?, count),
+            'u' => self.number(ch, get(field::EXTENDED_YEAR)?, count),
+            'r' => self.number(ch, self.cal.related_year()?, count),
+            'w' => self.number(ch, get(field::WEEK_OF_YEAR)?, count),
+            'W' => self.number(ch, get(field::WEEK_OF_MONTH)?, count),
+            'H' => self.number(ch, get(field::HOUR_OF_DAY)?, count),
+            'K' => self.number(ch, get(field::HOUR)?, count),
+            'k' | 'h' => {
+                let (field, last) = if ch == 'k' {
+                    (field::HOUR_OF_DAY, 24)
+                } else {
+                    (field::HOUR, 12)
+                };
+                let hour = get(field)?;
+                self.number(ch, if hour == 0 { last } else { hour }, count)
+            }
+            'm' => self.number(ch, get(field::MINUTE)?, count),
+            's' => self.number(ch, get(field::SECOND)?, count),
+            'S' => {
+                let ms = get(field::MILLISECOND)? / [100, 10, 1][count.min(3) - 1];
+                let more = "0".repeat(count.saturating_sub(3));
+                self.number(ch, ms, count.min(3)) + &self.digits(&more)
+            }
+            'A' => self.number(ch, get(field::MILLISECONDS_IN_DAY)?, count),
+            'e' if count < 3 => self.number(ch, get(field::DOW_LOCAL)?, count),
+            'c' if count < 3 => self.number(ch, get(field::DOW_LOCAL)?, 1),
+            'E' | 'e' => self.name('E', if count < 7 { count.max(3) } else { 3 }, self.day),
+            'c' => self.name('c', if count < 7 { count } else { 3 }, self.day),
+            'a' => self.name('a', if count < 5 { 4 } else { 5 }, self.day),
+            'b' => self.noon(count),
+            'B' => self.day_period(count),
+            'Q' | 'q' => {
+                let quarter = get(field::MONTH)? / 3;
+                let context = if ch == 'Q' { "format" } else { "stand-alone" };
+                let width = match count {
+                    3 => "abbreviated",
+                    4 => "wide",
+                    _ => "narrow",
+                };
+                let path = format!("quarters/{context}/{width}/{quarter}");
+                if count < 3 {
+                    self.number(ch, quarter + 1, count)
+                } else {
+                    self.of_calendar(&path).unwrap_or_default().to_owned()
+                }
+            }
+            'z' | 'Z' | 'O' | 'v' | 'V' | 'X' | 'x' => self.zone(ch, count)?,
+            // The pattern character of a leap month, which is written nothing for.
+            'l' => String::new(),
+            _ => return Err(UErrorCode::INVALID_FORMAT_ERROR),
+        };
+        out.push_str(&text);
+        Ok(())
+    }
+
+    /// A field that ICU4X writes.
+    fn name(&self, ch: char, count: usize, day: RataDie) -> String {
+        let pattern: String = std::iter::repeat_n(ch, count).collect();
+        let kind = self.cal.cal_kind.as_str();
+        icu4x(self.locale, kind, &pattern, near(day), self.time).unwrap_or_default()
+    }
+
+    /// The name of an era, from ICU's bundle: ICU4X has only the last five
+    /// of Japan.
+    fn era(&self, era: i32, width: usize) -> &'static str {
+        let of = |width| self.of_calendar(&format!("eras/{width}/{era}"));
+        let wide = match width {
+            4 => of("wide"),
+            5 => of("narrow"),
+            _ => None,
+        };
+        wide.or_else(|| of("abbreviated")).unwrap_or_default()
+    }
+
+    /// What the locale's bundle has for the calendar.
+    fn of_calendar(&self, path: &str) -> Option<&'static str> {
+        let bundle = bundle(self.locale)?;
+        let of = |kind| bundle.lookup(&format!("calendar/{kind}/{path}"));
+        of(self.cal.cal_kind.as_str()).or_else(|| of("gregorian"))
+    }
+
+    /// `zeroPaddingNumber()`.
+    fn number(&self, field: char, value: i32, min_digits: usize) -> String {
+        if let Some(system) = self.overrides.get(field) {
+            let base = self.locale.split('@').next().unwrap_or_default();
+            let locale = format!("{base}@numbers={system}");
+            // UNUM_DECIMAL, UNUM_GROUPING_USED, UNUM_MIN_INTEGER_DIGITS
+            if let Ok(mut format) = NumberFormat::open(1, None, &locale) {
+                format.set_attribute(1, 0);
+                format.set_attribute(4, i32::try_from(min_digits).unwrap_or(1));
+                return format.format_i64_string(i64::from(value));
+            }
+        }
+        self.signed(value < 0, &format!("{:0min_digits$}", value.unsigned_abs()))
+    }
+
+    /// A number of no more than `max_digits`, its last ones.
+    fn last_digits(&self, field: char, value: i32, max_digits: usize) -> String {
+        if self.overrides.get(field).is_some() {
+            return self.number(field, value, max_digits);
+        }
+        let digits = format!("{:0max_digits$}", value.unsigned_abs());
+        self.signed(value < 0, &digits[digits.len() - max_digits..])
+    }
+
+    fn signed(&self, negative: bool, digits: &str) -> String {
+        let digits = self.digits(digits);
+        if negative {
+            let data = LocaleData::get(self.locale);
+            format!("{}{digits}", data.symbols[sym::MINUS])
+        } else {
+            digits
+        }
+    }
+
+    fn digits(&self, ascii: &str) -> String {
+        localized_digits(self.locale, ascii)
+    }
+
+    /// `b`: noon has a name in some locales; every other time is AM or PM.
+    fn noon(&self, count: usize) -> String {
+        let is_noon = self.time.hour.number() == 12
+            && !(self.has_minute && self.time.minute.number() != 0)
+            && !(self.has_second && self.time.second.number() != 0);
+        let noon = is_noon.then(|| self.period_name("noon", count)).flatten();
+        noon.unwrap_or_else(|| self.name('a', if count < 5 { 4 } else { 5 }, self.day))
+    }
+
+    fn period_name(&self, period: &str, count: usize) -> Option<String> {
+        let of = |width| self.of_calendar(&format!("dayPeriod/format/{width}/{period}"));
+        let name = match count {
+            0..=3 => None,
+            5 => of("narrow"),
+            _ => of("wide"),
+        };
+        name.or_else(|| of("abbreviated")).map(str::to_owned)
+    }
+
+    /// `DayPeriodRules::getInstance()`.
+    fn period_rules(&self) -> Vec<&'static str> {
+        let data = crate::locdisp::cal().root("supplementalData");
+        let rules = data.item_by_key("dayPeriodRules");
+        let mut locale = self.locale.split('@').next().unwrap_or_default();
+        loop {
+            if let Some(Node::Str(found)) = rules.and_then(|r| r.item_by_key(locale)) {
+                return found.split(' ').collect();
+            }
+            match locale.rsplit_once('_') {
+                Some((parent, _)) => locale = parent,
+                None => return Vec::new(),
+            }
+        }
+    }
+
+    /// The period of each hour.
+    fn period_hours(&self) -> Vec<&'static str> {
+        let rules = self.period_rules();
+        rules[rules.len().saturating_sub(24)..].to_vec()
+    }
+
+    /// `B`: the period of the day, by the rules of the language.
+    fn day_period(&self, count: usize) -> String {
+        let names = self.period_rules();
+        // The names of midnight and noon, if there are, and of each hour.
+        let hours = names.len().saturating_sub(24);
+        let hour = usize::from(self.time.hour.number());
+        let minute = if self.has_minute {
+            self.time.minute.number()
+        } else {
+            0
+        };
+        let second = if self.has_second {
+            self.time.second.number()
+        } else {
+            0
+        };
+        let of_hour = names.get(hours + hour).copied();
+        let sharp = minute == 0 && second == 0 && hour == 12;
+        // CLDR's midnight is of the day before, so ICU does not write it.
+        let noon = sharp && names[..hours].contains(&"noon");
+        let name = noon
+            .then(|| self.period_name("noon", count))
+            .flatten()
+            .or_else(|| self.period_name(of_hour?, count));
+        name.unwrap_or_else(|| self.name('a', if count < 5 { 4 } else { 5 }, self.day))
+    }
+
+    /// The time zone fields.
+    fn zone(&self, ch: char, count: usize) -> Result<String, UErrorCode> {
+        let zone = &self.cal.zone;
+        let offset = self.cal.get(field::ZONE_OFFSET)? + self.cal.get(field::DST_OFFSET)?;
+        let style = match (ch, count) {
+            ('z', 0..=3) => ZoneStyle::Short,
+            ('z', _) => ZoneStyle::Long,
+            ('Z', 0..=3) => return Ok(iso_offset(offset, false, false, 3)),
+            ('Z', 5) => return Ok(iso_offset(offset, true, true, 3)),
+            ('Z', _) | ('O', 4) => ZoneStyle::LongGmt,
+            ('O', 1) => ZoneStyle::ShortGmt,
+            ('v', 1) => ZoneStyle::ShortGeneric,
+            ('v', 4) => ZoneStyle::LongGeneric,
+            ('V', 1) => return Ok(short_zone_id(zone).to_owned()),
+            ('V', 2) => return Ok(zone.id().to_owned()),
+            ('V', 3) => ZoneStyle::City,
+            ('V', 4) => ZoneStyle::Location,
+            ('X' | 'x', 1..=5) => {
+                let extended = matches!(count, 3 | 5);
+                let parts = [1, 2, 2, 3, 3][count - 1];
+                return Ok(iso_offset(offset, extended, ch == 'X', parts));
+            }
+            _ => return Ok(String::new()),
+        };
+        Ok(ZoneNames::new(self.locale).format(zone, self.utc_ms, style))
+    }
+}
+
+/// `TimeZoneFormat::formatOffsetISO8601()`: the hours, the minutes if `parts`
+/// is not 1 or they are not zero, the seconds if it is 3 and they are not.
+fn iso_offset(offset_ms: i32, extended: bool, utc: bool, parts: u32) -> String {
+    let secs = offset_ms.unsigned_abs() / 1000;
+    if utc && (secs == 0 || parts < 3 && secs < 60) {
+        return "Z".to_owned();
+    }
+    let sign = if offset_ms < 0 && (secs >= 60 || parts == 3) {
+        '-'
+    } else {
+        '+'
+    };
+    let (hour, minute, second) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let colon = if extended { ":" } else { "" };
+    let mut out = format!("{sign}{hour:02}");
+    if parts > 1 || minute != 0 {
+        let _ = write!(out, "{colon}{minute:02}");
+    }
+    if parts == 3 && second != 0 {
+        let _ = write!(out, "{colon}{second:02}");
+    }
+    out
+}
+
+/// `ZoneMeta::getShortID()`: the BCP 47 ID, or that of the unknown zone.
+fn short_zone_id(zone: &ZoneSpec) -> &str {
+    match zone {
+        ZoneSpec::System(zone) if !zone.short_id.is_empty() => zone.short_id,
+        _ => "unk",
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Pattern parsing (`udat_parse` / `udat_parseCalendar`)
 // ---------------------------------------------------------------------------
 
-fn utf16_to_utf8_byte(s: &str, u16_off: usize) -> Option<usize> {
-    let mut units = 0;
-    for (byte_idx, ch) in s.char_indices() {
-        if units == u16_off {
-            return Some(byte_idx);
+/// `PatternProps::isWhiteSpace()`.
+fn is_pattern_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t'..='\r' | ' ' | '\u{85}' | '\u{200E}' | '\u{200F}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// `u_isUWhiteSpace()` or `PatternProps::isWhiteSpace()`.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || is_pattern_space(c)
+}
+
+/// `u_isWhitespace()`: without the spaces that do not break.
+fn is_breaking_space(c: char) -> bool {
+    matches!(c, '\u{1C}'..='\u{1F}')
+        || c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{2007}' | '\u{202F}')
+}
+
+/// Whether a field is a number (`DateFormatSymbols::isNumericField()`).
+fn is_numeric(field: char, count: usize) -> bool {
+    match field {
+        'y' | 'Y' | 'u' | 'd' | 'D' | 'F' | 'h' | 'H' | 'k' | 'K' | 'm' | 's' | 'S' | 'w' | 'W'
+        | 'A' | 'g' | 'r' => true,
+        'M' | 'L' | 'Q' | 'q' | 'e' | 'c' => count <= 2,
+        _ => false,
+    }
+}
+
+/// `SimpleDateFormatStaticSets::getIgnorables()` of the field that follows a
+/// literal the text does not have.
+fn is_ignorable(field: Option<char>, c: char) -> bool {
+    c.is_whitespace()
+        || match field {
+            Some('y' | 'Y' | 'M' | 'L' | 'd') => matches!(c, '-' | ',' | '.' | '/'),
+            Some('H' | 'k' | 'K' | 'h' | 'm' | 's') => matches!(c, '-' | '.' | ':'),
+            _ => false,
         }
-        units += ch.len_utf16();
-        if units > u16_off {
+}
+
+/// `u_caseInsensitivePrefixMatch()` as `matchStringWithOptionalDot()` uses
+/// it: how much of `text` is `name`, whose last dot may be left out.
+fn match_name(text: &[char], name: &str) -> usize {
+    let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let name: Vec<char> = name.chars().collect();
+    let same = text.iter().zip(&name);
+    let n = same.take_while(|(a, b)| fold(**a) == fold(**b)).count();
+    if n > 0 && (n == name.len() || n + 1 == name.len() && name[n] == '.') {
+        n
+    } else {
+        0
+    }
+}
+
+/// A date being read (`SimpleDateFormat::parse()`).
+struct Reader<'a> {
+    writer: Writer<'a>,
+    text: Vec<char>,
+    lenient: bool,
+    cal: &'a mut Calendar,
+    /// The year has the digits in which the default century starts.
+    ambiguous_year: bool,
+    hebrew_month: Option<i32>,
+    /// Whether the time zone is known by a name for daylight or standard
+    /// time.
+    daylight: Option<bool>,
+    period: Option<String>,
+}
+
+impl Reader<'_> {
+    /// The number at `pos`, of no more than `limit` digits, and where it
+    /// ends (`parseInt()`).
+    fn number(&self, field: char, pos: usize, limit: Option<usize>) -> Option<(i32, usize)> {
+        if let Some(system) = self.writer.overrides.get(field) {
+            let base = self.writer.locale.split('@').next().unwrap_or_default();
+            let format = NumberFormat::open(1, None, &format!("{base}@numbers={system}"));
+            let (value, length) = format.ok()?.parse_chars(&self.text[pos..])?;
+            #[allow(clippy::cast_possible_truncation)]
+            return (length > 0).then_some((value as i32, pos + length));
+        }
+        let digit = |c: char| digit_value(self.writer.locale, c);
+        let data = LocaleData::get(self.writer.locale);
+        let mut at = pos;
+        let minus = |c: char| c == '-' || data.symbols[sym::MINUS].chars().eq([c]);
+        let negative = limit.is_none() && self.text.get(at).copied().is_some_and(minus);
+        at += usize::from(negative);
+        let start = at;
+        let end = limit.map_or(self.text.len(), |n| (pos + n).min(self.text.len()));
+        let mut value = 0i64;
+        while let Some(d) = self.text[..end].get(at).copied().and_then(digit) {
+            value = value.saturating_mul(10).saturating_add(i64::from(d));
+            at += 1;
+        }
+        let value = if negative { -value } else { value };
+        #[allow(clippy::cast_possible_truncation)]
+        let value = value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        (at > start).then_some((value, at))
+    }
+
+    /// `matchString()`: the longest of the names at `pos`, and where it ends.
+    fn name(&self, pos: usize, names: &[(String, i32)]) -> Option<(i32, usize)> {
+        let mut best = (0, 0);
+        for (name, value) in names {
+            let length = match_name(&self.text[pos..], name);
+            if length > best.0 {
+                best = (length, *value);
+            }
+        }
+        (best.0 > 0).then_some((best.1, pos + best.0))
+    }
+
+    /// The names of the months in `width`.
+    fn months(&self, ch: char, width: usize) -> Vec<(String, i32)> {
+        // Of a leap year of the Hebrew calendar and of a common one, whose
+        // Adar has another name.
+        let years: &[i32] = match self.writer.cal.cal_kind.as_str() {
+            "hebrew" => &[5784, 5785],
+            _ => &[1],
+        };
+        let mut names = Vec::new();
+        for &year in years {
+            let now = self.writer.cal.at_time(0.0);
+            let last = now.limit(field::MONTH, 1).unwrap_or(11);
+            for month in 0..=last {
+                let mut cal = now.clone();
+                let year = if years.len() == 1 {
+                    now.get(field::EXTENDED_YEAR).unwrap_or(year)
+                } else {
+                    year
+                };
+                cal.clear();
+                cal.set(field::EXTENDED_YEAR, year);
+                cal.set(field::MONTH, month);
+                cal.set(field::DAY_OF_MONTH, 1);
+                let Ok(day) = cal.get(field::JULIAN_DAY) else {
+                    continue;
+                };
+                let day = RataDie::new(i64::from(day) - 2_440_588 + UNIX_EPOCH_RD);
+                let day = month_day(&cal, day).unwrap_or(day);
+                let month = cal.get(field::MONTH).unwrap_or(month);
+                names.push((self.writer.name(ch, width, day), month));
+            }
+        }
+        names
+    }
+
+    /// The names of the sixty years of a cycle.
+    fn years(&self) -> Vec<(String, i32)> {
+        let name = |n: i32| {
+            let july = php_date::time::epoch_days_from_ymd(1983 + i64::from(n), 7, 1);
+            let day = RataDie::new(july + UNIX_EPOCH_RD);
+            (self.writer.name('U', 1, day), n)
+        };
+        (1..=60).map(name).collect()
+    }
+
+    fn weekdays(&self, ch: char, width: usize) -> Vec<(String, i32)> {
+        // 1 January 2023 is a Sunday.
+        let sunday = 19_358 + UNIX_EPOCH_RD;
+        let name = |d: i32| {
+            let day = RataDie::new(sunday + i64::from(d));
+            (self.writer.name(ch, width, day), d + 1)
+        };
+        (0..7).map(name).collect()
+    }
+
+    fn am_pm(&self, width: usize) -> Vec<(String, i32)> {
+        let name = |hour: u8| {
+            let time = Time::try_new(hour * 12, 0, 0, 0).unwrap_or_else(|_| Time::start_of_day());
+            let pattern: String = std::iter::repeat_n('a', width).collect();
+            let kind = self.writer.cal.cal_kind.as_str();
+            let name = icu4x(self.writer.locale, kind, &pattern, self.writer.day, time);
+            (name.unwrap_or_default(), i32::from(hour))
+        };
+        [0, 1].map(name).into()
+    }
+
+    fn eras(&self, width: usize) -> Vec<(String, i32)> {
+        let last = self.writer.cal.limit(field::ERA, 1).unwrap_or(0);
+        let name = |era| (self.writer.era(era, width).to_owned(), era);
+        (0..=last).map(name).collect()
+    }
+
+    fn quarters(&self, ch: char, width: &str) -> Vec<(String, i32)> {
+        let context = if ch == 'Q' { "format" } else { "stand-alone" };
+        let name = |quarter: i32| {
+            let path = format!("quarters/{context}/{width}/{quarter}");
+            let name = self.writer.of_calendar(&path).unwrap_or_default();
+            (name.to_owned(), quarter * 3)
+        };
+        (0..4).map(name).collect()
+    }
+
+    /// The first of the lists that has the name at `pos`.
+    fn any_name<const N: usize>(
+        &self,
+        pos: usize,
+        lists: [&dyn Fn() -> Vec<(String, i32)>; N],
+    ) -> Option<(i32, usize)> {
+        lists.into_iter().find_map(|names| self.name(pos, &names()))
+    }
+
+    /// `matchLiterals()`.
+    fn literal(&self, literal: &str, next: Option<char>, start: usize) -> Option<usize> {
+        let mut literal: &str = literal;
+        let mut t = start;
+        if self.lenient {
+            literal = literal.trim_matches(is_breaking_space);
+            while self.text.get(t).copied().is_some_and(is_breaking_space) {
+                t += 1;
+            }
+        }
+        let literal: Vec<char> = literal.chars().collect();
+        let mut p = 0;
+        while p < literal.len() && t < self.text.len() {
+            let from = p;
+            while literal.get(p).copied().is_some_and(is_pattern_space) {
+                p += 1;
+            }
+            if p > from {
+                let from = t;
+                while self.text.get(t).copied().is_some_and(is_space) {
+                    t += 1;
+                }
+                if !self.lenient && t == from {
+                    return None;
+                }
+                if p >= literal.len() {
+                    break;
+                }
+            }
+            match self.text.get(t) {
+                Some(&c) if c == literal[p] => {}
+                Some(&c) if self.lenient && is_pattern_space(c) => {
+                    t += 1;
+                    continue;
+                }
+                _ if self.lenient => break,
+                _ => return None,
+            }
+            p += 1;
+            t += 1;
+        }
+        if p == 0 {
+            t = start;
+            while self.text.get(t).is_some_and(|&c| is_ignorable(next, c)) {
+                t += 1;
+            }
+        }
+        Some(t)
+    }
+
+    /// `subParse()`: reads a field at `pos`, which is moved over spaces, of
+    /// `count` characters if it `abuts` on another number. Returns where it
+    /// ends.
+    fn field(&mut self, pos: &mut usize, ch: char, count: usize, abuts: bool) -> Option<usize> {
+        while self.text.get(*pos).copied().is_some_and(is_space) {
+            *pos += 1;
+        }
+        let start = *pos;
+        if start >= self.text.len() {
             return None;
         }
-    }
-    if units == u16_off {
-        Some(s.len())
-    } else {
-        None
-    }
-}
-
-fn is_flex_space(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\u{00A0}' | '\u{202F}' | '\u{2007}')
-}
-
-fn token_is_numeric(tok: &PatToken) -> bool {
-    match tok {
-        PatToken::Field(ch, len) => match ch {
-            'y' | 'Y' | 'u' | 'd' | 'D' | 'F' | 'h' | 'H' | 'k' | 'K' | 'm' | 's' | 'S' | 'w'
-            | 'W' | 'A' | 'g' => true,
-            'M' | 'L' | 'Q' | 'q' | 'e' | 'c' => *len <= 2,
-            _ => false,
-        },
-        PatToken::Literal(_) => false,
-    }
-}
-
-fn collect_localized_names(
-    locale: &str,
-    cal_kind: &str,
-    field: &str,
-    samples: &[(i32, u8, u8, u8)],
-) -> Vec<(String, i32)> {
-    let zone = ucal::resolve_zone(Some("UTC"));
-    let mut pairs = Vec::with_capacity(samples.len());
-    for &(val, m, d, h) in samples {
-        let days = php_date::time::epoch_days_from_ymd(2024, i64::from(m), i64::from(d));
-        let utc_ms = (days * 86_400 + i64::from(h) * 3600) as f64 * 1000.0;
-        if let Ok(name) = format_pattern(locale, cal_kind, &zone, field, utc_ms) {
-            if !name.is_empty() {
-                pairs.push((name, val));
+        let limit = abuts.then_some(count);
+        if limit.is_some_and(|n| start + n > self.text.len()) {
+            return None;
+        }
+        // A name may start like a number of Hebrew letters.
+        let named = matches!(ch, 'M' | 'L' | 'E' | 'e' | 'c' | 'Q' | 'q') && count > 2;
+        let number = if named {
+            None
+        } else {
+            self.number(ch, start, limit)
+        };
+        let kind = self.writer.cal.cal_kind.clone();
+        let chinese = matches!(kind.as_str(), "chinese" | "dangi");
+        // How far off the calendar's limits what is written is.
+        let bias = match ch {
+            'M' | 'L' => Some((field::MONTH, 1)),
+            'd' => Some((field::DAY_OF_MONTH, 0)),
+            'm' => Some((field::MINUTE, 0)),
+            's' => Some((field::SECOND, 0)),
+            _ => None,
+        };
+        if let (false, Some((field, bias)), Some((value, _))) = (self.lenient, bias, number) {
+            let limit = |ty| self.cal.limit(field, ty).unwrap_or(0) + bias;
+            if !(limit(0)..=limit(1)).contains(&value) {
+                return None;
             }
         }
+        let two_digits = |end: usize| {
+            let digit = |&c: &char| digit_value(self.writer.locale, c).is_some();
+            end == start + 2 && self.text[start..end].iter().all(digit)
+        };
+        let (field, value, end) = match ch {
+            'G' if !chinese => {
+                let width = count.clamp(3, 5);
+                let (era, end) = self.name(start, &self.eras(width))?;
+                (field::ERA, era, end)
+            }
+            'y' | 'Y' => {
+                let (mut year, end) = number?;
+                if self.writer.overrides.get('y') == Some("hebr") && year < 1000 {
+                    year += 5000;
+                } else if two_digits(end) && !chinese && (count < 3 || ch == 'Y') {
+                    if let Some(first) = self.default_century() {
+                        self.ambiguous_year = year == first % 100;
+                        year += first / 100 * 100 + if year < first % 100 { 100 } else { 0 };
+                    }
+                }
+                if ch == 'Y' {
+                    (field::YEAR_WOY, year, end)
+                } else {
+                    self.cal.set(field::YEAR, year);
+                    if let Some(month) = self.hebrew_month.take() {
+                        self.set_hebrew_month(month);
+                    }
+                    return Some(end);
+                }
+            }
+            'U' => {
+                let named = chinese.then(|| self.name(start, &self.years())).flatten();
+                let (year, end) = named.or(number)?;
+                (field::YEAR, year, end)
+            }
+            'r' => {
+                let (year, end) = number?;
+                self.cal.set_related_year(year);
+                return Some(end);
+            }
+            'M' | 'L' => {
+                let of = |width| move |r: &Self| r.months(ch, width);
+                let (wide, short) = (of(4), of(3));
+                let named = if number.is_some() {
+                    None
+                } else {
+                    self.any_name(start, [&|| wide(self), &|| short(self)])
+                };
+                match (number, named) {
+                    (Some((month, end)), _) if kind == "hebrew" => {
+                        if self.cal.is_set(field::YEAR) {
+                            self.set_hebrew_month(month);
+                        } else {
+                            self.hebrew_month = Some(month);
+                        }
+                        return Some(end);
+                    }
+                    (Some((month, end)), _) => (field::MONTH, month - 1, end),
+                    (None, named) => {
+                        let (month, end) = named?;
+                        (field::MONTH, month, end)
+                    }
+                }
+            }
+            'k' | 'H' | 'h' | 'K' => {
+                let (hour, end) = number?;
+                if !(0..=24).contains(&hour) {
+                    return None;
+                }
+                let (field, last) = match ch {
+                    'k' => (field::HOUR_OF_DAY, 24),
+                    'H' => (field::HOUR_OF_DAY, -1),
+                    'h' => (field::HOUR, 12),
+                    _ => (field::HOUR, -1),
+                };
+                (field, if hour == last { 0 } else { hour }, end)
+            }
+            'S' => {
+                let (value, end) = number?;
+                let digits = u32::try_from(end - start).unwrap_or(3);
+                let ms = if digits < 3 {
+                    value * 10i32.pow(3 - digits)
+                } else {
+                    value / 10i32.pow((digits - 3).min(9))
+                };
+                (field::MILLISECOND, ms, end)
+            }
+            'E' | 'e' | 'c' => {
+                if let (true, true, Some((dow, end))) = (ch != 'E', count <= 2, number) {
+                    (field::DOW_LOCAL, dow, end)
+                } else {
+                    let name = if ch == 'c' { 'c' } else { 'E' };
+                    let of = |width| move |r: &Self| r.weekdays(name, width);
+                    let (wide, short, shorter, narrow) = (of(4), of(3), of(6), of(5));
+                    let named = self.any_name(
+                        start,
+                        [&|| wide(self), &|| short(self), &|| shorter(self), &|| {
+                            narrow(self)
+                        }],
+                    );
+                    let (dow, end) = named?;
+                    (field::DAY_OF_WEEK, dow, end)
+                }
+            }
+            'a' | 'b' | 'B' => {
+                let half = self.any_name(start, [&|| self.am_pm(4), &|| self.am_pm(5)]);
+                if let Some((half, end)) = half {
+                    (field::AM_PM, half, end)
+                } else if ch == 'a' {
+                    return None;
+                } else {
+                    let (period, end) = self.day_period(start)?;
+                    self.period = Some(period);
+                    return Some(end);
+                }
+            }
+            'Q' | 'q' => {
+                if let Some((quarter, end)) = number.filter(|_| count <= 2) {
+                    (field::MONTH, (quarter - 1) * 3, end)
+                } else {
+                    let of = |width| self.quarters(ch, width);
+                    let named = self.any_name(
+                        start,
+                        [&|| of("wide"), &|| of("abbreviated"), &|| of("narrow")],
+                    );
+                    let (month, end) = named?;
+                    (field::MONTH, month, end)
+                }
+            }
+            'z' | 'Z' | 'O' | 'v' | 'V' | 'X' | 'x' => return self.zone(start, ch, count),
+            _ => {
+                let field = match ch {
+                    'G' => field::ERA,
+                    'd' => field::DAY_OF_MONTH,
+                    'D' => field::DAY_OF_YEAR,
+                    'F' => field::DAY_OF_WEEK_IN_MONTH,
+                    'g' => field::JULIAN_DAY,
+                    'u' => field::EXTENDED_YEAR,
+                    'w' => field::WEEK_OF_YEAR,
+                    'W' => field::WEEK_OF_MONTH,
+                    'm' => field::MINUTE,
+                    's' => field::SECOND,
+                    'A' => field::MILLISECONDS_IN_DAY,
+                    _ => return None,
+                };
+                let (value, end) = number?;
+                if abuts && !self.lenient && end < start + count {
+                    return None;
+                }
+                (field, value, end)
+            }
+        };
+        self.cal.set(field, value);
+        Some(end)
     }
-    // Sort longest first so prefix matches (e.g. "May" vs "March", "Sept" vs "Sep") win cleanly.
-    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    pairs
-}
 
-fn match_name<'a>(input: &'a str, candidates: &[(String, i32)], lenient: bool) -> Option<(i32, usize)> {
-    for (name, val) in candidates {
-        if input.starts_with(name.as_str()) {
-            return Some((*val, name.len()));
-        }
+    fn set_hebrew_month(&mut self, month: i32) {
+        let leap = self.cal.is_leap_hebrew_year().unwrap_or(true);
+        let month = if !leap && month >= 6 {
+            month
+        } else {
+            month - 1
+        };
+        self.cal.set(field::MONTH, month);
     }
-    if lenient {
-        let lower_in = input.to_lowercase();
-        for (name, val) in candidates {
-            let lower_name = name.to_lowercase();
-            if lower_in.starts_with(&lower_name) {
-                // Find byte length in original string corresponding to char count
-                let nchars = name.chars().count();
-                let byte_len = input
-                    .char_indices()
-                    .nth(nchars)
-                    .map_or(input.len(), |(b, _)| b);
-                return Some((*val, byte_len));
+
+    /// `defaultCenturyStartYear()`: 80 years ago, in the calendars that
+    /// have no short eras.
+    fn default_century(&self) -> Option<i32> {
+        if self.writer.cal.cal_kind == "japanese" {
+            return None;
+        }
+        self.century_start().get(field::YEAR).ok()
+    }
+
+    fn century_start(&self) -> Calendar {
+        let mut start = self.writer.cal.at_time(ucal::now());
+        let _ = start.add(field::YEAR, -80);
+        start
+    }
+
+    /// The name of a period of the day at `pos`.
+    fn day_period(&self, pos: usize) -> Option<(String, usize)> {
+        const PERIODS: [&str; 10] = [
+            "midnight",
+            "noon",
+            "morning1",
+            "afternoon1",
+            "evening1",
+            "night1",
+            "morning2",
+            "afternoon2",
+            "evening2",
+            "night2",
+        ];
+        let mut best = (0, "");
+        for count in [3, 5, 4] {
+            for period in PERIODS {
+                let name = self.writer.period_name(period, count).unwrap_or_default();
+                let length = match_name(&self.text[pos..], &name);
+                if length > best.0 {
+                    best = (length, period);
+                }
             }
         }
+        (best.0 > 0).then(|| (best.1.to_owned(), pos + best.0))
     }
-    None
+
+    /// Reads a time zone: an offset, an ID or a name.
+    fn zone(&mut self, pos: usize, ch: char, count: usize) -> Option<usize> {
+        let rest: String = self.text[pos..].iter().collect();
+        let chars = |bytes: usize| pos + rest[..bytes].chars().count();
+        if ch == 'V' && count == 2 {
+            let is_id = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+');
+            let id = &rest[..rest.find(|c| !is_id(c)).unwrap_or(rest.len())];
+            let zone = ZoneSpec::create(id);
+            if zone.id() == "Etc/Unknown" && id != "Etc/Unknown" {
+                return None;
+            }
+            self.cal.set_zone(zone);
+            return Some(chars(id.len()));
+        }
+        let names = ZoneNames::new(self.writer.locale);
+        if let Some((offset, bytes)) = names.parse_gmt(&rest).or_else(|| parse_tz_offset(&rest)) {
+            self.cal
+                .set_zone(ZoneSpec::create(&zones::custom_id(offset / 1000)));
+            return Some(chars(bytes));
+        }
+        let style = match (ch, count) {
+            ('z', 0..=3) => ZoneStyle::Short,
+            ('z', _) => ZoneStyle::Long,
+            ('v', 0..=3) => ZoneStyle::ShortGeneric,
+            ('v', _) => ZoneStyle::LongGeneric,
+            ('V', 3) => ZoneStyle::City,
+            ('V', _) => ZoneStyle::Location,
+            _ => return None,
+        };
+        let matches = |name: &str| match_name(&self.text[pos..], name);
+        if matches!(style, ZoneStyle::Short | ZoneStyle::Long) {
+            let (zone, daylight, length) = names.find(style == ZoneStyle::Short, matches)?;
+            self.daylight = Some(daylight);
+            self.cal.set_zone(zone);
+            return Some(pos + length);
+        }
+        let now = ucal::now();
+        let named = |zone: &ZoneSpec| matches(&names.format(zone, now, style));
+        let own = self.cal.zone.clone();
+        let mut best = (named(&own), own);
+        if best.0 == 0 {
+            for zone in zones::all().iter().filter(|z| z.canonical == z.id) {
+                let zone = ZoneSpec::System(zone);
+                let length = named(&zone);
+                if length > best.0 {
+                    best = (length, zone);
+                }
+            }
+        }
+        if best.0 == 0 {
+            return None;
+        }
+        self.cal.set_zone(best.1);
+        Some(pos + best.0)
+    }
+
+    /// What is only known once all is read.
+    fn finish(&mut self) -> Result<(), UErrorCode> {
+        if let Some(period) = self.period.take() {
+            // The half of the day the period is in at this hour.
+            let hours = self.writer.period_hours();
+            let of = |hour: i32| hours.get(usize::try_from(hour).ok()?).copied();
+            // Before the hour is read, which computes the other fields.
+            let half_known = !self.cal.is_set(field::HOUR) || self.cal.is_set(field::HOUR_OF_DAY);
+            let hour = self.cal.clone().get(field::HOUR)?;
+            if !half_known {
+                let pm = of(hour) != Some(period.as_str())
+                    && (of(hour + 12) == Some(period.as_str()) || period == "noon");
+                self.cal.set(field::AM_PM, i32::from(pm));
+            }
+        }
+        if self.ambiguous_year {
+            let start = self.century_start();
+            if self.cal.clone().millis()? < start.millis()? {
+                self.cal.set(field::YEAR, start.get(field::YEAR)? + 100);
+            }
+        }
+        if let Some(daylight) = self.daylight {
+            // The offsets of the zone then, for the time that was named.
+            let mut local = self.cal.clone();
+            local.set(field::ZONE_OFFSET, 0);
+            local.set(field::DST_OFFSET, 0);
+            let zone = &self.cal.zone;
+            let side = (zones::Side::Former, zones::Side::Latter);
+            let (raw, dst) = zone.offset_from_local_ms(local.millis()?, side.0, side.1);
+            let dst = match (daylight, dst) {
+                (false, _) => 0,
+                (true, 0) => match zone.dst_savings_ms(ucal::now()) {
+                    0 => 3_600_000,
+                    savings => savings,
+                },
+                (true, dst) => dst,
+            };
+            self.cal.set(field::ZONE_OFFSET, raw);
+            self.cal.set(field::DST_OFFSET, dst);
+        }
+        Ok(())
+    }
+
+    /// Reads the fields of the pattern from `pos` on: where they end, or
+    /// where one is not right.
+    fn read(&mut self, tokens: &[PatToken], mut pos: usize) -> Result<usize, usize> {
+        let numeric = |i: usize| matches!(tokens.get(i), Some(PatToken::Field(ch, count)) if is_numeric(*ch, *count));
+        let mut i = 0;
+        // The first of the numbers that follow each other, where it starts,
+        // and by how much it has been shortened to leave digits for them.
+        let mut run: Option<(usize, usize, usize)> = None;
+        while let Some(token) = tokens.get(i) {
+            let (ch, mut count) = match token {
+                PatToken::Literal(literal) => {
+                    run = None;
+                    let next = match tokens.get(i + 1) {
+                        Some(PatToken::Field(ch, _)) => Some(*ch),
+                        _ => None,
+                    };
+                    pos = self.literal(literal, next, pos).ok_or(pos)?;
+                    i += 1;
+                    continue;
+                }
+                PatToken::Field(ch, count) => (*ch, *count),
+            };
+            if !numeric(i) {
+                run = None;
+            } else if run.is_none() && numeric(i + 1) {
+                run = Some((i, pos, 0));
+            }
+            if let Some((first, start, shorter)) = &mut run {
+                if *first == i {
+                    count -= *shorter;
+                    *shorter += 1;
+                    if count == 0 {
+                        return Err(pos);
+                    }
+                }
+                let (first, start) = (*first, *start);
+                if let Some(end) = self.field(&mut pos, ch, count, true) {
+                    pos = end;
+                    i += 1;
+                } else {
+                    i = first;
+                    pos = start;
+                }
+                continue;
+            }
+            if ch != 'l' {
+                match self.field(&mut pos, ch, count, false) {
+                    Some(end) => pos = end,
+                    // An era may be missing, with the space after it.
+                    None if ch == 'G' => {
+                        if let Some(PatToken::Literal(text)) = tokens.get(i + 1) {
+                            let rest = text.trim_start_matches(is_pattern_space);
+                            if !rest.is_empty() {
+                                pos = self.literal(rest, None, pos).ok_or(pos)?;
+                            }
+                            i += 1;
+                        }
+                    }
+                    None => return Err(pos),
+                }
+            }
+            i += 1;
+        }
+        // A dot that ends an abbreviation the pattern has none for.
+        let after_name =
+            matches!(tokens.last(), Some(PatToken::Field(c, n)) if !is_numeric(*c, *n));
+        if self.lenient && after_name && self.text.get(pos) == Some(&'.') {
+            pos += 1;
+        }
+        self.finish().map_err(|_| pos)?;
+        Ok(pos)
+    }
 }
 
 fn parse_uint(input: &str, max_digits: Option<usize>) -> Option<(i64, usize, usize)> {
@@ -1207,7 +1912,10 @@ fn parse_uint(input: &str, max_digits: Option<usize>) -> Option<(i64, usize, usi
 }
 
 fn parse_tz_offset(input: &str) -> Option<(i32, usize)> {
-    let rest = input.strip_prefix("GMT").or_else(|| input.strip_prefix("UTC")).unwrap_or(input);
+    let rest = input
+        .strip_prefix("GMT")
+        .or_else(|| input.strip_prefix("UTC"))
+        .unwrap_or(input);
     let prefix_len = input.len() - rest.len();
     if let Some(r) = rest.strip_prefix('Z') {
         let _ = r;
@@ -1257,7 +1965,10 @@ fn parse_tz_offset(input: &str) -> Option<(i32, usize)> {
                 }
             }
         }
-    } else if after_h.len() >= 2 && after_h.as_bytes()[0].is_ascii_digit() && after_h.as_bytes()[1].is_ascii_digit() {
+    } else if after_h.len() >= 2
+        && after_h.as_bytes()[0].is_ascii_digit()
+        && after_h.as_bytes()[1].is_ascii_digit()
+    {
         if let Some((mv, mb, _)) = parse_uint(after_h, Some(2)) {
             if mv <= 59 {
                 m = mv;
@@ -1268,424 +1979,4 @@ fn parse_tz_offset(input: &str) -> Option<(i32, usize)> {
     #[allow(clippy::cast_possible_truncation)]
     let off_ms = sign * ((h * 3600 + m * 60 + s) as i32) * 1000;
     Some((off_ms, used))
-}
-
-fn parse_pattern_into_cal(
-    locale: &str,
-    pattern: &str,
-    input: &str,
-    lenient: bool,
-    cal: &mut Calendar,
-) -> Result<usize, (UErrorCode, usize)> {
-    let tokens = tokenize_pattern(pattern);
-    let mut pos = 0usize;
-    let mut parsed_year: Option<i32> = None;
-    let mut parsed_era: Option<i32> = None;
-    let mut parsed_month: Option<i32> = None;
-    let mut parsed_day: Option<i32> = None;
-    let mut parsed_doy: Option<i32> = None;
-    let mut parsed_hour24: Option<i32> = None;
-    let mut parsed_hour12: Option<i32> = None;
-    let mut parsed_ampm: Option<i32> = None;
-    let mut parsed_min: Option<i32> = None;
-    let mut parsed_sec: Option<i32> = None;
-    let mut parsed_ms: Option<i32> = None;
-    let mut parsed_tz_ms: Option<i32> = None;
-    let mut parsed_tz_id: Option<String> = None;
-
-    for (idx, tok) in tokens.iter().enumerate() {
-        let next_is_num = tokens.get(idx + 1).is_some_and(token_is_numeric);
-        match tok {
-            PatToken::Literal(lit) => {
-                // In lenient mode, date-time glue literals like `" at "` or `", "` may be
-                // omitted when separated by whitespace (e.g. "January 20, 2038 3:14:07 AM").
-                if lenient && matches!(lit.trim(), "at" | ",") {
-                    let saved = pos;
-                    let mut matched = true;
-                    let mut l_chars = lit.chars().peekable();
-                    while let Some(lc) = l_chars.next() {
-                        if is_flex_space(lc) {
-                            while l_chars.peek().is_some_and(|&c| is_flex_space(c)) {
-                                l_chars.next();
-                            }
-                            while let Some(ic) = input[pos..].chars().next() {
-                                if is_flex_space(ic) {
-                                    pos += ic.len_utf8();
-                                } else {
-                                    break;
-                                }
-                            }
-                        } else if let Some(ic) = input[pos..].chars().next() {
-                            if ic == lc || ic.eq_ignore_ascii_case(&lc) {
-                                pos += ic.len_utf8();
-                            } else {
-                                matched = false;
-                                break;
-                            }
-                        } else {
-                            matched = false;
-                            break;
-                        }
-                    }
-                    if !matched {
-                        pos = saved;
-                        while let Some(ic) = input[pos..].chars().next() {
-                            if is_flex_space(ic) {
-                                pos += ic.len_utf8();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                let mut l_chars = lit.chars().peekable();
-                while let Some(lc) = l_chars.next() {
-                    if is_flex_space(lc) {
-                        while l_chars.peek().is_some_and(|&c| is_flex_space(c)) {
-                            l_chars.next();
-                        }
-                        let before = pos;
-                        while let Some(ic) = input[pos..].chars().next() {
-                            if is_flex_space(ic) {
-                                pos += ic.len_utf8();
-                            } else {
-                                break;
-                            }
-                        }
-                        if pos == before && !lenient {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                    } else {
-                        let Some(ic) = input[pos..].chars().next() else {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        };
-                        if ic == lc || (lenient && ic.eq_ignore_ascii_case(&lc)) {
-                            pos += ic.len_utf8();
-                        } else {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                    }
-                }
-            }
-            PatToken::Field(ch, len) => {
-                let rem = &input[pos..];
-                let cap = if next_is_num { Some(*len) } else { None };
-                match ch {
-                    'y' | 'Y' | 'u' => {
-                        let (mut y, used, digits) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if *len == 2 && digits == 2 && *ch != 'u' {
-                            let now_y = {
-                                #[allow(clippy::cast_possible_truncation)]
-                                let days = (ucal::now() / 86_400_000.0).floor() as i64;
-                                civil_from_days(days).0
-                            };
-                            let century = (now_y / 100) * 100;
-                            let mut cand = century + y;
-                            if cand > now_y + 20 {
-                                cand -= 100;
-                            } else if cand < now_y - 80 {
-                                cand += 100;
-                            }
-                            y = cand;
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_year = Some(y as i32);
-                        }
-                        pos += used;
-                    }
-                    'M' | 'L' => {
-                        if *len <= 2 {
-                            let (m, used, _) =
-                                parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                            if !lenient && !(1..=12).contains(&m) {
-                                return Err((UErrorCode::PARSE_ERROR, pos));
-                            }
-                            #[allow(clippy::cast_possible_truncation)]
-                            {
-                                parsed_month = Some((m - 1) as i32);
-                            }
-                            pos += used;
-                        } else {
-                            let fstr: String = std::iter::repeat_n(*ch, *len).collect();
-                            let samples: Vec<(i32, u8, u8, u8)> =
-                                (1..=12).map(|m| (i32::from(m) - 1, m, 15, 12)).collect();
-                            let names = collect_localized_names(locale, &cal.cal_kind, &fstr, &samples);
-                            if let Some((m, used)) = match_name(rem, &names, lenient) {
-                                parsed_month = Some(m);
-                                pos += used;
-                            } else {
-                                return Err((UErrorCode::PARSE_ERROR, pos));
-                            }
-                        }
-                    }
-                    'd' => {
-                        let (d, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(1..=31).contains(&d) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_day = Some(d as i32);
-                        }
-                        pos += used;
-                    }
-                    'D' => {
-                        let (doy, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(1..=366).contains(&doy) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_doy = Some(doy as i32);
-                        }
-                        pos += used;
-                    }
-                    'E' | 'e' | 'c' => {
-                        if matches!(ch, 'e' | 'c') && *len <= 2 {
-                            let (_, used, _) =
-                                parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                            pos += used;
-                        } else {
-                            let fstr: String = std::iter::repeat_n(*ch, (*len).max(3)).collect();
-                            let samples: Vec<(i32, u8, u8, u8)> =
-                                (0..7).map(|d| (i32::from(d) + 1, 1, 7 + d, 12)).collect();
-                            let names = collect_localized_names(locale, &cal.cal_kind, &fstr, &samples);
-                            let (_, used) = match_name(rem, &names, lenient)
-                                .ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                            pos += used;
-                        }
-                    }
-                    'H' => {
-                        let (h, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(0..=23).contains(&h) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_hour24 = Some(h as i32);
-                        }
-                        pos += used;
-                    }
-                    'k' => {
-                        let (h, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(1..=24).contains(&h) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_hour24 = Some((h % 24) as i32);
-                        }
-                        pos += used;
-                    }
-                    'h' => {
-                        let (h, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(1..=12).contains(&h) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_hour12 = Some((h % 12) as i32);
-                        }
-                        pos += used;
-                    }
-                    'K' => {
-                        let (h, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(0..=11).contains(&h) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_hour12 = Some(h as i32);
-                        }
-                        pos += used;
-                    }
-                    'a' | 'b' | 'B' => {
-                        let fstr: String = std::iter::repeat_n(*ch, *len).collect();
-                        let samples = [(0, 1, 15, 6), (1, 1, 15, 18)];
-                        let mut names =
-                            collect_localized_names(locale, &cal.cal_kind, &fstr, &samples);
-                        if names.is_empty() {
-                            names.push(("AM".to_owned(), 0));
-                            names.push(("PM".to_owned(), 1));
-                        }
-                        let (ap, used) = match_name(rem, &names, lenient)
-                            .ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        parsed_ampm = Some(ap);
-                        pos += used;
-                    }
-                    'm' => {
-                        let (m, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(0..=59).contains(&m) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_min = Some(m as i32);
-                        }
-                        pos += used;
-                    }
-                    's' => {
-                        let (s, used, _) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        if !lenient && !(0..=59).contains(&s) {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_sec = Some(s as i32);
-                        }
-                        pos += used;
-                    }
-                    'S' => {
-                        let (v, used, digits) =
-                            parse_uint(rem, cap).ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        let ms = match digits {
-                            1 => v * 100,
-                            2 => v * 10,
-                            3 => v,
-                            n => v / 10i64.pow((n - 3).min(9) as u32),
-                        };
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            parsed_ms = Some(ms as i32);
-                        }
-                        pos += used;
-                    }
-                    'G' => {
-                        let fstr: String = std::iter::repeat_n('G', *len).collect();
-                        let zone = ucal::resolve_zone(Some("UTC"));
-                        let mut names = Vec::new();
-                        if let Ok(ce) = format_pattern(locale, &cal.cal_kind, &zone, &fstr, 0.0) {
-                            names.push((ce, 1));
-                        }
-                        let bce_ms =
-                            php_date::time::epoch_days_from_ymd(-100, 6, 15) as f64 * 86_400_000.0;
-                        if let Ok(bce) = format_pattern(locale, &cal.cal_kind, &zone, &fstr, bce_ms) {
-                            names.push((bce, 0));
-                        }
-                        names.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-                        let (era, used) = match_name(rem, &names, lenient)
-                            .ok_or((UErrorCode::PARSE_ERROR, pos))?;
-                        parsed_era = Some(era);
-                        pos += used;
-                    }
-                    'V' if *len == 2 => {
-                        // `VV` = IANA timezone ID (e.g. `America/Los_Angeles`)
-                        let tok_end = rem
-                            .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '/' | '_' | '-' | '+'))
-                            .unwrap_or(rem.len());
-                        let cand = &rem[..tok_end];
-                        if !cand.is_empty() && php_date::tz::is_valid_id(cand) {
-                            parsed_tz_id = Some(cand.to_owned());
-                            pos += tok_end;
-                        } else {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                    }
-                    'z' | 'Z' | 'O' | 'v' | 'V' | 'X' | 'x' => {
-                        if let Some((off_ms, used)) = parse_tz_offset(rem) {
-                            parsed_tz_ms = Some(off_ms);
-                            pos += used;
-                        } else {
-                            let fstr: String = std::iter::repeat_n(*ch, *len).collect();
-                            let mut cands = Vec::new();
-                            for probe in [0.0, 180.0 * 86_400_000.0] {
-                                if let Ok(nm) =
-                                    format_pattern(locale, &cal.cal_kind, &cal.zone, &fstr, probe)
-                                {
-                                    let (r, d) = cal.zone.offset_at_ms(probe);
-                                    cands.push((nm, r + d));
-                                }
-                            }
-                            cands.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-                            if let Some((off_ms, used)) = match_name(rem, &cands, lenient) {
-                                parsed_tz_ms = Some(off_ms);
-                                pos += used;
-                            } else {
-                                return Err((UErrorCode::PARSE_ERROR, pos));
-                            }
-                        }
-                    }
-                    _ => {
-                        if let Some((_, used, _)) = parse_uint(rem, cap) {
-                            pos += used;
-                        } else {
-                            return Err((UErrorCode::PARSE_ERROR, pos));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Strict date validation before setting fields on calendar
-    if !lenient {
-        let y = parsed_year.unwrap_or(1970);
-        let m = parsed_month.unwrap_or(0);
-        if let Some(d) = parsed_day {
-            let max_d = php_date::dow::days_in_month(i64::from(y), i64::from(m + 1)) as i32;
-            if d < 1 || d > max_d {
-                return Err((UErrorCode::PARSE_ERROR, pos));
-            }
-        }
-    }
-
-    if let Some(era) = parsed_era {
-        cal.set(0, era);
-    }
-    if let Some(y) = parsed_year {
-        cal.set(1, y);
-    }
-    if let Some(m) = parsed_month {
-        cal.set(2, m);
-    }
-    if let Some(d) = parsed_day {
-        cal.set(5, d);
-    }
-    if let Some(doy) = parsed_doy {
-        cal.set(6, doy);
-    }
-    if let Some(h24) = parsed_hour24 {
-        cal.set(11, h24);
-    } else if let Some(h12) = parsed_hour12 {
-        let h = if parsed_ampm == Some(1) {
-            h12 + 12
-        } else {
-            h12
-        };
-        cal.set(11, h);
-    } else if let Some(ap) = parsed_ampm {
-        cal.set(9, ap);
-    }
-    if let Some(m) = parsed_min {
-        cal.set(12, m);
-    }
-    if let Some(s) = parsed_sec {
-        cal.set(13, s);
-    }
-    if let Some(ms) = parsed_ms {
-        cal.set(14, ms);
-    }
-    if let Some(tz_id) = parsed_tz_id {
-        let id_u16 = ustr::str_u16(&tz_id);
-        let _ = cal.set_time_zone(&id_u16);
-    } else if let Some(off_ms) = parsed_tz_ms {
-        let sign = if off_ms < 0 { '-' } else { '+' };
-        let abs_s = off_ms.unsigned_abs() / 1000;
-        let id = format!("GMT{sign}{:02}:{:02}", abs_s / 3600, (abs_s % 3600) / 60);
-        let id_u16 = ustr::str_u16(&id);
-        let _ = cal.set_time_zone(&id_u16);
-    }
-
-    Ok(pos)
 }

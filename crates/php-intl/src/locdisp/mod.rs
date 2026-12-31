@@ -66,6 +66,19 @@ pub(crate) fn num() -> &'static Tree {
     &T
 }
 
+/// ICU's locale bundles' `DateTimePatterns` and quarters of each calendar,
+/// and `fields/day/relative`.
+pub(crate) fn cal() -> &'static Tree {
+    static T: Tree = tree!("cal");
+    &T
+}
+
+/// ICU's `zone` bundles: `zoneStrings`.
+pub(crate) fn zone() -> &'static Tree {
+    static T: Tree = tree!("zone");
+    &T
+}
+
 /// `uloc_getDefault()`.
 pub(crate) fn default_locale() -> String {
     crate::sys::loc::get_default()

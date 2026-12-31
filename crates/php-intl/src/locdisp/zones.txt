@@ -1,0 +1,969 @@
+=2023c
+ACT	AU	Australia/Darwin	Australia/Darwin		AUS Central Standard Time		audrw	Australia_Central 0 253402300740	
+AET	AU	Australia/Sydney	Australia/Sydney		AUS Eastern Standard Time		ausyd	Australia_Eastern 0 253402300740	
+AGT	AR	America/Argentina/Buenos_Aires	America/Buenos_Aires	America/Argentina/Buenos_Aires	Argentina Standard Time		arbue	Argentina 0 253402300740	
+ART	EG	Africa/Cairo	Africa/Cairo		Egypt Standard Time	1	egcai	Europe_Eastern 0 253402300740	
+AST	US	America/Anchorage	America/Anchorage		Alaskan Standard Time		usanc	Alaska_Hawaii 0 436359600;Alaska 439030800 253402300740	
+Africa/Abidjan	CI				Greenwich Standard Time	1	ciabj	GMT 0 253402300740	-968,0 0,0
+Africa/Accra	GH	Africa/Abidjan			Greenwich Standard Time	1	ghacc	GMT 0 253402300740	
+Africa/Addis_Ababa	ET	Africa/Nairobi			E. Africa Standard Time	1	etadd	Africa_Eastern 0 253402300740	
+Africa/Algiers	DZ				W. Central Africa Standard Time	1	dzalg	Europe_Western 0 246236400;Europe_Central 246236400 309740400;Europe_Western 309740400 357523200;Europe_Central 357523200 253402300740	732,0 0,0 0,3600 561,0 3600,0 3600,3600
+Africa/Asmara	ER	Africa/Nairobi	Africa/Asmera	Africa/Asmara	E. Africa Standard Time	1	erasm	Africa_Eastern 0 253402300740	
+Africa/Asmera	ER	Africa/Nairobi		Africa/Asmara	E. Africa Standard Time	1	erasm	Africa_Eastern 0 253402300740	
+Africa/Bamako	ML	Africa/Abidjan			Greenwich Standard Time	1	mlbko	GMT 0 253402300740	
+Africa/Bangui	CF	Africa/Lagos			W. Central Africa Standard Time	1	cfbgf	Africa_Western 0 253402300740	
+Africa/Banjul	GM	Africa/Abidjan			Greenwich Standard Time	1	gmbjl	GMT 0 253402300740	
+Africa/Bissau	GW				Greenwich Standard Time	1	gwoxb	Africa_FarWestern 0 157770000;GMT 157770000 253402300740	-3740,0 -3600,0 0,0
+Africa/Blantyre	MW	Africa/Maputo			South Africa Standard Time	1	mwblz	Africa_Central 0 253402300740	
+Africa/Brazzaville	CG	Africa/Lagos			W. Central Africa Standard Time	1	cgbzv	Africa_Western 0 253402300740	
+Africa/Bujumbura	BI	Africa/Maputo			South Africa Standard Time	1	bibjm	Africa_Central 0 253402300740	
+Africa/Cairo	EG				Egypt Standard Time	1	egcai	Europe_Eastern 0 253402300740	7509,0 7200,0 7200,3600
+Africa/Casablanca	MA				Morocco Standard Time	1	macas	Europe_Western 0 448243200;Europe_Central 448243200 504918000;Europe_Western 504918000 1540692000	-1820,0 0,0 0,3600 3600,0
+Africa/Ceuta	ES				Romance Standard Time		esceu	Europe_Western 0 448243200;Europe_Central 448243200 253402300740	-1276,0 0,0 0,3600 3600,0 3600,3600
+Africa/Conakry	GN	Africa/Abidjan			Greenwich Standard Time	1	gncky	GMT 0 253402300740	
+Africa/Dakar	SN	Africa/Abidjan			Greenwich Standard Time	1	sndkr	GMT 0 253402300740	
+Africa/Dar_es_Salaam	TZ	Africa/Nairobi			E. Africa Standard Time	1	tzdar	Africa_Eastern 0 253402300740	
+Africa/Djibouti	DJ	Africa/Nairobi			E. Africa Standard Time	1	djjib	Africa_Eastern 0 253402300740	
+Africa/Douala	CM	Africa/Lagos			W. Central Africa Standard Time	1	cmdla	Africa_Western 0 253402300740	
+Africa/El_Aaiun	EH				Morocco Standard Time	1	eheai	Africa_FarWestern 0 198291600;Europe_Western 198291600 1540692000	-3168,0 -3600,0 0,0 0,3600
+Africa/Freetown	SL	Africa/Abidjan			Greenwich Standard Time	1	slfna	GMT 0 253402300740	
+Africa/Gaborone	BW	Africa/Maputo			South Africa Standard Time	1	bwgbe	Africa_Central 0 253402300740	
+Africa/Harare	ZW	Africa/Maputo			South Africa Standard Time	1	zwhre	Africa_Central 0 253402300740	
+Africa/Johannesburg	ZA				South Africa Standard Time	1	zajnb	Africa_Southern 0 253402300740	6720,0 5400,0 7200,0 7200,3600
+Africa/Juba	SS				South Sudan Standard Time	1	ssjub	Africa_Central 0 947930400;Africa_Eastern 947930400 1612126800;Africa_Central 1612126800 253402300740	7588,0 7200,0 7200,3600 10800,0
+Africa/Kampala	UG	Africa/Nairobi			E. Africa Standard Time	1	ugkla	Africa_Eastern 0 253402300740	
+Africa/Khartoum	SD				Sudan Standard Time	1	sdkrt	Africa_Central 0 947930400;Africa_Eastern 947930400 1509483600;Africa_Central 1509483600 253402300740	7808,0 7200,0 7200,3600 10800,0
+Africa/Kigali	RW	Africa/Maputo			South Africa Standard Time	1	rwkgl	Africa_Central 0 253402300740	
+Africa/Kinshasa	CD	Africa/Lagos			W. Central Africa Standard Time		cdfih	Africa_Western 0 253402300740	
+Africa/Lagos	NG				W. Central Africa Standard Time	1	nglos	Africa_Western 0 253402300740	815,0 0,0 1800,0 3600,0
+Africa/Libreville	GA	Africa/Lagos			W. Central Africa Standard Time	1	galbv	Africa_Western 0 253402300740	
+Africa/Lome	TG	Africa/Abidjan			Greenwich Standard Time	1	tglfw	GMT 0 253402300740	
+Africa/Luanda	AO	Africa/Lagos			W. Central Africa Standard Time	1	aolad	Africa_Western 0 253402300740	
+Africa/Lubumbashi	CD	Africa/Maputo			South Africa Standard Time		cdfbm	Africa_Central 0 253402300740	
+Africa/Lusaka	ZM	Africa/Maputo			South Africa Standard Time	1	zmlun	Africa_Central 0 253402300740	
+Africa/Malabo	GQ	Africa/Lagos			W. Central Africa Standard Time	1	gqssg	Africa_Western 0 253402300740	
+Africa/Maputo	MZ				South Africa Standard Time	1	mzmpm	Africa_Central 0 253402300740	7820,0 7200,0
+Africa/Maseru	LS	Africa/Johannesburg			South Africa Standard Time	1	lsmsu	Africa_Southern 0 253402300740	
+Africa/Mbabane	SZ	Africa/Johannesburg			South Africa Standard Time	1	szqmn	Africa_Southern 0 253402300740	
+Africa/Mogadishu	SO	Africa/Nairobi			E. Africa Standard Time	1	somgq	Africa_Eastern 0 253402300740	
+Africa/Monrovia	LR				Greenwich Standard Time	1	lrmlw	Liberia 0 73529100;GMT 73529100 253402300740	-2588,0 -2670,0 0,0
+Africa/Nairobi	KE				E. Africa Standard Time	1	kenbo	Africa_Eastern 0 253402300740	8836,0 9000,0 9900,0 10800,0
+Africa/Ndjamena	TD				W. Central Africa Standard Time	1	tdndj	Africa_Western 0 253402300740	3612,0 3600,0 3600,3600
+Africa/Niamey	NE	Africa/Lagos			W. Central Africa Standard Time	1	nenim	Africa_Western 0 253402300740	
+Africa/Nouakchott	MR	Africa/Abidjan			Greenwich Standard Time	1	mrnkc	GMT 0 253402300740	
+Africa/Ouagadougou	BF	Africa/Abidjan			Greenwich Standard Time	1	bfoua	GMT 0 253402300740	
+Africa/Porto-Novo	BJ	Africa/Lagos			W. Central Africa Standard Time	1	bjptn	Africa_Western 0 253402300740	
+Africa/Sao_Tome	ST				Sao Tome Standard Time	1	sttms	GMT 0 1514768400;Africa_Western 1514768400 1546304400;GMT 1546304400 253402300740	1616,0 -2205,0 0,0 3600,0
+Africa/Timbuktu	ML	Africa/Abidjan	Africa/Bamako		Greenwich Standard Time	1	mlbko	GMT 0 253402300740	
+Africa/Tripoli	LY				Libya Standard Time	1	lytip	Europe_Eastern 0 378684000;Europe_Central 378684000 641775600;Europe_Eastern 641775600 844034400;Europe_Central 844034400 875916000;Europe_Eastern 875916000 1352505600;Europe_Central 1352505600 1382659200;Europe_Eastern 1382659200 253402300740	3164,0 3600,0 3600,3600 7200,0
+Africa/Tunis	TN				W. Central Africa Standard Time	1	tntun	Europe_Central 0 253402300740	2444,0 561,0 3600,0 3600,3600
+Africa/Windhoek	NA				Namibia Standard Time	1	nawdh	Africa_Southern 0 637970400;Africa_Central 637970400 764200800;Africa_Western 764200800 1508796000;Africa_Central 1508796000 253402300740	4104,0 3600,0 3600,3600 5400,0 7200,0 7200,3600
+America/Adak	US				Aleutian Standard Time		usadk	Bering 0 436363200;Hawaii_Aleutian 439034400 253402300740	44002,0 -42398,0 -39600,0 -39600,3600 -36000,0 -36000,3600
+America/Anchorage	US				Alaskan Standard Time		usanc	Alaska_Hawaii 0 436359600;Alaska 439030800 253402300740	50424,0 -36000,0 -36000,3600 -35976,0 -32400,0 -32400,3600
+America/Anguilla	AI	America/Puerto_Rico			SA Western Standard Time	1	aiaxa	Atlantic 0 253402300740	
+America/Antigua	AG	America/Puerto_Rico			SA Western Standard Time	1	aganu	Atlantic 0 253402300740	
+America/Araguaina	BR				Tocantins Standard Time		braux	Brasilia 0 253402300740	-11568,0 -10800,0 -10800,3600
+America/Argentina/Buenos_Aires	AR		America/Buenos_Aires	America/Argentina/Buenos_Aires	Argentina Standard Time		arbue	Argentina 0 253402300740	-14028,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/Catamarca	AR		America/Catamarca	America/Argentina/Catamarca	Argentina Standard Time		arctc	Argentina 0 667965600;Argentina 687931200 1086058800;Argentina_Western 1086058800 1087704000;Argentina 1087704000 253402300740	-15788,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/ComodRivadavia	AR	America/Argentina/Catamarca	America/Catamarca	America/Argentina/Catamarca	Argentina Standard Time		arctc	Argentina 0 667965600;Argentina 687931200 1086058800;Argentina_Western 1086058800 1087704000;Argentina 1087704000 253402300740	
+America/Argentina/Cordoba	AR		America/Cordoba	America/Argentina/Cordoba	Argentina Standard Time		arcor	Argentina 0 667965600;Argentina 687931200 253402300740	-15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/Jujuy	AR		America/Jujuy	America/Argentina/Jujuy	Argentina Standard Time		arjuj	Argentina 0 636516000;Argentina 686721600 253402300740	-15672,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/La_Rioja	AR				Argentina Standard Time		arirj	Argentina 0 667792800;Argentina_Western 667792800 673588800;Argentina 673588800 1086058800;Argentina_Western 1086058800 1087704000;Argentina 1087704000 253402300740	-16044,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/Mendoza	AR		America/Mendoza	America/Argentina/Mendoza	Argentina Standard Time		armdz	Argentina 0 636516000;Argentina 719380800 1085281200;Argentina 1096171200 253402300740	-16516,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/Rio_Gallegos	AR				Argentina Standard Time		arrgl	Argentina 0 1086058800;Argentina_Western 1086058800 1087704000;Argentina 1087704000 253402300740	-16612,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/Salta	AR				Argentina Standard Time		arsla	Argentina 0 667965600;Argentina 687931200 253402300740	-15700,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/San_Juan	AR				Argentina Standard Time		aruaq	Argentina 0 667792800;Argentina_Western 667792800 673588800;Argentina 673588800 1085972400;Argentina_Western 1085972400 1090728000;Argentina 1090728000 253402300740	-16444,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/San_Luis	AR				Argentina Standard Time		arluq	Argentina 0 637380000;Argentina_Western 637380000 675748800;Argentina 675748800 938919600;Argentina_Western 938919600 952052400;Argentina 952052400 1085972400;Argentina_Western 1085972400 1090728000;Argentina 1090728000 1200880800;Argentina_Western 1200880800 1255233600;Argentina 1255233600 253402300740	-15924,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/Tucuman	AR				Argentina Standard Time		artuc	Argentina 0 667965600;Argentina 687931200 1086058800;Argentina_Western 1086058800 1087099200;Argentina 1087099200 253402300740	-15652,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Argentina/Ushuaia	AR				Argentina Standard Time		arush	Argentina 0 1085886000;Argentina 1087704000 253402300740	-16392,0 -15408,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+America/Aruba	AW	America/Puerto_Rico			SA Western Standard Time	1	awaua	Atlantic 0 253402300740	
+America/Asuncion	PY				Paraguay Standard Time	1	pyasu	Paraguay 0 253402300740	-13840,0 -14400,0 -14400,3600 -10800,0
+America/Atikokan	CA	America/Panama	America/Coral_Harbour	America/Atikokan	SA Pacific Standard Time		cayzs	America_Eastern 0 253402300740	
+America/Atka	US	America/Adak	America/Adak		Aleutian Standard Time		usadk	Bering 0 436363200;Hawaii_Aleutian 439034400 253402300740	
+America/Bahia	BR				Bahia Standard Time		brssa	Brasilia 0 253402300740	-9244,0 -10800,0 -10800,3600
+America/Bahia_Banderas	MX				Central Standard Time (Mexico)		mxpvr	America_Pacific 0 28800;America_Mountain 28800 1270371600;America_Central 1270371600 253402300740	-25260,0 -28800,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/Barbados	BB				SA Western Standard Time	1	bbbgi	Atlantic 0 253402300740	-14309,0 -14400,0 -14400,1800 -14400,3600
+America/Belem	BR				SA Eastern Standard Time		brbel	Brasilia 0 253402300740	-11636,0 -10800,0 -10800,3600
+America/Belize	BZ				Central America Standard Time	1	bzbze	America_Central 0 253402300740	-21168,0 -21600,0 -21600,1800 -21600,3600
+America/Blanc-Sablon	CA	America/Puerto_Rico			SA Western Standard Time		caybx	Atlantic 0 253402300740	
+America/Boa_Vista	BR				SA Western Standard Time		brbvb	Amazon 0 253402300740	-14560,0 -14400,0 -14400,3600
+America/Bogota	CO				SA Pacific Standard Time	1	cobog	Colombia 0 253402300740	-17776,0 -18000,0 -18000,3600
+America/Boise	US				Mountain Standard Time		usboi	America_Mountain 0 253402300740	-27889,0 -28800,0 -28800,3600 -25200,0 -25200,3600
+America/Buenos_Aires	AR	America/Argentina/Buenos_Aires		America/Argentina/Buenos_Aires	Argentina Standard Time		arbue	Argentina 0 253402300740	
+America/Cambridge_Bay	CA				Mountain Standard Time		caycb	America_Mountain 0 941356800;America_Central 941356800 972802800;America_Eastern 972802800 973400400;America_Central 973400400 986115600;America_Mountain 986115600 253402300740	0,0 -25200,0 -25200,3600 -21600,0 -21600,3600 -18000,0
+America/Campo_Grande	BR				Central Brazilian Standard Time		brcgr	Amazon 0 253402300740	-13108,0 -14400,0 -14400,3600
+America/Cancun	MX				Eastern Standard Time (Mexico)		mxcun	America_Central 0 377935200;America_Eastern 377935200 902037600;America_Central 902037600 1422777600;America_Eastern 1422777600 253402300740	-20824,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Caracas	VE				Venezuela Standard Time	1	veccs	Venezuela 0 253402300740	-16064,0 -16200,0 -16060,0 -14400,0
+America/Catamarca	AR	America/Argentina/Catamarca		America/Argentina/Catamarca	Argentina Standard Time		arctc	Argentina 0 667965600;Argentina 687931200 1086058800;Argentina_Western 1086058800 1087704000;Argentina 1087704000 253402300740	
+America/Cayenne	GF				SA Eastern Standard Time	1	gfcay	French_Guiana 0 253402300740	-12560,0 -14400,0 -10800,0
+America/Cayman	KY	America/Panama			SA Pacific Standard Time	1	kygec	America_Eastern 0 253402300740	
+America/Chicago	US				Central Standard Time		uschi	America_Central 0 253402300740	-21036,0 -21600,0 -21600,3600 -18000,0
+America/Chihuahua	MX				Central Standard Time (Mexico)		mxchi	America_Central 0 891766800;Mexico_Pacific 891766800 1667116800;America_Central 1667116800 253402300740	-25460,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/Ciudad_Juarez	MX				Mountain Standard Time		mxcjs	America_Central 0 891766800;Mexico_Pacific 891766800 1667116800;America_Central 1667116800 1669788000;America_Mountain 1669788000 253402300740	-25556,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/Coral_Harbour	CA	America/Panama		America/Atikokan	SA Pacific Standard Time		cayzs	America_Eastern 0 253402300740	
+America/Cordoba	AR	America/Argentina/Cordoba		America/Argentina/Cordoba	Argentina Standard Time		arcor	Argentina 0 667965600;Argentina 687931200 253402300740	
+America/Costa_Rica	CR				Central America Standard Time	1	crsjo	America_Central 0 253402300740	-20173,0 -21600,0 -21600,3600
+America/Creston	CA	America/Phoenix			US Mountain Standard Time		cacfq	America_Mountain 0 253402300740	
+America/Cuiaba	BR				Central Brazilian Standard Time		brcgb	Amazon 0 253402300740	-13460,0 -14400,0 -14400,3600
+America/Curacao	CW	America/Puerto_Rico			SA Western Standard Time	1	ancur	Atlantic 0 253402300740	
+America/Danmarkshavn	GL				Greenwich Standard Time		gldkshvn	Greenland_Western 0 820465200;GMT 820465200 253402300740	-4480,0 -10800,0 -10800,3600 0,0
+America/Dawson	CA				Yukon Standard Time		cayda	America_Pacific 120646800 1604214000;Yukon 1604214000 253402300740	-33460,0 -32400,0 -32400,3600 -32400,7200 -28800,0 -28800,3600 -25200,0
+America/Dawson_Creek	CA				US Mountain Standard Time		caydq	America_Pacific 0 84013200;America_Mountain 84013200 253402300740	-28856,0 -28800,0 -28800,3600 -25200,0
+America/Denver	US				Mountain Standard Time		usden	America_Mountain 0 253402300740	-25196,0 -25200,0 -25200,3600
+America/Detroit	US				Eastern Standard Time		usdet	America_Eastern 0 253402300740	-19931,0 -21600,0 -18000,0 -18000,3600
+America/Dominica	DM	America/Puerto_Rico			SA Western Standard Time	1	dmdom	Atlantic 0 253402300740	
+America/Edmonton	CA				Mountain Standard Time		caedm	America_Mountain 0 253402300740	-27232,0 -25200,0 -25200,3600
+America/Eirunepe	BR				SA Pacific Standard Time		brern	Acre 0 1214283600;Amazon 1214283600 1384056000;Acre 1384056000 253402300740	-16768,0 -18000,0 -18000,3600 -14400,0
+America/El_Salvador	SV				Central America Standard Time	1	svsal	America_Central 0 253402300740	-21408,0 -21600,0 -21600,3600
+America/Ensenada	MX	America/Tijuana	America/Tijuana		Pacific Standard Time (Mexico)		mxtij	America_Pacific 0 253402300740	
+America/Fort_Nelson	CA				US Mountain Standard Time		cafne	America_Pacific 0 1425808800;America_Mountain 1425808800 253402300740	-29447,0 -28800,0 -28800,3600 -25200,0
+America/Fort_Wayne	US	America/Indiana/Indianapolis	America/Indianapolis	America/Indiana/Indianapolis	US Eastern Standard Time		usind	America_Eastern 0 253402300740	
+America/Fortaleza	BR				SA Eastern Standard Time		brfor	Brasilia 0 253402300740	-9240,0 -10800,0 -10800,3600
+America/Glace_Bay	CA				Atlantic Standard Time		caglb	Atlantic 0 253402300740	-14388,0 -14400,0 -14400,3600
+America/Godthab	GL	America/Nuuk		America/Nuuk	Greenland Standard Time		glgoh	Greenland_Western 0 253402300740	
+America/Goose_Bay	CA				Atlantic Standard Time		cagoo	Atlantic 0 576043260;Goose_Bay 576043260 594180060;Atlantic 594180060 253402300740	-14500,0 -14400,0 -14400,3600 -14400,7200 -12652,0 -12652,3600 -12600,0 -12600,3600
+America/Grand_Turk	TC				Turks And Caicos Standard Time	1	tcgdt	America_Eastern 0 1425798000;Atlantic 1425798000 1520751600;America_Eastern 1520751600 253402300740	-17072,0 -18430,0 -18000,0 -18000,3600 -14400,0
+America/Grenada	GD	America/Puerto_Rico			SA Western Standard Time	1	gdgnd	Atlantic 0 253402300740	
+America/Guadeloupe	GP	America/Puerto_Rico			SA Western Standard Time	1	gpbbr	Atlantic 0 253402300740	
+America/Guatemala	GT				Central America Standard Time	1	gtgua	America_Central 0 253402300740	-21724,0 -21600,0 -21600,3600
+America/Guayaquil	EC				SA Pacific Standard Time	1	ecgye	Ecuador 0 253402300740	-19160,0 -18840,0 -18000,0 -18000,3600
+America/Guyana	GY				SA Western Standard Time	1	gygeo	Guyana 0 253402300740	-13959,0 -14400,0 -13500,0 -10800,0
+America/Halifax	CA				Atlantic Standard Time		cahal	Atlantic 0 253402300740	-15264,0 -14400,0 -14400,3600
+America/Havana	CU				Cuba Standard Time	1	cuhav	Cuba 0 253402300740	-19768,0 -19776,0 -18000,0 -18000,3600
+America/Hermosillo	MX				US Mountain Standard Time		mxhmo	America_Pacific 0 28800;Mexico_Pacific 28800 253402300740	-26632,0 -28800,0 -25200,0 -25200,3600 -21600,0
+America/Indiana/Indianapolis	US		America/Indianapolis	America/Indiana/Indianapolis	US Eastern Standard Time		usind	America_Eastern 0 253402300740	-20678,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Indiana/Knox	US				Central Standard Time		usknx	America_Central 0 688546800;America_Eastern 688546800 1143961200;America_Central 1143961200 253402300740	-20790,0 -21600,0 -21600,3600 -18000,0
+America/Indiana/Marengo	US				US Eastern Standard Time		usaeg	America_Eastern 0 126687600;America_Central 126687600 152089200;America_Eastern 152089200 253402300740	-20723,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Indiana/Petersburg	US				Eastern Standard Time		uswsq	America_Central 0 247042800;America_Eastern 247042800 1143961200;America_Central 1143961200 1194159600;America_Eastern 1194159600 253402300740	-20947,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Indiana/Tell_City	US				Central Standard Time		ustel	America_Eastern 0 1143961200;America_Central 1143961200 253402300740	-20823,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Indiana/Vevay	US				US Eastern Standard Time		usinvev	America_Eastern 0 253402300740	-20416,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Indiana/Vincennes	US				Eastern Standard Time		usoea	America_Eastern 0 1143961200;America_Central 1143961200 1194159600;America_Eastern 1194159600 253402300740	-21007,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Indiana/Winamac	US				Eastern Standard Time		uswlz	America_Eastern 0 1143961200;America_Central 1143961200 1173600000;America_Eastern 1173600000 253402300740	-20785,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Indianapolis	US	America/Indiana/Indianapolis		America/Indiana/Indianapolis	US Eastern Standard Time		usind	America_Eastern 0 253402300740	
+America/Inuvik	CA				Mountain Standard Time		cayev	America_Pacific 0 294228000;America_Mountain 294228000 253402300740	0,0 -28800,0 -28800,3600 -25200,0 -25200,3600
+America/Iqaluit	CA				Eastern Standard Time		caiql	America_Eastern 0 941349600;America_Central 941349600 972802800;America_Eastern 972802800 253402300740	0,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Jamaica	JM				SA Pacific Standard Time	1	jmkin	America_Eastern 0 253402300740	-18430,0 -18000,0 -18000,3600
+America/Jujuy	AR	America/Argentina/Jujuy		America/Argentina/Jujuy	Argentina Standard Time		arjuj	Argentina 0 636516000;Argentina 686721600 253402300740	
+America/Juneau	US				Alaskan Standard Time		usjnu	America_Pacific 0 325677600;America_Pacific 341402400 436352400;Alaska 439030800 253402300740	54139,0 -32400,0 -32400,3600 -32261,0 -28800,0 -28800,3600
+America/Kentucky/Louisville	US		America/Louisville	America/Kentucky/Louisville	Eastern Standard Time		uslui	America_Eastern 0 126687600;America_Central 126687600 152089200;America_Eastern 152089200 253402300740	-20582,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Kentucky/Monticello	US				Eastern Standard Time		usmoc	America_Central 0 972802800;America_Eastern 972802800 253402300740	-20364,0 -21600,0 -21600,3600 -18000,0 -18000,3600
+America/Knox_IN	US	America/Indiana/Knox	America/Indiana/Knox		Central Standard Time		usknx	America_Central 0 688546800;America_Eastern 688546800 1143961200;America_Central 1143961200 253402300740	
+America/Kralendijk	BQ	America/Puerto_Rico			SA Western Standard Time	1	bqkra	Atlantic 0 253402300740	
+America/La_Paz	BO				SA Western Standard Time	1	bolpb	Bolivia 0 253402300740	-16356,0 -16356,3600 -14400,0
+America/Lima	PE				SA Pacific Standard Time	1	pelim	Peru 0 253402300740	-18492,0 -18516,0 -18000,0 -18000,3600
+America/Los_Angeles	US				Pacific Standard Time		uslax	America_Pacific 0 253402300740	-28378,0 -28800,0 -28800,3600
+America/Louisville	US	America/Kentucky/Louisville		America/Kentucky/Louisville	Eastern Standard Time		uslui	America_Eastern 0 126687600;America_Central 126687600 152089200;America_Eastern 152089200 253402300740	
+America/Lower_Princes	SX	America/Puerto_Rico			SA Western Standard Time	1	sxphi	Atlantic 0 253402300740	
+America/Maceio	BR				SA Eastern Standard Time		brmcz	Brasilia 0 253402300740	-8572,0 -10800,0 -10800,3600
+America/Managua	NI				Central America Standard Time	1	nimga	America_Central 0 105084000;America_Eastern 105084000 161758800;America_Central 161758800 694260000;America_Eastern 694260000 717310800;America_Central 717310800 725868000;America_Eastern 725868000 852094800;America_Central 852094800 253402300740	-20708,0 -21600,0 -21600,3600 -20712,0 -18000,0
+America/Manaus	BR				SA Western Standard Time		brmao	Amazon 0 253402300740	-14404,0 -14400,0 -14400,3600
+America/Marigot	MF	America/Puerto_Rico			SA Western Standard Time	1	gpmsb	Atlantic 0 253402300740	
+America/Martinique	MQ				SA Western Standard Time	1	mqfdf	Atlantic 0 253402300740	-14660,0 -14400,0 -14400,3600
+America/Matamoros	MX				Central Standard Time		mxmam	America_Central 0 253402300740	-23400,0 -21600,0 -21600,3600
+America/Mazatlan	MX				Mountain Standard Time (Mexico)		mxmzt	America_Pacific 0 28800;Mexico_Pacific 28800 253402300740	-25540,0 -28800,0 -25200,0 -25200,3600 -21600,0
+America/Mendoza	AR	America/Argentina/Mendoza		America/Argentina/Mendoza	Argentina Standard Time		armdz	Argentina 0 636516000;Argentina 719380800 1085281200;Argentina 1096171200 253402300740	
+America/Menominee	US				Central Standard Time		usmnm	America_Eastern 0 104914800;America_Central 104914800 253402300740	-21027,0 -21600,0 -21600,3600 -18000,0
+America/Merida	MX				Central Standard Time (Mexico)		mxmid	America_Central 0 377935200;America_Eastern 377935200 407653200;America_Central 407653200 253402300740	-21508,0 -21600,0 -21600,3600 -18000,0
+America/Metlakatla	US				Alaskan Standard Time		usmtm	America_Pacific 0 1446372000;Alaska 1446372000 1541325600;America_Pacific 1541325600 1547978400;Alaska 1547978400 253402300740	54822,0 -32400,0 -32400,3600 -31578,0 -28800,0 -28800,3600
+America/Mexico_City	MX				Central Standard Time (Mexico)		mxmex	America_Central 0 253402300740	-23796,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/Miquelon	PM				Saint Pierre Standard Time	1	pmmqc	Atlantic 0 326001600;Pierre_Miquelon 326001600 253402300740	-13480,0 -14400,0 -10800,0 -10800,3600
+America/Moncton	CA				Atlantic Standard Time		camon	Atlantic 0 253402300740	-15548,0 -18000,0 -14400,0 -14400,3600
+America/Monterrey	MX				Central Standard Time (Mexico)		mxmty	America_Central 0 253402300740	-24076,0 -21600,0 -21600,3600
+America/Montevideo	UY				Montevideo Standard Time	1	uymvd	Uruguay 0 253402300740	-13491,0 -14400,0 -12600,0 -12600,1800 -10800,0 -10800,1800 -10800,3600 -10800,5400
+America/Montreal	CA	America/Toronto	America/Toronto		Eastern Standard Time		cator	America_Eastern 0 253402300740	
+America/Montserrat	MS	America/Puerto_Rico			SA Western Standard Time	1	msmni	Atlantic 0 253402300740	
+America/Nassau	BS	America/Toronto			Eastern Standard Time	1	bsnas	America_Eastern 0 253402300740	
+America/New_York	US				Eastern Standard Time		usnyc	America_Eastern 0 253402300740	-17762,0 -18000,0 -18000,3600
+America/Nipigon	CA	America/Toronto	America/Toronto		Eastern Standard Time		cator	America_Eastern 0 253402300740	
+America/Nome	US				Alaskan Standard Time		usome	Bering 0 436363200;Alaska 439030800 253402300740	46702,0 -39698,0 -39600,0 -39600,3600 -32400,0 -32400,3600
+America/Noronha	BR				UTC-02		brfen	Noronha 0 253402300740	-7780,0 -7200,0 -7200,3600
+America/North_Dakota/Beulah	US				Central Standard Time		usxul	America_Mountain 0 1289116800;America_Central 1289116800 253402300740	-24427,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/North_Dakota/Center	US				Central Standard Time		usndcnt	America_Mountain 0 720000000;America_Central 720000000 253402300740	-24312,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/North_Dakota/New_Salem	US				Central Standard Time		usndnsl	America_Mountain 0 1067155200;America_Central 1067155200 253402300740	-24339,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/Nuuk	GL		America/Godthab	America/Nuuk	Greenland Standard Time		glgoh	Greenland_Western 0 253402300740	-12416,0 -10800,0 -10800,3600 -7200,0 -7200,3600
+America/Ojinaga	MX				Central Standard Time		mxoji	America_Central 0 891766800;America_Mountain 891766800 1667116800;America_Central 1667116800 253402300740	-25060,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+America/Panama	PA				SA Pacific Standard Time	1	papty	America_Eastern 0 253402300740	-19088,0 -19176,0 -18000,0
+America/Pangnirtung	CA	America/Iqaluit	America/Iqaluit		Eastern Standard Time		caiql	America_Eastern 0 941349600;America_Central 941349600 972802800;America_Eastern 972802800 253402300740	
+America/Paramaribo	SR				SA Eastern Standard Time	1	srpbm	Dutch_Guiana 0 185686200;Suriname 185686200 253402300740	-13240,0 -13252,0 -13236,0 -12600,0 -10800,0
+America/Phoenix	US				US Mountain Standard Time		usphx	America_Mountain 0 253402300740	-26898,0 -25200,0 -25200,3600
+America/Port-au-Prince	HT				Haiti Standard Time	1	htpap	America_Eastern 0 253402300740	-17360,0 -18000,0 -18000,3600 -17340,0
+America/Port_of_Spain	TT	America/Puerto_Rico			SA Western Standard Time	1	ttpos	Atlantic 0 253402300740	
+America/Porto_Acre	BR	America/Rio_Branco	America/Rio_Branco		SA Pacific Standard Time		brrbr	Acre 0 1214283600;Amazon 1214283600 1384056000;Acre 1384056000 253402300740	
+America/Porto_Velho	BR				SA Western Standard Time		brpvh	Amazon 0 253402300740	-15336,0 -14400,0 -14400,3600
+America/Puerto_Rico	PR				SA Western Standard Time	1	prsju	Atlantic 0 253402300740	-15865,0 -14400,0 -14400,3600
+America/Punta_Arenas	CL				Magallanes Standard Time		clpuq	Chile 0 1480806000	-17020,0 -18000,0 -18000,3600 -16965,0 -14400,0 -14400,3600 -10800,0
+America/Rainy_River	CA	America/Winnipeg	America/Winnipeg		Central Standard Time		cawnp	America_Central 0 253402300740	
+America/Rankin_Inlet	CA				Central Standard Time		cayek	America_Central 0 972802800;America_Eastern 972802800 986112000;America_Central 986112000 253402300740	0,0 -21600,0 -21600,3600 -18000,0
+America/Recife	BR				SA Eastern Standard Time		brrec	Brasilia 0 253402300740	-8376,0 -10800,0 -10800,3600
+America/Regina	CA				Canada Central Standard Time		careg	America_Central 0 253402300740	-25116,0 -25200,0 -25200,3600 -21600,0
+America/Resolute	CA				Central Standard Time		careb	America_Central 0 972802800;America_Eastern 972802800 986112000;America_Central 986112000 1162105200;America_Eastern 1162105200 1173600000;America_Central 1173600000 253402300740	0,0 -21600,0 -21600,3600 -18000,0
+America/Rio_Branco	BR				SA Pacific Standard Time		brrbr	Acre 0 1214283600;Amazon 1214283600 1384056000;Acre 1384056000 253402300740	-16272,0 -18000,0 -18000,3600 -14400,0
+America/Rosario	AR	America/Argentina/Cordoba	America/Cordoba	America/Argentina/Cordoba	Argentina Standard Time		arcor	Argentina 0 667965600;Argentina 687931200 253402300740	
+America/Santa_Isabel	MX	America/Tijuana	America/Tijuana		Pacific Standard Time (Mexico)		mxtij	America_Pacific 0 253402300740	
+America/Santarem	BR				SA Eastern Standard Time		brstm	Amazon 0 1214280000;Brasilia 1214280000 253402300740	-13128,0 -14400,0 -14400,3600 -10800,0
+America/Santiago	CL				Pacific SA Standard Time	1	clscl	Chile 0 253402300740	-16965,0 -18000,0 -18000,3600 -14400,0 -14400,3600
+America/Santo_Domingo	DO				SA Western Standard Time	1	dosdq	Dominican 0 152082000;Atlantic 152082000 972799200;America_Eastern 972799200 975823200;Atlantic 975823200 253402300740	-16776,0 -18000,0 -18000,1800 -18000,3600 -16800,0 -14400,0
+America/Sao_Paulo	BR				E. South America Standard Time		brsao	Brasilia 0 253402300740	-11188,0 -10800,0 -10800,3600
+America/Scoresbysund	GL				Azores Standard Time		globy	Greenland_Central 0 354679200;Greenland_Eastern 354679200 253402300740	-5272,0 -7200,0 -7200,3600 -3600,0 -3600,3600
+America/Shiprock	US	America/Denver	America/Denver		Mountain Standard Time		usden	America_Mountain 0 253402300740	
+America/Sitka	US				Alaskan Standard Time		ussit	America_Pacific 0 436352400;Alaska 439030800 253402300740	53927,0 -32473,0 -32400,0 -32400,3600 -28800,0 -28800,3600
+America/St_Barthelemy	BL	America/Puerto_Rico			SA Western Standard Time	1	gpsbh	Atlantic 0 253402300740	
+America/St_Johns	CA				Newfoundland Standard Time		casjf	Newfoundland 0 253402300740	-12652,0 -12652,3600 -12600,0 -12600,3600 -12600,7200
+America/St_Kitts	KN	America/Puerto_Rico			SA Western Standard Time	1	knbas	Atlantic 0 253402300740	
+America/St_Lucia	LC	America/Puerto_Rico			SA Western Standard Time	1	lccas	Atlantic 0 253402300740	
+America/St_Thomas	VI	America/Puerto_Rico			SA Western Standard Time	1	vistt	Atlantic 0 253402300740	
+America/St_Vincent	VC	America/Puerto_Rico			SA Western Standard Time	1	vcsvd	Atlantic 0 253402300740	
+America/Swift_Current	CA				Canada Central Standard Time		cayyn	America_Mountain 0 73472400;America_Central 73472400 253402300740	-25880,0 -25200,0 -25200,3600 -21600,0
+America/Tegucigalpa	HN				Central America Standard Time	1	hntgu	America_Central 0 253402300740	-20932,0 -21600,0 -21600,3600
+America/Thule	GL				Atlantic Standard Time		glthu	Atlantic 0 253402300740	-16508,0 -14400,0 -14400,3600
+America/Thunder_Bay	CA	America/Toronto	America/Toronto		Eastern Standard Time		cator	America_Eastern 0 253402300740	
+America/Tijuana	MX				Pacific Standard Time (Mexico)		mxtij	America_Pacific 0 253402300740	-28084,0 -28800,0 -28800,3600 -25200,0
+America/Toronto	CA				Eastern Standard Time		cator	America_Eastern 0 253402300740	-19052,0 -18000,0 -18000,3600
+America/Tortola	VG	America/Puerto_Rico			SA Western Standard Time	1	vgtov	Atlantic 0 253402300740	
+America/Vancouver	CA				Pacific Standard Time		cavan	America_Pacific 0 253402300740	-29548,0 -28800,0 -28800,3600
+America/Virgin	VI	America/Puerto_Rico	America/St_Thomas		SA Western Standard Time	1	vistt	Atlantic 0 253402300740	
+America/Whitehorse	CA				Yukon Standard Time		cayxy	America_Pacific 0 1604214000;Yukon 1604214000 253402300740	-32412,0 -32400,0 -32400,3600 -32400,7200 -28800,0 -28800,3600 -25200,0
+America/Winnipeg	CA				Central Standard Time		cawnp	America_Central 0 253402300740	-23316,0 -21600,0 -21600,3600
+America/Yakutat	US				Alaskan Standard Time		usyak	Alaska 439030800 253402300740	52865,0 -33535,0 -32400,0 -32400,3600
+America/Yellowknife	CA	America/Edmonton	America/Edmonton		Mountain Standard Time		caedm	America_Mountain 0 253402300740	
+Antarctica/Casey	AQ				Central Pacific Standard Time		aqcas	Australia_Western 0 1255802400;Casey 1255802400 1267714800;Australia_Western 1267714800 1319738400;Casey 1319738400 1329843600;Australia_Western 1329843600 1477065600;Casey 1477065600 1520701200;Australia_Western 1520701200 1538856000;Casey 1538856000 1552752000;Australia_Western 1552752000 1570129200;Casey 1570129200 1583596800;Australia_Western 1583596800 1601740860;Casey 1601740860 253402300740	0,0 28800,0 39600,0
+Antarctica/Davis	AQ				SE Asia Standard Time		aqdav	Davis 0 253402300740	0,0 18000,0 25200,0
+Antarctica/DumontDUrville	AQ	Pacific/Port_Moresby			West Pacific Standard Time		aqddu	DumontDUrville 0 253402300740	
+Antarctica/Macquarie	AU				Tasmania Standard Time		aumqi	Australia_Eastern 0 253402300740	0,0 36000,0 36000,3600
+Antarctica/Mawson	AQ				West Asia Standard Time		aqmaw	Mawson 0 253402300740	0,0 18000,0 21600,0
+Antarctica/McMurdo	AQ	Pacific/Auckland			New Zealand Standard Time		aqmcm	New_Zealand 0 253402300740	
+Antarctica/Palmer	AQ				SA Eastern Standard Time		aqplm	Argentina 0 389070000;Chile 389070000 1480806000	0,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+Antarctica/Rothera	AQ				SA Eastern Standard Time		aqrot	Rothera 0 253402300740	0,0 -10800,0
+Antarctica/South_Pole	AQ	Pacific/Auckland	Pacific/Auckland		New Zealand Standard Time	1	nzakl	New_Zealand 0 253402300740	
+Antarctica/Syowa	AQ	Asia/Riyadh			E. Africa Standard Time		aqsyw	Syowa 0 253402300740	
+Antarctica/Troll	AQ						aqtrl	GMT 0 253402300740	0,0 0,7200
+Antarctica/Vostok	AQ	Asia/Urumqi			Central Asia Standard Time		aqvos	Vostok 0 253402300740	
+Arctic/Longyearbyen	SJ	Europe/Berlin			W. Europe Standard Time	1	sjlyr	Europe_Central 0 253402300740	
+Asia/Aden	YE	Asia/Riyadh			Arab Standard Time	1	yeade	Arabian 0 253402300740	
+Asia/Almaty	KZ				Central Asia Standard Time		kzala	Almaty 0 1099166400;Kazakhstan_Eastern 1099166400 253402300740	18468,0 18000,0 18000,3600 21600,0 21600,3600
+Asia/Amman	JO				Jordan Standard Time	1	joamm	Europe_Eastern 0 1666908000	8624,0 7200,0 7200,3600 10800,0
+Asia/Anadyr	RU				Russia Time Zone 11		rudyr	Anadyr 0 1269698400;Magadan 1269698400 1414245600;Anadyr 1414245600 253402300740	42596,0 39600,0 39600,3600 43200,0 43200,3600 46800,0 46800,3600
+Asia/Aqtau	KZ				West Asia Standard Time		kzaau	Shevchenko 0 692823600;Aqtau 692823600 1099173600;Kazakhstan_Western 1099173600 253402300740	12064,0 14400,0 14400,3600 18000,0 18000,3600 21600,0
+Asia/Aqtobe	KZ				West Asia Standard Time		kzakx	Aktyubinsk 0 692823600;Aqtobe 692823600 1099170000;Kazakhstan_Western 1099170000 253402300740	13720,0 14400,0 14400,3600 18000,0 18000,3600 21600,0
+Asia/Ashgabat	TM				West Asia Standard Time	1	tmasb	Ashkhabad 0 688507200;Turkmenistan 688507200 253402300740	14012,0 14400,0 14400,3600 18000,0 18000,3600
+Asia/Ashkhabad	TM	Asia/Ashgabat	Asia/Ashgabat		West Asia Standard Time	1	tmasb	Ashkhabad 0 688507200;Turkmenistan 688507200 253402300740	
+Asia/Atyrau	KZ				West Asia Standard Time		kzguw	Kazakhstan_Western 1099173600 253402300740	12464,0 10800,0 14400,0 14400,3600 18000,0 18000,3600 21600,0
+Asia/Baghdad	IQ				Arabic Standard Time	1	iqbgw	Arabian 0 253402300740	10660,0 10656,0 10800,0 10800,3600
+Asia/Bahrain	BH	Asia/Qatar			Arab Standard Time	1	bhbah	Gulf 0 76190400;Arabian 76190400 253402300740	
+Asia/Baku	AZ				Azerbaijan Standard Time	1	azbak	Baku 0 683496000;Azerbaijan 683496000 253402300740	11964,0 10800,0 10800,3600 14400,0 14400,3600
+Asia/Bangkok	TH				SE Asia Standard Time	1	thbkk	Indochina 0 253402300740	24124,0 25200,0
+Asia/Barnaul	RU				Altai Standard Time		rubax		20100,0 21600,0 21600,3600 25200,0 25200,3600
+Asia/Beirut	LB				Middle East Standard Time	1	lbbey	Europe_Eastern 0 253402300740	8520,0 7200,0 7200,3600
+Asia/Bishkek	KG				Central Asia Standard Time	1	kgfru	Frunze 0 683582400;Kyrgystan 683582400 253402300740	17904,0 18000,0 18000,3600 21600,0 21600,3600
+Asia/Brunei	BN	Asia/Kuching			Singapore Standard Time	1	bnbwn	Brunei 0 253402300740	
+Asia/Calcutta	IN	Asia/Kolkata		Asia/Kolkata	India Standard Time	1	inccu	India 0 253402300740	
+Asia/Chita	RU				Transbaikal Standard Time		ruchita	Yakutsk 0 1414252800;Irkutsk 1414252800 1459015200;Yakutsk 1459015200 253402300740	27232,0 28800,0 28800,3600 32400,0 32400,3600 36000,0
+Asia/Choibalsan	MN				Ulaanbaatar Standard Time		mncoq	Mongolia 0 417974400;Choibalsan 417974400 1206889200;Mongolia 1206889200 253402300740	27480,0 25200,0 28800,0 28800,3600 32400,0 32400,3600
+Asia/Chongqing	CN	Asia/Shanghai	Asia/Shanghai		China Standard Time	1	cnsha	China 0 253402300740	
+Asia/Chungking	CN	Asia/Shanghai	Asia/Shanghai		China Standard Time	1	cnsha	China 0 253402300740	
+Asia/Colombo	LK				Sri Lanka Standard Time	1	lkcmb	India 0 832962600;Lanka 832962600 1145039400;India 1145039400 253402300740	19164,0 19172,0 19800,0 19800,1800 19800,3600 21600,0 23400,0
+Asia/Dacca	BD	Asia/Dhaka	Asia/Dhaka		Bangladesh Standard Time	1	bddac	Dacca 0 38772000;Bangladesh 38772000 253402300740	
+Asia/Damascus	SY				Syria Standard Time	1	sydam	Europe_Eastern 0 1666904400	8712,0 7200,0 7200,3600 10800,0
+Asia/Dhaka	BD				Bangladesh Standard Time	1	bddac	Dacca 0 38772000;Bangladesh 38772000 253402300740	21700,0 19800,0 21200,0 21600,0 21600,3600 23400,0
+Asia/Dili	TL				Tokyo Standard Time	1	tldil	East_Timor 0 199897200;Indonesia_Central 199897200 969120000;East_Timor 969120000 253402300740	30140,0 28800,0 32400,0
+Asia/Dubai	AE				Arabian Standard Time	1	aedxb	Gulf 0 253402300740	13272,0 14400,0
+Asia/Dushanbe	TJ				West Asia Standard Time	1	tjdyu	Dushanbe 0 684363600;Tajikistan 684363600 253402300740	16512,0 18000,0 18000,3600 21600,0 21600,3600
+Asia/Famagusta	CY				GTB Standard Time		cyfmg	Europe_Eastern 0 1473282000	8148,0 7200,0 7200,3600 10800,0
+Asia/Gaza	PS				West Bank Standard Time		gazastrp	Israel 0 820447200;Europe_Eastern 820447200 253402300740	8272,0 7200,0 7200,3600
+Asia/Harbin	CN	Asia/Shanghai	Asia/Shanghai		China Standard Time	1	cnsha	China 0 253402300740	
+Asia/Hebron	PS				West Bank Standard Time		hebron	Israel 0 820447200;Europe_Eastern 820447200 253402300740	8423,0 7200,0 7200,3600
+Asia/Ho_Chi_Minh	VN		Asia/Saigon	Asia/Ho_Chi_Minh	SE Asia Standard Time	1	vnsgn	Indochina 171820800 253402300740	25590,0 25200,0 28800,0 32400,0
+Asia/Hong_Kong	HK				China Standard Time	1	hkhkg	Hong_Kong 0 253402300740	27402,0 28800,0 28800,1800 28800,3600 32400,0
+Asia/Hovd	MN				W. Mongolia Standard Time		mnhvd	Hovd 0 253402300740	21996,0 21600,0 25200,0 25200,3600
+Asia/Irkutsk	RU				North Asia East Standard Time		ruikt	Irkutsk 0 253402300740	25025,0 25200,0 25200,3600 28800,0 28800,3600 32400,0
+Asia/Istanbul	TR	Europe/Istanbul	Europe/Istanbul		Turkey Standard Time	1	trist	Europe_Eastern 0 267915600;Turkey 267915600 482792400;Europe_Eastern 482792400 1473195600;Turkey 1473195600 253402300740	
+Asia/Jakarta	ID				SE Asia Standard Time		idjkt	Indonesia_Western 0 253402300740	25632,0 25200,0 26400,0 27000,0 28800,0 32400,0
+Asia/Jayapura	ID				Tokyo Standard Time		iddjj	Indonesia_Eastern 0 253402300740	33768,0 32400,0 34200,0
+Asia/Jerusalem	IL				Israel Standard Time	1	jeruslm	Israel 0 253402300740	8454,0 7200,0 7200,3600 7200,7200 8440,0
+Asia/Kabul	AF				Afghanistan Standard Time	1	afkbl	Afghanistan 0 253402300740	16608,0 14400,0 16200,0
+Asia/Kamchatka	RU				Russia Time Zone 11		rupkc	Kamchatka 0 253402300740	38076,0 39600,0 39600,3600 43200,0 43200,3600
+Asia/Karachi	PK				Pakistan Standard Time	1	pkkhi	Karachi 0 38775600;Pakistan 38775600 253402300740	16092,0 18000,0 18000,3600 19800,0 19800,3600
+Asia/Kashgar	CN	Asia/Urumqi	Asia/Urumqi		Central Asia Standard Time		cnurc	Urumqi 0 253402300740	
+Asia/Kathmandu	NP		Asia/Katmandu	Asia/Kathmandu	Nepal Standard Time	1	npktm	Nepal 0 253402300740	20476,0 19800,0 20700,0
+Asia/Katmandu	NP	Asia/Kathmandu		Asia/Kathmandu	Nepal Standard Time	1	npktm	Nepal 0 253402300740	
+Asia/Khandyga	RU				Yakutsk Standard Time		rukhndg	Yakutsk 0 1072882800;Vladivostok 1072882800 1315832400;Yakutsk 1315832400 253402300740	32533,0 28800,0 28800,3600 32400,0 32400,3600 36000,0 36000,3600 39600,0
+Asia/Kolkata	IN		Asia/Calcutta	Asia/Kolkata	India Standard Time	1	inccu	India 0 253402300740	21208,0 19270,0 19800,0 19800,3600 21200,0
+Asia/Krasnoyarsk	RU				North Asia Standard Time		rukra	Krasnoyarsk 0 253402300740	22286,0 21600,0 21600,3600 25200,0 25200,3600 28800,0
+Asia/Kuala_Lumpur	MY	Asia/Singapore			Singapore Standard Time	1	mykul	Malaya 0 378664200;Malaysia 378664200 253402300740	
+Asia/Kuching	MY				Singapore Standard Time		mykch	Borneo 0 378662400;Malaysia 378662400 253402300740	26480,0 27000,0 28800,0 28800,1200 32400,0
+Asia/Kuwait	KW	Asia/Riyadh			Arab Standard Time	1	kwkwi	Arabian 0 253402300740	
+Asia/Macao	MO	Asia/Macau	Asia/Macau		China Standard Time	1	momfm	Macau 0 945619200;China 945619200 253402300740	
+Asia/Macau	MO				China Standard Time	1	momfm	Macau 0 945619200;China 945619200 253402300740	27250,0 28800,0 28800,3600 32400,0 32400,3600
+Asia/Magadan	RU				Magadan Standard Time		rugdx	Magadan 0 253402300740	36192,0 36000,0 36000,3600 39600,0 39600,3600 43200,0
+Asia/Makassar	ID				Singapore Standard Time		idmak	Indonesia_Central 0 253402300740	28656,0 28800,0 32400,0
+Asia/Manila	PH				Singapore Standard Time	1	phmnl	Philippines 0 253402300740	-57360,0 28800,0 28800,3600 29040,0 32400,0
+Asia/Muscat	OM	Asia/Dubai			Arabian Standard Time	1	ommct	Gulf 0 253402300740	
+Asia/Nicosia	CY				GTB Standard Time		cynic	Europe_Eastern 0 253402300740	8008,0 7200,0 7200,3600
+Asia/Novokuznetsk	RU				North Asia Standard Time		runoz	Krasnoyarsk 0 1269716400;Novosibirsk 1269716400 1414263600;Krasnoyarsk 1414263600 253402300740	20928,0 21600,0 21600,3600 25200,0 25200,3600
+Asia/Novosibirsk	RU				N. Central Asia Standard Time		ruovb	Novosibirsk 0 253402300740	19900,0 21600,0 21600,3600 25200,0 25200,3600
+Asia/Omsk	RU				Omsk Standard Time		ruoms	Omsk 0 253402300740	17610,0 18000,0 18000,3600 21600,0 21600,3600 25200,0
+Asia/Oral	KZ				West Asia Standard Time		kzura	Uralsk 0 692827200;Oral 692827200 1099173600;Kazakhstan_Western 1099173600 253402300740	12324,0 10800,0 14400,0 14400,3600 18000,0 18000,3600 21600,0
+Asia/Phnom_Penh	KH	Asia/Bangkok			SE Asia Standard Time	1	khpnh	Indochina 0 253402300740	
+Asia/Pontianak	ID				SE Asia Standard Time		idpnk	Indonesia_Central 0 567964800;Indonesia_Western 567964800 253402300740	26240,0 25200,0 27000,0 28800,0 32400,0
+Asia/Pyongyang	KP				North Korea Standard Time	1	kpfnj	Korea 0 1439564400;Pyongyang 1439564400 1525446000;Korea 1525446000 253402300740	30180,0 30600,0 32400,0
+Asia/Qatar	QA				Arab Standard Time	1	qadoh	Gulf 0 76190400;Arabian 76190400 253402300740	12368,0 10800,0 14400,0
+Asia/Qostanay	KZ				Central Asia Standard Time		kzksn	Kazakhstan_Eastern 1099170000 253402300740	15268,0 14400,0 14400,3600 18000,0 18000,3600 21600,0
+Asia/Qyzylorda	KZ				Qyzylorda Standard Time		kzkzo	Kizilorda 0 692823600;Qyzylorda 692823600 1099170000;Kazakhstan_Eastern 1099170000 1545328800;Kazakhstan_Western 1545328800 253402300740	15712,0 14400,0 14400,3600 18000,0 18000,3600 21600,0
+Asia/Rangoon	MM	Asia/Yangon		Asia/Yangon	Myanmar Standard Time	1	mmrgn	Myanmar 0 253402300740	
+Asia/Riyadh	SA				Arab Standard Time	1	saruh	Arabian 0 253402300740	11212,0 10800,0
+Asia/Saigon	VN	Asia/Ho_Chi_Minh		Asia/Ho_Chi_Minh	SE Asia Standard Time	1	vnsgn	Indochina 171820800 253402300740	
+Asia/Sakhalin	RU				Sakhalin Standard Time		ruuus	Sakhalin 0 253402300740	34248,0 32400,0 36000,0 36000,3600 39600,0 39600,3600
+Asia/Samarkand	UZ				West Asia Standard Time		uzskd	Samarkand 0 370720800;Tashkent 370720800 386445600;Samarkand 386445600 683661600;Uzbekistan 683661600 253402300740	16073,0 14400,0 18000,0 18000,3600 21600,0
+Asia/Seoul	KR				Korea Standard Time	1	krsel	Korea 0 253402300740	30472,0 30600,0 30600,3600 32400,0 32400,3600
+Asia/Shanghai	CN				China Standard Time	1	cnsha	China 0 253402300740	29143,0 28800,0 28800,3600
+Asia/Singapore	SG				Singapore Standard Time	1	sgsin	Singapore 0 253402300740	24925,0 25200,0 25200,1200 26400,0 27000,0 28800,0 32400,0
+Asia/Srednekolymsk	RU				Russia Time Zone 10		rusred	Magadan 0 1414245600	36892,0 36000,0 36000,3600 39600,0 39600,3600 43200,0
+Asia/Taipei	TW				Taipei Standard Time	1	twtpe	Taipei 0 253402300740	29160,0 28800,0 28800,3600 32400,0
+Asia/Tashkent	UZ				West Asia Standard Time	1	uztas	Tashkent 0 683661600;Uzbekistan 683661600 253402300740	16631,0 18000,0 18000,3600 21600,0 21600,3600
+Asia/Tbilisi	GE				Georgian Standard Time	1	getbs	Tbilisi 0 671140800;Georgia 671140800 253402300740	10751,0 10800,0 10800,3600 14400,0 14400,3600
+Asia/Tehran	IR				Iran Standard Time	1	irthr	Iran 0 253402300740	12344,0 12600,0 12600,3600 14400,0 14400,3600
+Asia/Tel_Aviv	IL	Asia/Jerusalem	Asia/Jerusalem		Israel Standard Time	1	jeruslm	Israel 0 253402300740	
+Asia/Thimbu	BT	Asia/Thimphu	Asia/Thimphu		Bangladesh Standard Time	1	btthi	India 0 560025000;Bhutan 560025000 253402300740	
+Asia/Thimphu	BT				Bangladesh Standard Time	1	btthi	India 0 560025000;Bhutan 560025000 253402300740	21516,0 19800,0 21600,0
+Asia/Tokyo	JP				Tokyo Standard Time	1	jptyo	Japan 0 253402300740	33539,0 32400,0 32400,3600
+Asia/Tomsk	RU				Tomsk Standard Time		rutof		20391,0 21600,0 21600,3600 25200,0 25200,3600
+Asia/Ujung_Pandang	ID	Asia/Makassar	Asia/Makassar		Singapore Standard Time		idmak	Indonesia_Central 0 253402300740	
+Asia/Ulaanbaatar	MN				Ulaanbaatar Standard Time		mnuln	Mongolia 0 253402300740	25652,0 25200,0 28800,0 28800,3600
+Asia/Ulan_Bator	MN	Asia/Ulaanbaatar	Asia/Ulaanbaatar		Ulaanbaatar Standard Time		mnuln	Mongolia 0 253402300740	
+Asia/Urumqi	CN				Central Asia Standard Time		cnurc	Urumqi 0 253402300740	21020,0 21600,0
+Asia/Ust-Nera	RU				Vladivostok Standard Time		ruunera	Yakutsk 0 354898800;Magadan 354898800 1315828800;Vladivostok 1315828800 253402300740	34374,0 28800,0 32400,0 36000,0 36000,3600 39600,0 39600,3600 43200,0
+Asia/Vientiane	LA	Asia/Bangkok			SE Asia Standard Time	1	lavte	Indochina 0 253402300740	
+Asia/Vladivostok	RU				Vladivostok Standard Time		ruvvo	Vladivostok 0 253402300740	31651,0 32400,0 32400,3600 36000,0 36000,3600 39600,0
+Asia/Yakutsk	RU				Yakutsk Standard Time		ruyks	Yakutsk 0 253402300740	31138,0 28800,0 28800,3600 32400,0 32400,3600 36000,0
+Asia/Yangon	MM		Asia/Rangoon	Asia/Yangon	Myanmar Standard Time	1	mmrgn	Myanmar 0 253402300740	23087,0 23400,0 32400,0
+Asia/Yekaterinburg	RU				Ekaterinburg Standard Time		ruyek	Sverdlovsk 0 695772000;Yekaterinburg 695772000 253402300740	14553,0 13505,0 14400,0 14400,3600 18000,0 18000,3600 21600,0
+Asia/Yerevan	AM				Caucasus Standard Time	1	amevn	Yerevan 0 685569600;Armenia 685569600 253402300740	10680,0 10800,0 10800,3600 14400,0 14400,3600
+Atlantic/Azores	PT				Azores Standard Time		ptpdl	Azores 0 717559200;Europe_Western 717559200 733280400;Azores 733280400 253402300740	-6160,0 -7200,0 -7200,3600 -7200,7200 -6872,0 -3600,0 -3600,3600 0,0
+Atlantic/Bermuda	BM				Atlantic Standard Time	1	bmbda	Atlantic 0 253402300740	-15558,0 -15558,3600 -14400,0 -14400,3600
+Atlantic/Canary	ES				GMT Standard Time		eslpa	Europe_Western 0 253402300740	-3696,0 -3600,0 0,0 0,3600
+Atlantic/Cape_Verde	CV				Cape Verde Standard Time	1	cvrai	Cape_Verde 0 253402300740	-5644,0 -7200,0 -7200,3600 -3600,0
+Atlantic/Faeroe	FO	Atlantic/Faroe		Atlantic/Faroe	GMT Standard Time	1	fotho	Europe_Western 0 253402300740	
+Atlantic/Faroe	FO		Atlantic/Faeroe	Atlantic/Faroe	GMT Standard Time	1	fotho	Europe_Western 0 253402300740	-1624,0 0,0 0,3600
+Atlantic/Jan_Mayen	SJ	Europe/Berlin	Arctic/Longyearbyen		W. Europe Standard Time	1	sjlyr	Europe_Central 0 253402300740	
+Atlantic/Madeira	PT				GMT Standard Time		ptfnc	Europe_Western 0 253402300740	-4056,0 -3600,0 -3600,3600 -3600,7200 0,0 0,3600
+Atlantic/Reykjavik	IS	Africa/Abidjan			Greenwich Standard Time	1	isrey	GMT 0 253402300740	
+Atlantic/South_Georgia	GS				UTC-02	1	gsgrv	South_Georgia 0 253402300740	-8768,0 -7200,0
+Atlantic/St_Helena	SH	Africa/Abidjan			Greenwich Standard Time	1	shshn	GMT 0 253402300740	
+Atlantic/Stanley	FK				SA Eastern Standard Time	1	fkpsy	Falkland 0 253402300740	-13884,0 -14400,0 -14400,3600 -10800,0 -10800,3600
+Australia/ACT	AU	Australia/Sydney	Australia/Sydney		AUS Eastern Standard Time		ausyd	Australia_Eastern 0 253402300740	
+Australia/Adelaide	AU				Cen. Australia Standard Time		auadl	Australia_Central 0 253402300740	33260,0 32400,0 34200,0 34200,3600
+Australia/Brisbane	AU				E. Australia Standard Time		aubne	Australia_Eastern 0 253402300740	36728,0 36000,0 36000,3600
+Australia/Broken_Hill	AU				Cen. Australia Standard Time		aubhq	Australia_Central 0 253402300740	33948,0 32400,0 34200,0 34200,3600 36000,0
+Australia/Canberra	AU	Australia/Sydney	Australia/Sydney		AUS Eastern Standard Time		ausyd	Australia_Eastern 0 253402300740	
+Australia/Currie	AU	Australia/Hobart	Australia/Hobart		Tasmania Standard Time		auhba	Australia_Eastern 0 253402300740	
+Australia/Darwin	AU				AUS Central Standard Time		audrw	Australia_Central 0 253402300740	31400,0 32400,0 34200,0 34200,3600
+Australia/Eucla	AU				Aus Central W. Standard Time		aueuc	Australia_CentralWestern 0 253402300740	30928,0 31500,0 31500,3600
+Australia/Hobart	AU				Tasmania Standard Time		auhba	Australia_Eastern 0 253402300740	35356,0 36000,0 36000,3600
+Australia/LHI	AU	Australia/Lord_Howe	Australia/Lord_Howe		Lord Howe Standard Time		auldh	Australia_Eastern 0 352216800;Lord_Howe 352216800 253402300740	
+Australia/Lindeman	AU				E. Australia Standard Time		auldc	Australia_Eastern 0 253402300740	35756,0 36000,0 36000,3600
+Australia/Lord_Howe	AU				Lord Howe Standard Time		auldh	Australia_Eastern 0 352216800;Lord_Howe 352216800 253402300740	38180,0 36000,0 37800,0 37800,1800 37800,3600
+Australia/Melbourne	AU				AUS Eastern Standard Time		aumel	Australia_Eastern 0 253402300740	34792,0 36000,0 36000,3600
+Australia/NSW	AU	Australia/Sydney	Australia/Sydney		AUS Eastern Standard Time		ausyd	Australia_Eastern 0 253402300740	
+Australia/North	AU	Australia/Darwin	Australia/Darwin		AUS Central Standard Time		audrw	Australia_Central 0 253402300740	
+Australia/Perth	AU				W. Australia Standard Time		auper	Australia_Western 0 253402300740	27804,0 28800,0 28800,3600
+Australia/Queensland	AU	Australia/Brisbane	Australia/Brisbane		E. Australia Standard Time		aubne	Australia_Eastern 0 253402300740	
+Australia/South	AU	Australia/Adelaide	Australia/Adelaide		Cen. Australia Standard Time		auadl	Australia_Central 0 253402300740	
+Australia/Sydney	AU				AUS Eastern Standard Time		ausyd	Australia_Eastern 0 253402300740	36292,0 36000,0 36000,3600
+Australia/Tasmania	AU	Australia/Hobart	Australia/Hobart		Tasmania Standard Time		auhba	Australia_Eastern 0 253402300740	
+Australia/Victoria	AU	Australia/Melbourne	Australia/Melbourne		AUS Eastern Standard Time		aumel	Australia_Eastern 0 253402300740	
+Australia/West	AU	Australia/Perth	Australia/Perth		W. Australia Standard Time		auper	Australia_Western 0 253402300740	
+Australia/Yancowinna	AU	Australia/Broken_Hill	Australia/Broken_Hill		Cen. Australia Standard Time		aubhq	Australia_Central 0 253402300740	
+BET	BR	America/Sao_Paulo	America/Sao_Paulo		E. South America Standard Time		brsao	Brasilia 0 253402300740	
+BST	BD	Asia/Dhaka	Asia/Dhaka		Bangladesh Standard Time	1	bddac	Dacca 0 38772000;Bangladesh 38772000 253402300740	
+Brazil/Acre	BR	America/Rio_Branco	America/Rio_Branco		SA Pacific Standard Time		brrbr	Acre 0 1214283600;Amazon 1214283600 1384056000;Acre 1384056000 253402300740	
+Brazil/DeNoronha	BR	America/Noronha	America/Noronha		UTC-02		brfen	Noronha 0 253402300740	
+Brazil/East	BR	America/Sao_Paulo	America/Sao_Paulo		E. South America Standard Time		brsao	Brasilia 0 253402300740	
+Brazil/West	BR	America/Manaus	America/Manaus		SA Western Standard Time		brmao	Amazon 0 253402300740	
+CAT	MZ	Africa/Maputo	Africa/Maputo		South Africa Standard Time	1	mzmpm	Africa_Central 0 253402300740	
+CET	001								3600,0 3600,3600
+CNT	CA	America/St_Johns	America/St_Johns		Newfoundland Standard Time		casjf	Newfoundland 0 253402300740	
+CST	US	America/Chicago	America/Chicago		Central Standard Time		uschi	America_Central 0 253402300740	
+CST6CDT	001				Central Standard Time		cst6cdt	America_Central 0 253402300740	-21600,0 -21600,3600
+CTT	CN	Asia/Shanghai	Asia/Shanghai		China Standard Time	1	cnsha	China 0 253402300740	
+Canada/Atlantic	CA	America/Halifax	America/Halifax		Atlantic Standard Time		cahal	Atlantic 0 253402300740	
+Canada/Central	CA	America/Winnipeg	America/Winnipeg		Central Standard Time		cawnp	America_Central 0 253402300740	
+Canada/East-Saskatchewan	CA	America/Regina	America/Regina		Canada Central Standard Time		careg	America_Central 0 253402300740	
+Canada/Eastern	CA	America/Toronto	America/Toronto		Eastern Standard Time		cator	America_Eastern 0 253402300740	
+Canada/Mountain	CA	America/Edmonton	America/Edmonton		Mountain Standard Time		caedm	America_Mountain 0 253402300740	
+Canada/Newfoundland	CA	America/St_Johns	America/St_Johns		Newfoundland Standard Time		casjf	Newfoundland 0 253402300740	
+Canada/Pacific	CA	America/Vancouver	America/Vancouver		Pacific Standard Time		cavan	America_Pacific 0 253402300740	
+Canada/Saskatchewan	CA	America/Regina	America/Regina		Canada Central Standard Time		careg	America_Central 0 253402300740	
+Canada/Yukon	CA	America/Whitehorse	America/Whitehorse		Yukon Standard Time		cayxy	America_Pacific 0 1604214000;Yukon 1604214000 253402300740	
+Chile/Continental	CL	America/Santiago	America/Santiago		Pacific SA Standard Time	1	clscl	Chile 0 253402300740	
+Chile/EasterIsland	CL	Pacific/Easter	Pacific/Easter		Easter Island Standard Time		clipc	Easter 0 253402300740	
+Cuba	CU	America/Havana	America/Havana		Cuba Standard Time	1	cuhav	Cuba 0 253402300740	
+EAT	KE	Africa/Nairobi	Africa/Nairobi		E. Africa Standard Time	1	kenbo	Africa_Eastern 0 253402300740	
+ECT	FR	Europe/Paris	Europe/Paris		Romance Standard Time	1	frpar	Europe_Central 0 253402300740	
+EET	001								7200,0 7200,3600
+EST	001		Etc/GMT+5		SA Pacific Standard Time		utcw05		-18000,0
+EST5EDT	001				Eastern Standard Time		est5edt	America_Eastern 0 253402300740	-18000,0 -18000,3600
+Egypt	EG	Africa/Cairo	Africa/Cairo		Egypt Standard Time	1	egcai	Europe_Eastern 0 253402300740	
+Eire	IE	Europe/Dublin	Europe/Dublin		GMT Standard Time	1	iedub	Irish 0 57722400;GMT 57722400 253402300740	
+Etc/GMT	001				UTC		gmt	GMT 0 253402300740	0,0
+Etc/GMT+0	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+Etc/GMT+1	001				Cape Verde Standard Time		utcw01		-3600,0
+Etc/GMT+10	001				Hawaiian Standard Time		utcw10		-36000,0
+Etc/GMT+11	001				UTC-11		utcw11		-39600,0
+Etc/GMT+12	001				Dateline Standard Time		utcw12		-43200,0
+Etc/GMT+2	001				UTC-02		utcw02		-7200,0
+Etc/GMT+3	001				SA Eastern Standard Time		utcw03		-10800,0
+Etc/GMT+4	001				SA Western Standard Time		utcw04		-14400,0
+Etc/GMT+5	001				SA Pacific Standard Time		utcw05		-18000,0
+Etc/GMT+6	001				Central America Standard Time		utcw06		-21600,0
+Etc/GMT+7	001				US Mountain Standard Time		utcw07		-25200,0
+Etc/GMT+8	001				UTC-08		utcw08		-28800,0
+Etc/GMT+9	001				UTC-09		utcw09		-32400,0
+Etc/GMT-0	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+Etc/GMT-1	001				W. Central Africa Standard Time		utce01		3600,0
+Etc/GMT-10	001				West Pacific Standard Time		utce10		36000,0
+Etc/GMT-11	001				Central Pacific Standard Time		utce11		39600,0
+Etc/GMT-12	001				UTC+12		utce12		43200,0
+Etc/GMT-13	001				UTC+13		utce13		46800,0
+Etc/GMT-14	001				Line Islands Standard Time		utce14		50400,0
+Etc/GMT-2	001				South Africa Standard Time		utce02		7200,0
+Etc/GMT-3	001				E. Africa Standard Time		utce03		10800,0
+Etc/GMT-4	001				Arabian Standard Time		utce04		14400,0
+Etc/GMT-5	001				West Asia Standard Time		utce05		18000,0
+Etc/GMT-6	001				Central Asia Standard Time		utce06		21600,0
+Etc/GMT-7	001				SE Asia Standard Time		utce07		25200,0
+Etc/GMT-8	001				Singapore Standard Time		utce08		28800,0
+Etc/GMT-9	001				Tokyo Standard Time		utce09		32400,0
+Etc/GMT0	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+Etc/Greenwich	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+Etc/UCT	001	Etc/UTC	Etc/UTC		UTC		utc		
+Etc/UTC	001				UTC		utc		0,0
+Etc/Universal	001	Etc/UTC	Etc/UTC		UTC		utc		
+Etc/Unknown	001						unk		0,0
+Etc/Zulu	001	Etc/UTC	Etc/UTC		UTC		utc		
+Europe/Amsterdam	NL	Europe/Brussels			W. Europe Standard Time	1	nlams	Europe_Central 0 253402300740	
+Europe/Andorra	AD				W. Europe Standard Time	1	adalv	Europe_Central 0 253402300740	364,0 0,0 3600,0 3600,3600
+Europe/Astrakhan	RU				Astrakhan Standard Time		ruasf	Moscow 701820000 1459033200	11532,0 10800,0 10800,3600 14400,0 14400,3600
+Europe/Athens	GR				GTB Standard Time	1	grath	Europe_Eastern 0 253402300740	5692,0 3600,0 3600,3600 7200,0 7200,3600
+Europe/Belfast	GB	Europe/London	Europe/London		GMT Standard Time	1	gblon	British 0 57722400;GMT 57722400 253402300740	
+Europe/Belgrade	RS				Central Europe Standard Time	1	rsbeg	Europe_Central 0 253402300740	4920,0 3600,0 3600,3600
+Europe/Berlin	DE				W. Europe Standard Time	1	deber	Europe_Central 0 253402300740	3208,0 3600,0 3600,3600 3600,7200
+Europe/Bratislava	SK	Europe/Prague			Central Europe Standard Time	1	skbts	Europe_Central 0 253402300740	
+Europe/Brussels	BE				Romance Standard Time	1	bebru	Europe_Central 0 253402300740	1050,0 0,0 0,3600 3600,0 3600,3600
+Europe/Bucharest	RO				GTB Standard Time	1	robuh	Europe_Eastern 0 253402300740	6264,0 7200,0 7200,3600
+Europe/Budapest	HU				Central Europe Standard Time	1	hubud	Europe_Central 0 253402300740	4580,0 3600,0 3600,3600
+Europe/Busingen	DE	Europe/Zurich			W. Europe Standard Time		debsngn	Europe_Central 0 253402300740	
+Europe/Chisinau	MD				E. Europe Standard Time	1	mdkiv	Moscow 0 641941200;Europe_Eastern 641941200 253402300740	6920,0 3600,0 3600,3600 6264,0 6900,0 7200,0 7200,3600 10800,0 10800,3600
+Europe/Copenhagen	DK	Europe/Berlin			Romance Standard Time	1	dkcph	Europe_Central 0 253402300740	
+Europe/Dublin	IE				GMT Standard Time	1	iedub	Irish 0 57722400;GMT 57722400 253402300740	-1521,0 -1521,3600 0,0 0,3600 3600,0
+Europe/Gibraltar	GI				W. Europe Standard Time	1	gigib	Europe_Central 0 253402300740	-1284,0 0,0 0,3600 0,7200 3600,0 3600,3600
+Europe/Guernsey	GG	Europe/London			GMT Standard Time	1	gggci	British 0 57722400;GMT 57722400 253402300740	
+Europe/Helsinki	FI				FLE Standard Time	1	fihel	Europe_Eastern 0 253402300740	5989,0 7200,0 7200,3600
+Europe/Isle_of_Man	IM	Europe/London			GMT Standard Time	1	imdgs	British 0 57722400;GMT 57722400 253402300740	
+Europe/Istanbul	TR				Turkey Standard Time	1	trist	Europe_Eastern 0 267915600;Turkey 267915600 482792400;Europe_Eastern 482792400 1473195600;Turkey 1473195600 253402300740	6952,0 7016,0 7200,0 7200,3600 10800,0 10800,3600
+Europe/Jersey	JE	Europe/London			GMT Standard Time	1	jesth	British 0 57722400;GMT 57722400 253402300740	
+Europe/Kaliningrad	RU				Kaliningrad Standard Time		rukgd	Moscow 0 606870000;Europe_Eastern 606870000 1301184000;Europe_Further_Eastern 1301184000 1414278000;Europe_Eastern 1414278000 253402300740	4920,0 3600,0 3600,3600 7200,0 7200,3600 10800,0 10800,3600
+Europe/Kiev	UA	Europe/Kyiv		Europe/Kyiv	FLE Standard Time	1	uaiev	Moscow 0 646783200;Europe_Eastern 646783200 253402300740	
+Europe/Kirov	RU				Russian Standard Time		rukvx		11928,0 10800,0 10800,3600 14400,0 14400,3600
+Europe/Kyiv	UA		Europe/Kiev	Europe/Kyiv	FLE Standard Time	1	uaiev	Moscow 0 646783200;Europe_Eastern 646783200 253402300740	7324,0 3600,0 3600,3600 7200,0 7200,3600 10800,0 10800,3600
+Europe/Lisbon	PT				GMT Standard Time	1	ptlis	Europe_Central 0 212544000;Europe_Western 212544000 717555600;Europe_Central 717555600 828234000;Europe_Western 828234000 253402300740	-2205,0 0,0 0,3600 0,7200 3600,0 3600,3600
+Europe/Ljubljana	SI	Europe/Belgrade			Central Europe Standard Time	1	silju	Europe_Central 0 253402300740	
+Europe/London	GB				GMT Standard Time	1	gblon	British 0 57722400;GMT 57722400 253402300740	-75,0 0,0 0,3600 0,7200 3600,0
+Europe/Luxembourg	LU	Europe/Brussels			W. Europe Standard Time	1	lulux	Europe_Central 0 253402300740	
+Europe/Madrid	ES				Romance Standard Time	1	esmad	Europe_Central 0 253402300740	-884,0 0,0 0,3600 0,7200 3600,0 3600,3600
+Europe/Malta	MT				W. Europe Standard Time	1	mtmla	Europe_Central 0 253402300740	3484,0 3600,0 3600,3600
+Europe/Mariehamn	AX	Europe/Helsinki			FLE Standard Time	1	fimhq	Europe_Eastern 0 253402300740	
+Europe/Minsk	BY				Belarus Standard Time	1	bymsq	Moscow 0 670374000;Europe_Eastern 670374000 1301184000;Europe_Further_Eastern 1301184000 1414360800;Moscow 1414360800 253402300740	6616,0 3600,0 3600,3600 6600,0 7200,0 7200,3600 10800,0 10800,3600
+Europe/Monaco	MC	Europe/Paris			W. Europe Standard Time	1	mcmon	Europe_Central 0 253402300740	
+Europe/Moscow	RU				Russian Standard Time		rumow	Moscow 0 670374000;Europe_Eastern 670374000 695779200;Moscow 695779200 253402300740	9017,0 7200,0 7200,3600 9079,0 9079,3600 9079,7200 10800,0 10800,3600 10800,7200 14400,0
+Europe/Nicosia	CY	Asia/Nicosia	Asia/Nicosia		GTB Standard Time		cynic	Europe_Eastern 0 253402300740	
+Europe/Oslo	NO	Europe/Berlin			W. Europe Standard Time	1	noosl	Europe_Central 0 253402300740	
+Europe/Paris	FR				Romance Standard Time	1	frpar	Europe_Central 0 253402300740	561,0 0,0 0,3600 0,7200 3600,0 3600,3600
+Europe/Podgorica	ME	Europe/Belgrade			Central Europe Standard Time	1	metgd	Europe_Central 0 253402300740	
+Europe/Prague	CZ				Central Europe Standard Time	1	czprg	Europe_Central 0 253402300740	3464,0 0,0 3600,0 3600,3600
+Europe/Riga	LV				FLE Standard Time	1	lvrix	Moscow 0 606870000;Europe_Eastern 606870000 253402300740	5794,0 3600,0 3600,3600 5794,3600 7200,0 7200,3600 10800,0 10800,3600
+Europe/Rome	IT				W. Europe Standard Time	1	itrom	Europe_Central 0 253402300740	2996,0 3600,0 3600,3600
+Europe/Samara	RU				Russia Time Zone 3		rukuf	Kuybyshev 0 606866400;Moscow 606866400 670374000;Europe_Eastern 670374000 686102400;Samara 686102400 253402300740	12020,0 7200,3600 10800,0 10800,3600 14400,0 14400,3600
+Europe/San_Marino	SM	Europe/Rome			W. Europe Standard Time	1	smsai	Europe_Central 0 253402300740	
+Europe/Sarajevo	BA	Europe/Belgrade			Central European Standard Time	1	basjj	Europe_Central 0 253402300740	
+Europe/Saratov	RU				Saratov Standard Time		rurtw	Moscow 701820000 1480806000	11058,0 10800,0 10800,3600 14400,0 14400,3600
+Europe/Simferopol	UA				Russian Standard Time		uasip	Moscow 0 646786800;Europe_Eastern 646786800 767739600;Moscow 767739600 859683600;Europe_Eastern 859683600 1396137600;Moscow 1396137600 253402300740	8184,0 3600,0 3600,3600 7200,0 7200,3600 8160,0 10800,0 10800,3600 14400,0
+Europe/Skopje	MK	Europe/Belgrade			Central European Standard Time	1	mkskp	Europe_Central 0 253402300740	
+Europe/Sofia	BG				FLE Standard Time	1	bgsof	Europe_Eastern 0 253402300740	5596,0 3600,0 3600,3600 7016,0 7200,0 7200,3600
+Europe/Stockholm	SE	Europe/Berlin			W. Europe Standard Time	1	sesto	Europe_Central 0 253402300740	
+Europe/Tallinn	EE				FLE Standard Time	1	eetll	Moscow 0 606870000;Europe_Eastern 606870000 253402300740	5940,0 3600,0 3600,3600 7200,0 7200,3600 10800,0 10800,3600
+Europe/Tirane	AL				Central Europe Standard Time	1	altia	Europe_Central 0 253402300740	4760,0 3600,0 3600,3600
+Europe/Tiraspol	MD	Europe/Chisinau	Europe/Chisinau		E. Europe Standard Time	1	mdkiv	Moscow 0 641941200;Europe_Eastern 641941200 253402300740	
+Europe/Ulyanovsk	RU				Astrakhan Standard Time		ruuly	Moscow 695779200 1459033200	11616,0 7200,0 7200,3600 10800,0 10800,3600 14400,0 14400,3600
+Europe/Uzhgorod	UA	Europe/Kyiv	Europe/Kiev	Europe/Kyiv	FLE Standard Time	1	uaiev	Moscow 0 646783200;Europe_Eastern 646783200 253402300740	
+Europe/Vaduz	LI	Europe/Zurich			W. Europe Standard Time	1	livdz	Europe_Central 0 253402300740	
+Europe/Vatican	VA	Europe/Rome			W. Europe Standard Time	1	vavat	Europe_Central 0 253402300740	
+Europe/Vienna	AT				W. Europe Standard Time	1	atvie	Europe_Central 0 253402300740	3921,0 3600,0 3600,3600
+Europe/Vilnius	LT				FLE Standard Time	1	ltvno	Moscow 0 606870000;Europe_Eastern 606870000 891133200;Europe_Central 891133200 941331600;Europe_Eastern 941331600 253402300740	6076,0 3600,0 3600,3600 5040,0 5736,0 7200,0 7200,3600 10800,0 10800,3600
+Europe/Volgograd	RU				Volgograd Standard Time		ruvog	Volgograd 0 253402300740	10660,0 10800,0 10800,3600 14400,0 14400,3600
+Europe/Warsaw	PL				Central European Standard Time	1	plwaw	Europe_Central 0 253402300740	5040,0 3600,0 3600,3600 7200,0 7200,3600
+Europe/Zagreb	HR	Europe/Belgrade			Central European Standard Time	1	hrzag	Europe_Central 0 253402300740	
+Europe/Zaporozhye	UA	Europe/Kyiv	Europe/Kiev	Europe/Kyiv	FLE Standard Time	1	uaiev	Moscow 0 646783200;Europe_Eastern 646783200 253402300740	
+Europe/Zurich	CH				W. Europe Standard Time	1	chzrh	Europe_Central 0 253402300740	2048,0 1786,0 3600,0 3600,3600
+Factory	001								0,0
+GB	GB	Europe/London	Europe/London		GMT Standard Time	1	gblon	British 0 57722400;GMT 57722400 253402300740	
+GB-Eire	GB	Europe/London	Europe/London		GMT Standard Time	1	gblon	British 0 57722400;GMT 57722400 253402300740	
+GMT	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+GMT+0	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+GMT-0	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+GMT0	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+Greenwich	001	Etc/GMT	Etc/GMT		UTC		gmt	GMT 0 253402300740	
+HST	001		Etc/GMT+10		Hawaiian Standard Time		utcw10		-36000,0
+Hongkong	HK	Asia/Hong_Kong	Asia/Hong_Kong		China Standard Time	1	hkhkg	Hong_Kong 0 253402300740	
+IET	US	America/Indiana/Indianapolis	America/Indianapolis	America/Indiana/Indianapolis	US Eastern Standard Time		usind	America_Eastern 0 253402300740	
+IST	IN	Asia/Kolkata	Asia/Calcutta	Asia/Kolkata	India Standard Time	1	inccu	India 0 253402300740	
+Iceland	CI	Africa/Abidjan	Atlantic/Reykjavik		Greenwich Standard Time	1	isrey	GMT 0 253402300740	
+Indian/Antananarivo	MG	Africa/Nairobi			E. Africa Standard Time	1	mgtnr	Africa_Eastern 0 253402300740	
+Indian/Chagos	IO				Central Asia Standard Time	1	iodga	Indian_Ocean 0 253402300740	17380,0 18000,0 21600,0
+Indian/Christmas	CX	Asia/Bangkok			SE Asia Standard Time	1	cxxch	Christmas 0 253402300740	
+Indian/Cocos	CC	Asia/Yangon			Myanmar Standard Time	1	cccck	Cocos 0 253402300740	
+Indian/Comoro	KM	Africa/Nairobi			E. Africa Standard Time	1	kmyva	Africa_Eastern 0 253402300740	
+Indian/Kerguelen	TF	Indian/Maldives			West Asia Standard Time	1	tfpfr	French_Southern 0 253402300740	
+Indian/Mahe	SC	Asia/Dubai			Mauritius Standard Time	1	scmaw	Seychelles 0 253402300740	
+Indian/Maldives	MV				West Asia Standard Time	1	mvmle	Maldives 0 253402300740	17640,0 18000,0
+Indian/Mauritius	MU				Mauritius Standard Time	1	muplu	Mauritius 0 253402300740	13800,0 14400,0 14400,3600
+Indian/Mayotte	YT	Africa/Nairobi			E. Africa Standard Time	1	ytmam	Africa_Eastern 0 253402300740	
+Indian/Reunion	RE	Asia/Dubai			Mauritius Standard Time	1	rereu	Reunion 0 253402300740	
+Iran	IR	Asia/Tehran	Asia/Tehran		Iran Standard Time	1	irthr	Iran 0 253402300740	
+Israel	IL	Asia/Jerusalem	Asia/Jerusalem		Israel Standard Time	1	jeruslm	Israel 0 253402300740	
+JST	JP	Asia/Tokyo	Asia/Tokyo		Tokyo Standard Time	1	jptyo	Japan 0 253402300740	
+Jamaica	JM	America/Jamaica	America/Jamaica		SA Pacific Standard Time	1	jmkin	America_Eastern 0 253402300740	
+Japan	JP	Asia/Tokyo	Asia/Tokyo		Tokyo Standard Time	1	jptyo	Japan 0 253402300740	
+Kwajalein	MH	Pacific/Kwajalein	Pacific/Kwajalein		UTC+12		mhkwa	Kwajalein 0 745934400;Marshall_Islands 745934400 253402300740	
+Libya	LY	Africa/Tripoli	Africa/Tripoli		Libya Standard Time	1	lytip	Europe_Eastern 0 378684000;Europe_Central 378684000 641775600;Europe_Eastern 641775600 844034400;Europe_Central 844034400 875916000;Europe_Eastern 875916000 1352505600;Europe_Central 1352505600 1382659200;Europe_Eastern 1382659200 253402300740	
+MET	001								3600,0 3600,3600
+MIT	WS	Pacific/Apia	Pacific/Apia		Samoa Standard Time	1	wsapw	Apia 0 253402300740	
+MST	001		Etc/GMT+7		US Mountain Standard Time		utcw07		-25200,0
+MST7MDT	001				Mountain Standard Time		mst7mdt	America_Mountain 0 253402300740	-25200,0 -25200,3600
+Mexico/BajaNorte	MX	America/Tijuana	America/Tijuana		Pacific Standard Time (Mexico)		mxtij	America_Pacific 0 253402300740	
+Mexico/BajaSur	MX	America/Mazatlan	America/Mazatlan		Mountain Standard Time (Mexico)		mxmzt	America_Pacific 0 28800;Mexico_Pacific 28800 253402300740	
+Mexico/General	MX	America/Mexico_City	America/Mexico_City		Central Standard Time (Mexico)		mxmex	America_Central 0 253402300740	
+NET	AM	Asia/Yerevan	Asia/Yerevan		Caucasus Standard Time	1	amevn	Yerevan 0 685569600;Armenia 685569600 253402300740	
+NST	NZ	Pacific/Auckland	Pacific/Auckland		New Zealand Standard Time	1	nzakl	New_Zealand 0 253402300740	
+NZ	NZ	Pacific/Auckland	Pacific/Auckland		New Zealand Standard Time	1	nzakl	New_Zealand 0 253402300740	
+NZ-CHAT	NZ	Pacific/Chatham	Pacific/Chatham		Chatham Islands Standard Time		nzcht	Chatham 0 253402300740	
+Navajo	US	America/Denver	America/Denver		Mountain Standard Time		usden	America_Mountain 0 253402300740	
+PLT	PK	Asia/Karachi	Asia/Karachi		Pakistan Standard Time	1	pkkhi	Karachi 0 38775600;Pakistan 38775600 253402300740	
+PNT	US	America/Phoenix	America/Phoenix		US Mountain Standard Time		usphx	America_Mountain 0 253402300740	
+PRC	CN	Asia/Shanghai	Asia/Shanghai		China Standard Time	1	cnsha	China 0 253402300740	
+PRT	PR	America/Puerto_Rico	America/Puerto_Rico		SA Western Standard Time	1	prsju	Atlantic 0 253402300740	
+PST	US	America/Los_Angeles	America/Los_Angeles		Pacific Standard Time		uslax	America_Pacific 0 253402300740	
+PST8PDT	001				Pacific Standard Time		pst8pdt	America_Pacific 0 253402300740	-28800,0 -28800,3600
+Pacific/Apia	WS				Samoa Standard Time	1	wsapw	Apia 0 253402300740	45184,0 -41400,0 -41216,0 -39600,0 -39600,3600 46800,0 46800,3600
+Pacific/Auckland	NZ				New Zealand Standard Time	1	nzakl	New_Zealand 0 253402300740	41944,0 41400,0 41400,1800 41400,3600 43200,0 43200,3600
+Pacific/Bougainville	PG				Bougainville Standard Time		pgraw	Papua_New_Guinea 0 1419696000	37336,0 32400,0 35312,0 36000,0 39600,0
+Pacific/Chatham	NZ				Chatham Islands Standard Time		nzcht	Chatham 0 253402300740	44028,0 44100,0 45900,0 45900,3600
+Pacific/Chuuk	FM	Pacific/Port_Moresby	Pacific/Truk	Pacific/Chuuk	West Pacific Standard Time		fmtkk	Truk 0 253402300740	
+Pacific/Easter	CL				Easter Island Standard Time		clipc	Easter 0 253402300740	-26248,0 -25200,0 -25200,3600 -21600,0 -21600,3600
+Pacific/Efate	VU				Central Pacific Standard Time	1	vuvli	Vanuatu 0 253402300740	40396,0 39600,0 39600,3600
+Pacific/Enderbury	KI	Pacific/Kanton		Pacific/Kanton	UTC+13		kipho	Phoenix_Islands 0 253402300740	
+Pacific/Fakaofo	TK				UTC+13	1	tkfko	Tokelau 0 253402300740	-41096,0 -39600,0 46800,0
+Pacific/Fiji	FJ				Fiji Standard Time	1	fjsuv	Fiji 0 253402300740	42944,0 43200,0 43200,3600
+Pacific/Funafuti	TV	Pacific/Tarawa			UTC+12	1	tvfun	Tuvalu 0 253402300740	
+Pacific/Galapagos	EC				Central America Standard Time		ecgps	Ecuador 0 504939600;Galapagos 504939600 253402300740	-21504,0 -21600,0 -21600,3600 -18000,0
+Pacific/Gambier	PF				UTC-09		pfgmr	Gambier 0 253402300740	-32388,0 -32400,0
+Pacific/Guadalcanal	SB				Central Pacific Standard Time	1	sbhir	Solomon 0 253402300740	38388,0 39600,0
+Pacific/Guam	GU				West Pacific Standard Time	1	gugum	Guam 0 977493600;Chamorro 977493600 253402300740	-51660,0 32400,0 34740,0 36000,0 36000,3600
+Pacific/Honolulu	US				Hawaiian Standard Time		ushnl	Alaska_Hawaii 0 436359600;Hawaii_Aleutian 436359600 253402300740	-37886,0 -37800,0 -37800,3600 -36000,0
+Pacific/Johnston	UM	Pacific/Honolulu	Pacific/Honolulu		Hawaiian Standard Time		ushnl	Alaska_Hawaii 0 436359600;Hawaii_Aleutian 436359600 253402300740	
+Pacific/Kanton	KI		Pacific/Enderbury	Pacific/Kanton	UTC+13		kipho	Phoenix_Islands 0 253402300740	0,0 -43200,0 -39600,0 46800,0
+Pacific/Kiritimati	KI				Line Islands Standard Time		kicxi	Line_Islands 0 253402300740	-37760,0 -38400,0 -36000,0 50400,0
+Pacific/Kosrae	FM				Central Pacific Standard Time		fmksa	Kosrae 0 253402300740	-47284,0 32400,0 36000,0 39116,0 39600,0 43200,0
+Pacific/Kwajalein	MH				UTC+12		mhkwa	Kwajalein 0 745934400;Marshall_Islands 745934400 253402300740	40160,0 -43200,0 32400,0 36000,0 39600,0 43200,0
+Pacific/Majuro	MH	Pacific/Tarawa			UTC+12	1	mhmaj	Marshall_Islands 0 253402300740	
+Pacific/Marquesas	PF				Marquesas Standard Time		pfnhv	Marquesas 0 253402300740	-33480,0 -34200,0
+Pacific/Midway	UM	Pacific/Pago_Pago			UTC-11		ummdy	Bering 0 436363200;Samoa 436363200 253402300740	
+Pacific/Nauru	NR				UTC+12	1	nrinu	Nauru 0 253402300740	40060,0 32400,0 41400,0 43200,0
+Pacific/Niue	NU				UTC-11	1	nuiue	Niue 0 253402300740	-40780,0 -40800,0 -39600,0
+Pacific/Norfolk	NF				Norfolk Standard Time	1	nfnlk	Norfolk 0 253402300740	40312,0 39600,0 39600,3600 40320,0 41400,0 41400,3600
+Pacific/Noumea	NC				Central Pacific Standard Time	1	ncnou	New_Caledonia 0 253402300740	39948,0 39600,0 39600,3600
+Pacific/Pago_Pago	AS				UTC-11	1	asppg	Bering 0 436363200;Samoa 436363200 253402300740	45432,0 -40968,0 -39600,0
+Pacific/Palau	PW				Tokyo Standard Time	1	pwror	Palau 0 253402300740	-54124,0 32276,0 32400,0
+Pacific/Pitcairn	PN				UTC-08	1	pnpcn	Pitcairn 0 253402300740	-31220,0 -30600,0 -28800,0
+Pacific/Pohnpei	FM	Pacific/Guadalcanal	Pacific/Ponape	Pacific/Pohnpei	Central Pacific Standard Time		fmpni	Ponape 0 253402300740	
+Pacific/Ponape	FM	Pacific/Guadalcanal		Pacific/Pohnpei	Central Pacific Standard Time		fmpni	Ponape 0 253402300740	
+Pacific/Port_Moresby	PG				West Pacific Standard Time		pgpom	Papua_New_Guinea 0 253402300740	35320,0 35312,0 36000,0
+Pacific/Rarotonga	CK				Hawaiian Standard Time	1	ckrar	Cook 0 253402300740	48056,0 -38344,0 -37800,0 -36000,0 -36000,1800
+Pacific/Saipan	MP	Pacific/Guam			West Pacific Standard Time	1	mpspn	North_Mariana 0 977493600;Chamorro 977493600 253402300740	
+Pacific/Samoa	AS	Pacific/Pago_Pago	Pacific/Pago_Pago		UTC-11	1	asppg	Bering 0 436363200;Samoa 436363200 253402300740	
+Pacific/Tahiti	PF				Hawaiian Standard Time		pfppt	Tahiti 0 253402300740	-35896,0 -36000,0
+Pacific/Tarawa	KI				UTC+12		kitrw	Gilbert_Islands 0 253402300740	41524,0 43200,0
+Pacific/Tongatapu	TO				Tonga Standard Time	1	totbu	Tonga 0 253402300740	44352,0 44400,0 46800,0 46800,3600
+Pacific/Truk	FM	Pacific/Port_Moresby		Pacific/Chuuk	West Pacific Standard Time		fmtkk	Truk 0 253402300740	
+Pacific/Wake	UM	Pacific/Tarawa			UTC+12		umawk	Wake 0 253402300740	
+Pacific/Wallis	WF	Pacific/Tarawa			UTC+12	1	wfmau	Wallis 0 253402300740	
+Pacific/Yap	FM	Pacific/Port_Moresby	Pacific/Truk	Pacific/Chuuk	West Pacific Standard Time		fmtkk	Truk 0 253402300740	
+Poland	PL	Europe/Warsaw	Europe/Warsaw		Central European Standard Time	1	plwaw	Europe_Central 0 253402300740	
+Portugal	PT	Europe/Lisbon	Europe/Lisbon		GMT Standard Time	1	ptlis	Europe_Central 0 212544000;Europe_Western 212544000 717555600;Europe_Central 717555600 828234000;Europe_Western 828234000 253402300740	
+ROC	TW	Asia/Taipei	Asia/Taipei		Taipei Standard Time	1	twtpe	Taipei 0 253402300740	
+ROK	KR	Asia/Seoul	Asia/Seoul		Korea Standard Time	1	krsel	Korea 0 253402300740	
+SST	SB	Pacific/Guadalcanal	Pacific/Guadalcanal		Central Pacific Standard Time	1	sbhir	Solomon 0 253402300740	
+Singapore	SG	Asia/Singapore	Asia/Singapore		Singapore Standard Time	1	sgsin	Singapore 0 253402300740	
+SystemV/AST4	001								-14400,0
+SystemV/AST4ADT	001								-14400,0 -14400,3600
+SystemV/CST6	001								-21600,0
+SystemV/CST6CDT	001								-21600,0 -21600,3600
+SystemV/EST5	001								-18000,0
+SystemV/EST5EDT	001								-18000,0 -18000,3600
+SystemV/HST10	001								-36000,0
+SystemV/MST7	001								-25200,0
+SystemV/MST7MDT	001								-25200,0 -25200,3600
+SystemV/PST8	001								-28800,0
+SystemV/PST8PDT	001								-28800,0 -28800,3600
+SystemV/YST9	001								-32400,0
+SystemV/YST9YDT	001								-32400,0 -32400,3600
+Turkey	TR	Europe/Istanbul	Europe/Istanbul		Turkey Standard Time	1	trist	Europe_Eastern 0 267915600;Turkey 267915600 482792400;Europe_Eastern 482792400 1473195600;Turkey 1473195600 253402300740	
+UCT	001	Etc/UTC	Etc/UTC		UTC		utc		
+US/Alaska	US	America/Anchorage	America/Anchorage		Alaskan Standard Time		usanc	Alaska_Hawaii 0 436359600;Alaska 439030800 253402300740	
+US/Aleutian	US	America/Adak	America/Adak		Aleutian Standard Time		usadk	Bering 0 436363200;Hawaii_Aleutian 439034400 253402300740	
+US/Arizona	US	America/Phoenix	America/Phoenix		US Mountain Standard Time		usphx	America_Mountain 0 253402300740	
+US/Central	US	America/Chicago	America/Chicago		Central Standard Time		uschi	America_Central 0 253402300740	
+US/East-Indiana	US	America/Indiana/Indianapolis	America/Indianapolis	America/Indiana/Indianapolis	US Eastern Standard Time		usind	America_Eastern 0 253402300740	
+US/Eastern	US	America/New_York	America/New_York		Eastern Standard Time		usnyc	America_Eastern 0 253402300740	
+US/Hawaii	US	Pacific/Honolulu	Pacific/Honolulu		Hawaiian Standard Time		ushnl	Alaska_Hawaii 0 436359600;Hawaii_Aleutian 436359600 253402300740	
+US/Indiana-Starke	US	America/Indiana/Knox	America/Indiana/Knox		Central Standard Time		usknx	America_Central 0 688546800;America_Eastern 688546800 1143961200;America_Central 1143961200 253402300740	
+US/Michigan	US	America/Detroit	America/Detroit		Eastern Standard Time		usdet	America_Eastern 0 253402300740	
+US/Mountain	US	America/Denver	America/Denver		Mountain Standard Time		usden	America_Mountain 0 253402300740	
+US/Pacific	US	America/Los_Angeles	America/Los_Angeles		Pacific Standard Time		uslax	America_Pacific 0 253402300740	
+US/Pacific-New	US	America/Los_Angeles	America/Los_Angeles		Pacific Standard Time		uslax	America_Pacific 0 253402300740	
+US/Samoa	AS	Pacific/Pago_Pago	Pacific/Pago_Pago		UTC-11	1	asppg	Bering 0 436363200;Samoa 436363200 253402300740	
+UTC	001	Etc/UTC	Etc/UTC		UTC		utc		
+Universal	001	Etc/UTC	Etc/UTC		UTC		utc		
+VST	VN	Asia/Ho_Chi_Minh	Asia/Saigon	Asia/Ho_Chi_Minh	SE Asia Standard Time	1	vnsgn	Indochina 171820800 253402300740	
+W-SU	RU	Europe/Moscow	Europe/Moscow		Russian Standard Time		rumow	Moscow 0 670374000;Europe_Eastern 670374000 695779200;Moscow 695779200 253402300740	
+WET	001								0,0 0,3600
+Zulu	001	Etc/UTC	Etc/UTC		UTC		utc		
+>AUS Central Standard Time	001 Australia/Darwin	AU Australia/Darwin
+>AUS Eastern Standard Time	001 Australia/Sydney	AU Australia/Sydney
+>Afghanistan Standard Time	001 Asia/Kabul	AF Asia/Kabul
+>Alaskan Standard Time	001 America/Anchorage	US America/Anchorage
+>Aleutian Standard Time	001 America/Adak	US America/Adak
+>Altai Standard Time	001 Asia/Barnaul	RU Asia/Barnaul
+>Arab Standard Time	001 Asia/Riyadh	BH Asia/Bahrain	KW Asia/Kuwait	QA Asia/Qatar	SA Asia/Riyadh	YE Asia/Aden
+>Arabian Standard Time	001 Asia/Dubai	AE Asia/Dubai	OM Asia/Muscat	ZZ Etc/GMT-4
+>Arabic Standard Time	001 Asia/Baghdad	IQ Asia/Baghdad
+>Argentina Standard Time	001 America/Buenos_Aires	AR America/Buenos_Aires
+>Astrakhan Standard Time	001 Europe/Astrakhan	RU Europe/Astrakhan
+>Atlantic Standard Time	001 America/Halifax	BM Atlantic/Bermuda	CA America/Halifax	GL America/Thule
+>Aus Central W. Standard Time	001 Australia/Eucla	AU Australia/Eucla
+>Azerbaijan Standard Time	001 Asia/Baku	AZ Asia/Baku
+>Azores Standard Time	001 Atlantic/Azores	GL America/Scoresbysund	PT Atlantic/Azores
+>Bahia Standard Time	001 America/Bahia	BR America/Bahia
+>Bangladesh Standard Time	001 Asia/Dhaka	BD Asia/Dhaka	BT Asia/Thimphu
+>Belarus Standard Time	001 Europe/Minsk	BY Europe/Minsk
+>Bougainville Standard Time	001 Pacific/Bougainville	PG Pacific/Bougainville
+>Canada Central Standard Time	001 America/Regina	CA America/Regina
+>Cape Verde Standard Time	001 Atlantic/Cape_Verde	CV Atlantic/Cape_Verde	ZZ Etc/GMT+1
+>Caucasus Standard Time	001 Asia/Yerevan	AM Asia/Yerevan
+>Cen. Australia Standard Time	001 Australia/Adelaide	AU Australia/Adelaide
+>Central America Standard Time	001 America/Guatemala	BZ America/Belize	CR America/Costa_Rica	EC Pacific/Galapagos	GT America/Guatemala	HN America/Tegucigalpa	NI America/Managua	SV America/El_Salvador	ZZ Etc/GMT+6
+>Central Asia Standard Time	001 Asia/Almaty	AQ Antarctica/Vostok	CN Asia/Urumqi	IO Indian/Chagos	KG Asia/Bishkek	KZ Asia/Almaty	ZZ Etc/GMT-6
+>Central Brazilian Standard Time	001 America/Cuiaba	BR America/Cuiaba
+>Central Europe Standard Time	001 Europe/Budapest	AL Europe/Tirane	CZ Europe/Prague	HU Europe/Budapest	ME Europe/Podgorica	RS Europe/Belgrade	SI Europe/Ljubljana	SK Europe/Bratislava
+>Central European Standard Time	001 Europe/Warsaw	BA Europe/Sarajevo	HR Europe/Zagreb	MK Europe/Skopje	PL Europe/Warsaw
+>Central Pacific Standard Time	001 Pacific/Guadalcanal	AQ Antarctica/Casey	FM Pacific/Ponape	NC Pacific/Noumea	SB Pacific/Guadalcanal	VU Pacific/Efate	ZZ Etc/GMT-11
+>Central Standard Time	001 America/Chicago	CA America/Winnipeg	MX America/Matamoros	US America/Chicago	ZZ CST6CDT
+>Central Standard Time (Mexico)	001 America/Mexico_City	MX America/Mexico_City
+>Chatham Islands Standard Time	001 Pacific/Chatham	NZ Pacific/Chatham
+>China Standard Time	001 Asia/Shanghai	CN Asia/Shanghai	HK Asia/Hong_Kong	MO Asia/Macau
+>Cuba Standard Time	001 America/Havana	CU America/Havana
+>Dateline Standard Time	001 Etc/GMT+12	ZZ Etc/GMT+12
+>E. Africa Standard Time	001 Africa/Nairobi	AQ Antarctica/Syowa	DJ Africa/Djibouti	ER Africa/Asmera	ET Africa/Addis_Ababa	KE Africa/Nairobi	KM Indian/Comoro	MG Indian/Antananarivo	SO Africa/Mogadishu	TZ Africa/Dar_es_Salaam	UG Africa/Kampala	YT Indian/Mayotte	ZZ Etc/GMT-3
+>E. Australia Standard Time	001 Australia/Brisbane	AU Australia/Brisbane
+>E. Europe Standard Time	001 Europe/Chisinau	MD Europe/Chisinau
+>E. South America Standard Time	001 America/Sao_Paulo	BR America/Sao_Paulo
+>Easter Island Standard Time	001 Pacific/Easter	CL Pacific/Easter
+>Eastern Standard Time	001 America/New_York	BS America/Nassau	CA America/Toronto	US America/New_York	ZZ EST5EDT
+>Eastern Standard Time (Mexico)	001 America/Cancun	MX America/Cancun
+>Egypt Standard Time	001 Africa/Cairo	EG Africa/Cairo
+>Ekaterinburg Standard Time	001 Asia/Yekaterinburg	RU Asia/Yekaterinburg
+>FLE Standard Time	001 Europe/Kiev	AX Europe/Mariehamn	BG Europe/Sofia	EE Europe/Tallinn	FI Europe/Helsinki	LT Europe/Vilnius	LV Europe/Riga	UA Europe/Kiev
+>Fiji Standard Time	001 Pacific/Fiji	FJ Pacific/Fiji
+>GMT Standard Time	001 Europe/London	ES Atlantic/Canary	FO Atlantic/Faeroe	GB Europe/London	GG Europe/Guernsey	IE Europe/Dublin	IM Europe/Isle_of_Man	JE Europe/Jersey	PT Europe/Lisbon
+>GTB Standard Time	001 Europe/Bucharest	CY Asia/Nicosia	GR Europe/Athens	RO Europe/Bucharest
+>Georgian Standard Time	001 Asia/Tbilisi	GE Asia/Tbilisi
+>Greenland Standard Time	001 America/Godthab	GL America/Godthab
+>Greenwich Standard Time	001 Atlantic/Reykjavik	BF Africa/Ouagadougou	CI Africa/Abidjan	GH Africa/Accra	GL America/Danmarkshavn	GM Africa/Banjul	GN Africa/Conakry	GW Africa/Bissau	IS Atlantic/Reykjavik	LR Africa/Monrovia	ML Africa/Bamako	MR Africa/Nouakchott	SH Atlantic/St_Helena	SL Africa/Freetown	SN Africa/Dakar	TG Africa/Lome
+>Haiti Standard Time	001 America/Port-au-Prince	HT America/Port-au-Prince
+>Hawaiian Standard Time	001 Pacific/Honolulu	CK Pacific/Rarotonga	PF Pacific/Tahiti	UM Pacific/Johnston	US Pacific/Honolulu	ZZ Etc/GMT+10
+>India Standard Time	001 Asia/Calcutta	IN Asia/Calcutta
+>Iran Standard Time	001 Asia/Tehran	IR Asia/Tehran
+>Israel Standard Time	001 Asia/Jerusalem	IL Asia/Jerusalem
+>Jordan Standard Time	001 Asia/Amman	JO Asia/Amman
+>Kaliningrad Standard Time	001 Europe/Kaliningrad	RU Europe/Kaliningrad
+>Korea Standard Time	001 Asia/Seoul	KR Asia/Seoul
+>Libya Standard Time	001 Africa/Tripoli	LY Africa/Tripoli
+>Line Islands Standard Time	001 Pacific/Kiritimati	KI Pacific/Kiritimati	ZZ Etc/GMT-14
+>Lord Howe Standard Time	001 Australia/Lord_Howe	AU Australia/Lord_Howe
+>Magadan Standard Time	001 Asia/Magadan	RU Asia/Magadan
+>Magallanes Standard Time	001 America/Punta_Arenas	CL America/Punta_Arenas
+>Marquesas Standard Time	001 Pacific/Marquesas	PF Pacific/Marquesas
+>Mauritius Standard Time	001 Indian/Mauritius	MU Indian/Mauritius	RE Indian/Reunion	SC Indian/Mahe
+>Middle East Standard Time	001 Asia/Beirut	LB Asia/Beirut
+>Montevideo Standard Time	001 America/Montevideo	UY America/Montevideo
+>Morocco Standard Time	001 Africa/Casablanca	EH Africa/El_Aaiun	MA Africa/Casablanca
+>Mountain Standard Time	001 America/Denver	CA America/Edmonton	MX America/Ciudad_Juarez	US America/Denver	ZZ MST7MDT
+>Mountain Standard Time (Mexico)	001 America/Mazatlan	MX America/Mazatlan
+>Myanmar Standard Time	001 Asia/Rangoon	CC Indian/Cocos	MM Asia/Rangoon
+>N. Central Asia Standard Time	001 Asia/Novosibirsk	RU Asia/Novosibirsk
+>Namibia Standard Time	001 Africa/Windhoek	NA Africa/Windhoek
+>Nepal Standard Time	001 Asia/Katmandu	NP Asia/Katmandu
+>New Zealand Standard Time	001 Pacific/Auckland	AQ Antarctica/McMurdo	NZ Pacific/Auckland
+>Newfoundland Standard Time	001 America/St_Johns	CA America/St_Johns
+>Norfolk Standard Time	001 Pacific/Norfolk	NF Pacific/Norfolk
+>North Asia East Standard Time	001 Asia/Irkutsk	RU Asia/Irkutsk
+>North Asia Standard Time	001 Asia/Krasnoyarsk	RU Asia/Krasnoyarsk
+>North Korea Standard Time	001 Asia/Pyongyang	KP Asia/Pyongyang
+>Omsk Standard Time	001 Asia/Omsk	RU Asia/Omsk
+>Pacific SA Standard Time	001 America/Santiago	CL America/Santiago
+>Pacific Standard Time	001 America/Los_Angeles	CA America/Vancouver	US America/Los_Angeles	ZZ PST8PDT
+>Pacific Standard Time (Mexico)	001 America/Tijuana	MX America/Tijuana
+>Pakistan Standard Time	001 Asia/Karachi	PK Asia/Karachi
+>Paraguay Standard Time	001 America/Asuncion	PY America/Asuncion
+>Qyzylorda Standard Time	001 Asia/Qyzylorda	KZ Asia/Qyzylorda
+>Romance Standard Time	001 Europe/Paris	BE Europe/Brussels	DK Europe/Copenhagen	ES Europe/Madrid	FR Europe/Paris
+>Russia Time Zone 10	001 Asia/Srednekolymsk	RU Asia/Srednekolymsk
+>Russia Time Zone 11	001 Asia/Kamchatka	RU Asia/Kamchatka
+>Russia Time Zone 3	001 Europe/Samara	RU Europe/Samara
+>Russian Standard Time	001 Europe/Moscow	RU Europe/Moscow	UA Europe/Simferopol
+>SA Eastern Standard Time	001 America/Cayenne	AQ Antarctica/Rothera	BR America/Fortaleza	FK Atlantic/Stanley	GF America/Cayenne	SR America/Paramaribo	ZZ Etc/GMT+3
+>SA Pacific Standard Time	001 America/Bogota	BR America/Rio_Branco	CA America/Coral_Harbour	CO America/Bogota	EC America/Guayaquil	JM America/Jamaica	KY America/Cayman	PA America/Panama	PE America/Lima	ZZ Etc/GMT+5
+>SA Western Standard Time	001 America/La_Paz	AG America/Antigua	AI America/Anguilla	AW America/Aruba	BB America/Barbados	BL America/St_Barthelemy	BO America/La_Paz	BQ America/Kralendijk	BR America/Manaus	CA America/Blanc-Sablon	CW America/Curacao	DM America/Dominica	DO America/Santo_Domingo	GD America/Grenada	GP America/Guadeloupe	GY America/Guyana	KN America/St_Kitts	LC America/St_Lucia	MF America/Marigot	MQ America/Martinique	MS America/Montserrat	PR America/Puerto_Rico	SX America/Lower_Princes	TT America/Port_of_Spain	VC America/St_Vincent	VG America/Tortola	VI America/St_Thomas	ZZ Etc/GMT+4
+>SE Asia Standard Time	001 Asia/Bangkok	AQ Antarctica/Davis	CX Indian/Christmas	ID Asia/Jakarta	KH Asia/Phnom_Penh	LA Asia/Vientiane	TH Asia/Bangkok	VN Asia/Saigon	ZZ Etc/GMT-7
+>Saint Pierre Standard Time	001 America/Miquelon	PM America/Miquelon
+>Sakhalin Standard Time	001 Asia/Sakhalin	RU Asia/Sakhalin
+>Samoa Standard Time	001 Pacific/Apia	WS Pacific/Apia
+>Sao Tome Standard Time	001 Africa/Sao_Tome	ST Africa/Sao_Tome
+>Saratov Standard Time	001 Europe/Saratov	RU Europe/Saratov
+>Singapore Standard Time	001 Asia/Singapore	BN Asia/Brunei	ID Asia/Makassar	MY Asia/Kuala_Lumpur	PH Asia/Manila	SG Asia/Singapore	ZZ Etc/GMT-8
+>South Africa Standard Time	001 Africa/Johannesburg	BI Africa/Bujumbura	BW Africa/Gaborone	CD Africa/Lubumbashi	LS Africa/Maseru	MW Africa/Blantyre	MZ Africa/Maputo	RW Africa/Kigali	SZ Africa/Mbabane	ZA Africa/Johannesburg	ZM Africa/Lusaka	ZW Africa/Harare	ZZ Etc/GMT-2
+>South Sudan Standard Time	001 Africa/Juba	SS Africa/Juba
+>Sri Lanka Standard Time	001 Asia/Colombo	LK Asia/Colombo
+>Sudan Standard Time	001 Africa/Khartoum	SD Africa/Khartoum
+>Syria Standard Time	001 Asia/Damascus	SY Asia/Damascus
+>Taipei Standard Time	001 Asia/Taipei	TW Asia/Taipei
+>Tasmania Standard Time	001 Australia/Hobart	AU Australia/Hobart
+>Tocantins Standard Time	001 America/Araguaina	BR America/Araguaina
+>Tokyo Standard Time	001 Asia/Tokyo	ID Asia/Jayapura	JP Asia/Tokyo	PW Pacific/Palau	TL Asia/Dili	ZZ Etc/GMT-9
+>Tomsk Standard Time	001 Asia/Tomsk	RU Asia/Tomsk
+>Tonga Standard Time	001 Pacific/Tongatapu	TO Pacific/Tongatapu
+>Transbaikal Standard Time	001 Asia/Chita	RU Asia/Chita
+>Turkey Standard Time	001 Europe/Istanbul	TR Europe/Istanbul
+>Turks And Caicos Standard Time	001 America/Grand_Turk	TC America/Grand_Turk
+>US Eastern Standard Time	001 America/Indianapolis	US America/Indianapolis
+>US Mountain Standard Time	001 America/Phoenix	CA America/Creston	MX America/Hermosillo	US America/Phoenix	ZZ Etc/GMT+7
+>UTC	001 Etc/UTC	ZZ Etc/UTC
+>UTC+12	001 Etc/GMT-12	KI Pacific/Tarawa	MH Pacific/Majuro	NR Pacific/Nauru	TV Pacific/Funafuti	UM Pacific/Wake	WF Pacific/Wallis	ZZ Etc/GMT-12
+>UTC+13	001 Etc/GMT-13	KI Pacific/Enderbury	TK Pacific/Fakaofo	ZZ Etc/GMT-13
+>UTC-02	001 Etc/GMT+2	BR America/Noronha	GS Atlantic/South_Georgia	ZZ Etc/GMT+2
+>UTC-08	001 Etc/GMT+8	PN Pacific/Pitcairn	ZZ Etc/GMT+8
+>UTC-09	001 Etc/GMT+9	PF Pacific/Gambier	ZZ Etc/GMT+9
+>UTC-11	001 Etc/GMT+11	AS Pacific/Pago_Pago	NU Pacific/Niue	UM Pacific/Midway	ZZ Etc/GMT+11
+>Ulaanbaatar Standard Time	001 Asia/Ulaanbaatar	MN Asia/Ulaanbaatar
+>Venezuela Standard Time	001 America/Caracas	VE America/Caracas
+>Vladivostok Standard Time	001 Asia/Vladivostok	RU Asia/Vladivostok
+>Volgograd Standard Time	001 Europe/Volgograd	RU Europe/Volgograd
+>W. Australia Standard Time	001 Australia/Perth	AU Australia/Perth
+>W. Central Africa Standard Time	001 Africa/Lagos	AO Africa/Luanda	BJ Africa/Porto-Novo	CD Africa/Kinshasa	CF Africa/Bangui	CG Africa/Brazzaville	CM Africa/Douala	DZ Africa/Algiers	GA Africa/Libreville	GQ Africa/Malabo	NE Africa/Niamey	NG Africa/Lagos	TD Africa/Ndjamena	TN Africa/Tunis	ZZ Etc/GMT-1
+>W. Europe Standard Time	001 Europe/Berlin	AD Europe/Andorra	AT Europe/Vienna	CH Europe/Zurich	DE Europe/Berlin	GI Europe/Gibraltar	IT Europe/Rome	LI Europe/Vaduz	LU Europe/Luxembourg	MC Europe/Monaco	MT Europe/Malta	NL Europe/Amsterdam	NO Europe/Oslo	SE Europe/Stockholm	SJ Arctic/Longyearbyen	SM Europe/San_Marino	VA Europe/Vatican
+>W. Mongolia Standard Time	001 Asia/Hovd	MN Asia/Hovd
+>West Asia Standard Time	001 Asia/Tashkent	AQ Antarctica/Mawson	KZ Asia/Oral	MV Indian/Maldives	TF Indian/Kerguelen	TJ Asia/Dushanbe	TM Asia/Ashgabat	UZ Asia/Tashkent	ZZ Etc/GMT-5
+>West Bank Standard Time	001 Asia/Hebron	PS Asia/Hebron
+>West Pacific Standard Time	001 Pacific/Port_Moresby	AQ Antarctica/DumontDUrville	FM Pacific/Truk	GU Pacific/Guam	MP Pacific/Saipan	PG Pacific/Port_Moresby	ZZ Etc/GMT-10
+>Yakutsk Standard Time	001 Asia/Yakutsk	RU Asia/Yakutsk
+>Yukon Standard Time	001 America/Whitehorse	CA America/Whitehorse
+*Acre	001 America/Rio_Branco
+*Afghanistan	001 Asia/Kabul
+*Africa_Central	001 Africa/Maputo	BI Africa/Bujumbura	BW Africa/Gaborone	CD Africa/Lubumbashi	MW Africa/Blantyre	RW Africa/Kigali	ZM Africa/Lusaka	ZW Africa/Harare
+*Africa_Eastern	001 Africa/Nairobi	DJ Africa/Djibouti	ER Africa/Asmera	ET Africa/Addis_Ababa	KM Indian/Comoro	MG Indian/Antananarivo	SO Africa/Mogadishu	TZ Africa/Dar_es_Salaam	UG Africa/Kampala	YT Indian/Mayotte
+*Africa_FarWestern	001 Africa/El_Aaiun
+*Africa_Southern	001 Africa/Johannesburg	LS Africa/Maseru	SZ Africa/Mbabane
+*Africa_Western	001 Africa/Lagos	AO Africa/Luanda	BJ Africa/Porto-Novo	CD Africa/Kinshasa	CF Africa/Bangui	CG Africa/Brazzaville	CM Africa/Douala	GA Africa/Libreville	GQ Africa/Malabo	NE Africa/Niamey	TD Africa/Ndjamena
+*Aktyubinsk	001 Asia/Aqtobe
+*Alaska	001 America/Juneau
+*Alaska_Hawaii	001 America/Anchorage
+*Almaty	001 Asia/Almaty
+*Amazon	001 America/Manaus
+*America_Central	001 America/Chicago	BZ America/Belize	CA America/Winnipeg	CR America/Costa_Rica	GT America/Guatemala	HN America/Tegucigalpa	MX America/Mexico_City	SV America/El_Salvador
+*America_Eastern	001 America/New_York	BS America/Nassau	CA America/Toronto	HT America/Port-au-Prince	JM America/Jamaica	KY America/Cayman	PA America/Panama
+*America_Mountain	001 America/Denver	CA America/Edmonton	MX America/Hermosillo
+*America_Pacific	001 America/Los_Angeles	CA America/Vancouver	MX America/Tijuana
+*Anadyr	001 Asia/Anadyr
+*Apia	001 Pacific/Apia
+*Aqtau	001 Asia/Aqtau
+*Aqtobe	001 Asia/Aqtobe
+*Arabian	001 Asia/Riyadh	BH Asia/Bahrain	IQ Asia/Baghdad	KW Asia/Kuwait	QA Asia/Qatar	YE Asia/Aden
+*Argentina	001 America/Buenos_Aires
+*Argentina_Western	001 America/Argentina/San_Luis
+*Armenia	001 Asia/Yerevan
+*Ashkhabad	001 Asia/Ashgabat
+*Atlantic	001 America/Halifax	AG America/Antigua	AI America/Anguilla	AW America/Aruba	BB America/Barbados	BM Atlantic/Bermuda	BQ America/Kralendijk	CW America/Curacao	DM America/Dominica	GD America/Grenada	GL America/Thule	GP America/Guadeloupe	KN America/St_Kitts	LC America/St_Lucia	MF America/Marigot	MQ America/Martinique	MS America/Montserrat	PR America/Puerto_Rico	SX America/Lower_Princes	TT America/Port_of_Spain	VC America/St_Vincent	VG America/Tortola	VI America/St_Thomas
+*Australia_Central	001 Australia/Adelaide
+*Australia_CentralWestern	001 Australia/Eucla
+*Australia_Eastern	001 Australia/Sydney
+*Australia_Western	001 Australia/Perth
+*Azerbaijan	001 Asia/Baku
+*Azores	001 Atlantic/Azores
+*Baku	001 Asia/Baku
+*Bangladesh	001 Asia/Dhaka
+*Bering	001 America/Adak
+*Bhutan	001 Asia/Thimphu
+*Bolivia	001 America/La_Paz
+*Borneo	001 Asia/Kuching
+*Brasilia	001 America/Sao_Paulo
+*British	001 Europe/London
+*Brunei	001 Asia/Brunei
+*Cape_Verde	001 Atlantic/Cape_Verde
+*Casey	001 Antarctica/Casey
+*Chamorro	001 Pacific/Saipan	GU Pacific/Guam
+*Chatham	001 Pacific/Chatham
+*Chile	001 America/Santiago
+*China	001 Asia/Shanghai
+*Choibalsan	001 Asia/Choibalsan
+*Christmas	001 Indian/Christmas
+*Cocos	001 Indian/Cocos
+*Colombia	001 America/Bogota
+*Cook	001 Pacific/Rarotonga
+*Cuba	001 America/Havana
+*Dacca	001 Asia/Dhaka
+*Davis	001 Antarctica/Davis
+*Dominican	001 America/Santo_Domingo
+*DumontDUrville	001 Antarctica/DumontDUrville
+*Dushanbe	001 Asia/Dushanbe
+*Dutch_Guiana	001 America/Paramaribo
+*East_Timor	001 Asia/Dili
+*Easter	001 Pacific/Easter
+*Ecuador	001 America/Guayaquil
+*Europe_Central	001 Europe/Paris	AD Europe/Andorra	AL Europe/Tirane	AT Europe/Vienna	BA Europe/Sarajevo	BE Europe/Brussels	CH Europe/Zurich	CZ Europe/Prague	DE Europe/Berlin	DK Europe/Copenhagen	ES Europe/Madrid	GI Europe/Gibraltar	HR Europe/Zagreb	HU Europe/Budapest	IT Europe/Rome	LI Europe/Vaduz	LU Europe/Luxembourg	MC Europe/Monaco	ME Europe/Podgorica	MK Europe/Skopje	MT Europe/Malta	NL Europe/Amsterdam	NO Europe/Oslo	PL Europe/Warsaw	RS Europe/Belgrade	SE Europe/Stockholm	SI Europe/Ljubljana	SJ Arctic/Longyearbyen	SK Europe/Bratislava	SM Europe/San_Marino	TN Africa/Tunis	VA Europe/Vatican	XK Europe/Belgrade
+*Europe_Eastern	001 Europe/Bucharest	AX Europe/Mariehamn	BG Europe/Sofia	CY Asia/Nicosia	EG Africa/Cairo	FI Europe/Helsinki	GR Europe/Athens	LB Asia/Beirut
+*Europe_Further_Eastern	001 Europe/Minsk	RU Europe/Kaliningrad
+*Europe_Western	001 Atlantic/Canary	FO Atlantic/Faeroe
+*Falkland	001 Atlantic/Stanley
+*Fiji	001 Pacific/Fiji
+*French_Guiana	001 America/Cayenne
+*French_Southern	001 Indian/Kerguelen
+*Frunze	001 Asia/Bishkek
+*GMT	001 Atlantic/Reykjavik	BF Africa/Ouagadougou	CI Africa/Abidjan	GB Europe/London	GH Africa/Accra	GM Africa/Banjul	GN Africa/Conakry	IE Europe/Dublin	ML Africa/Bamako	MR Africa/Nouakchott	SH Atlantic/St_Helena	SL Africa/Freetown	SN Africa/Dakar	TG Africa/Lome
+*Galapagos	001 Pacific/Galapagos
+*Gambier	001 Pacific/Gambier
+*Georgia	001 Asia/Tbilisi
+*Gilbert_Islands	001 Pacific/Tarawa
+*Goose_Bay	001 America/Goose_Bay
+*Greenland_Central	001 America/Scoresbysund
+*Greenland_Eastern	001 America/Scoresbysund
+*Greenland_Western	001 America/Godthab
+*Guam	001 Pacific/Guam
+*Gulf	001 Asia/Dubai	OM Asia/Muscat
+*Guyana	001 America/Guyana
+*Hawaii_Aleutian	001 Pacific/Honolulu
+*Hong_Kong	001 Asia/Hong_Kong
+*Hovd	001 Asia/Hovd
+*India	001 Asia/Calcutta	LK Asia/Colombo
+*Indian_Ocean	001 Indian/Chagos
+*Indochina	001 Asia/Bangkok	KH Asia/Phnom_Penh	LA Asia/Vientiane
+*Indonesia_Central	001 Asia/Makassar
+*Indonesia_Eastern	001 Asia/Jayapura
+*Indonesia_Western	001 Asia/Jakarta
+*Iran	001 Asia/Tehran
+*Irish	001 Europe/Dublin
+*Irkutsk	001 Asia/Irkutsk
+*Israel	001 Asia/Jerusalem
+*Japan	001 Asia/Tokyo
+*Kamchatka	001 Asia/Kamchatka
+*Karachi	001 Asia/Karachi
+*Kazakhstan_Eastern	001 Asia/Almaty
+*Kazakhstan_Western	001 Asia/Aqtobe
+*Kizilorda	001 Asia/Qyzylorda
+*Korea	001 Asia/Seoul
+*Kosrae	001 Pacific/Kosrae
+*Krasnoyarsk	001 Asia/Krasnoyarsk
+*Kuybyshev	001 Europe/Samara
+*Kwajalein	001 Pacific/Kwajalein
+*Kyrgystan	001 Asia/Bishkek
+*Lanka	001 Asia/Colombo
+*Liberia	001 Africa/Monrovia
+*Line_Islands	001 Pacific/Kiritimati
+*Lord_Howe	001 Australia/Lord_Howe
+*Macau	001 Asia/Macau
+*Macquarie	001 Antarctica/Macquarie
+*Magadan	001 Asia/Magadan
+*Malaya	001 Asia/Kuala_Lumpur
+*Malaysia	001 Asia/Kuching
+*Maldives	001 Indian/Maldives
+*Marquesas	001 Pacific/Marquesas
+*Marshall_Islands	001 Pacific/Majuro
+*Mauritius	001 Indian/Mauritius
+*Mawson	001 Antarctica/Mawson
+*Mexico_Northwest	001 America/Santa_Isabel
+*Mexico_Pacific	001 America/Mazatlan
+*Mongolia	001 Asia/Ulaanbaatar
+*Moscow	001 Europe/Moscow
+*Myanmar	001 Asia/Rangoon
+*Nauru	001 Pacific/Nauru
+*Nepal	001 Asia/Katmandu
+*New_Caledonia	001 Pacific/Noumea
+*New_Zealand	001 Pacific/Auckland	AQ Antarctica/McMurdo
+*Newfoundland	001 America/St_Johns
+*Niue	001 Pacific/Niue
+*Norfolk	001 Pacific/Norfolk
+*Noronha	001 America/Noronha
+*North_Mariana	001 Pacific/Saipan
+*Novosibirsk	001 Asia/Novosibirsk
+*Omsk	001 Asia/Omsk
+*Oral	001 Asia/Oral
+*Pakistan	001 Asia/Karachi
+*Palau	001 Pacific/Palau
+*Papua_New_Guinea	001 Pacific/Port_Moresby
+*Paraguay	001 America/Asuncion
+*Peru	001 America/Lima
+*Philippines	001 Asia/Manila
+*Phoenix_Islands	001 Pacific/Enderbury
+*Pierre_Miquelon	001 America/Miquelon
+*Pitcairn	001 Pacific/Pitcairn
+*Ponape	001 Pacific/Ponape
+*Pyongyang	001 Asia/Pyongyang
+*Qyzylorda	001 Asia/Qyzylorda
+*Reunion	001 Indian/Reunion
+*Rothera	001 Antarctica/Rothera
+*Sakhalin	001 Asia/Sakhalin
+*Samara	001 Europe/Samara
+*Samarkand	001 Asia/Samarkand
+*Samoa	001 Pacific/Pago_Pago
+*Seychelles	001 Indian/Mahe
+*Shevchenko	001 Asia/Aqtau
+*Singapore	001 Asia/Singapore
+*Solomon	001 Pacific/Guadalcanal
+*South_Georgia	001 Atlantic/South_Georgia
+*Suriname	001 America/Paramaribo
+*Sverdlovsk	001 Asia/Yekaterinburg
+*Syowa	001 Antarctica/Syowa
+*Tahiti	001 Pacific/Tahiti
+*Taipei	001 Asia/Taipei
+*Tajikistan	001 Asia/Dushanbe
+*Tashkent	001 Asia/Tashkent
+*Tbilisi	001 Asia/Tbilisi
+*Tokelau	001 Pacific/Fakaofo
+*Tonga	001 Pacific/Tongatapu
+*Truk	001 Pacific/Truk
+*Turkey	001 Europe/Istanbul
+*Turkmenistan	001 Asia/Ashgabat
+*Tuvalu	001 Pacific/Funafuti
+*Uralsk	001 Asia/Oral
+*Uruguay	001 America/Montevideo
+*Urumqi	001 Asia/Urumqi
+*Uzbekistan	001 Asia/Tashkent
+*Vanuatu	001 Pacific/Efate
+*Venezuela	001 America/Caracas
+*Vladivostok	001 Asia/Vladivostok
+*Volgograd	001 Europe/Volgograd
+*Vostok	001 Antarctica/Vostok
+*Wake	001 Pacific/Wake
+*Wallis	001 Pacific/Wallis
+*Yakutsk	001 Asia/Yakutsk
+*Yekaterinburg	001 Asia/Yekaterinburg
+*Yerevan	001 Asia/Yerevan
+*Yukon	001 America/Whitehorse

@@ -1,7 +1,13 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from ICU 74.2 icu4c/source/i18n/dtptngen.cpp
+//   © 2016 and later: Unicode, Inc. and others.
+//   Copyright (C) 1997-2016, International Business Machines Corporation and
+//   others. All Rights Reserved.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Unicode-3.0
 //! Rust date/time pattern generator replacing ICU's `udatpg_*` binding,
 //! backed by `icu_datetime`.
+
+#![allow(clippy::match_same_arms, clippy::too_many_lines)]
 
 use icu_calendar::{cal, types::RataDie, Date};
 use icu_datetime::fieldsets::builder::{DateFields, FieldSetBuilder, ZoneStyle};
@@ -10,10 +16,12 @@ use icu_datetime::options::{Length, SubsecondDigits, TimePrecision, YearStyle};
 use icu_datetime::preferences::HourCycle;
 use icu_datetime::{DateTimeFormatterPreferences, FixedCalendarDateTimeFormatter};
 use icu_time::zone::{UtcOffset, ZoneNameTimestamp};
+use php_intl_dates::Dates;
 use writeable::Writeable;
 
 use crate::error::UErrorCode;
-use crate::sys::ucal::UNIX_EPOCH_RD;
+use crate::locdisp::resbund;
+use crate::sys::ucal::{self, UNIX_EPOCH_RD};
 use crate::ustr;
 
 /// A date/time pattern generator (`udatpg_*`).
@@ -45,7 +53,22 @@ impl PatternGenerator {
         if clean.is_empty() {
             return Ok(Vec::new());
         }
-        let pat = best_pattern_for_locale(&self.locale, &clean);
+        // Fractions have no skeletons of their own: they follow the seconds.
+        let fraction = clean.chars().filter(|&c| c == 'S').count();
+        let seconds = clean.contains('s');
+        let clean = if seconds {
+            clean.replace('S', "")
+        } else {
+            clean
+        };
+        let mut pat = best_pattern_for_locale(&self.locale, &clean);
+        if fraction > 0 && seconds {
+            let data = crate::icu4x::numdata::LocaleData::get(&self.locale);
+            let decimal = &data.symbols[crate::icu4x::numdata::sym::DECIMAL];
+            if let Some(end) = pat.rfind('s') {
+                pat.insert_str(end + 1, &format!("{decimal}{}", "S".repeat(fraction)));
+            }
+        }
         Ok(pat.encode_utf16().collect())
     }
 }
@@ -75,8 +98,9 @@ fn field_slot(ch: char) -> Option<usize> {
         'a' | 'b' | 'B' => Some(7),
         'h' | 'H' | 'k' | 'K' | 'j' | 'J' | 'C' => Some(8),
         'm' => Some(9),
-        's' | 'S' | 'A' => Some(10),
-        'z' | 'Z' | 'O' | 'v' | 'V' | 'X' | 'x' => Some(11),
+        's' | 'A' => Some(10),
+        'S' => Some(11),
+        'z' | 'Z' | 'O' | 'v' | 'V' | 'X' | 'x' => Some(12),
         _ => None,
     }
 }
@@ -95,7 +119,7 @@ fn extract_skeleton(pattern: &str, base: bool) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let n = chars.len();
     let mut i = 0;
-    let mut slots: [Option<(char, usize)>; 12] = [None; 12];
+    let mut slots: [Option<(char, usize)>; 13] = [None; 13];
 
     while i < n {
         let c = chars[i];
@@ -169,8 +193,190 @@ fn extract_skeleton(pattern: &str, base: bool) -> String {
     out
 }
 
+/// The fields of a skeleton that numbers may be written for.
+fn is_numeric_field(ch: char, len: usize) -> bool {
+    match ch {
+        'M' | 'L' | 'Q' | 'q' | 'e' | 'c' => len < 3,
+        'G' | 'E' | 'a' | 'b' | 'B' | 'z' | 'v' | 'V' | 'O' => false,
+        _ => true,
+    }
+}
+
+type Fields = [Option<(char, usize)>; 13];
+
+/// `getBestRaw()` for the skeletons that the locale has a pattern for: the
+/// pattern of `fields` in `availableFormats`, and the skeleton it is under.
+fn available(locale: &str, fields: &Fields) -> Option<(&'static str, String)> {
+    let default = crate::common::default_locale();
+    let bundle = resbund::open(crate::locdisp::cal(), locale.as_bytes(), &default).ok()?;
+    let kind = ucal::calendar_kind_from_locale(locale, ucal::caltype::TRADITIONAL);
+    // A field in the widths CLDR has skeletons with, the closest first.
+    let widths = |field: Option<(char, usize)>| match field {
+        None => vec![String::new()],
+        Some(('M' | 'L', 4..)) => vec!["MMMM".to_owned(), "MMM".to_owned()],
+        Some(('Q', 4..)) => vec!["QQQQ".to_owned(), "QQQ".to_owned()],
+        Some((c @ ('M' | 'L' | 'Q'), 3)) => vec![c.to_string().replace('L', "M").repeat(3)],
+        Some(('E', 4..)) => vec!["EEEE".to_owned(), "E".to_owned()],
+        // Any name of the time zone goes where the generic one does.
+        Some(('z', _)) => vec!["z".to_owned(), "v".to_owned()],
+        // Those of the calendars with eras have four digits.
+        Some(('y' | 'Y' | 'u' | 'U' | 'r', _)) => vec!["y".to_owned(), "yyyy".to_owned()],
+        Some((c, _)) => vec![c.to_string().replace('L', "M")],
+    };
+    let mut keys = vec![String::new()];
+    // The order of the fields in a skeleton of CLDR.
+    for slot in [0, 1, 2, 3, 4, 6, 5, 7, 8, 9, 10, 11, 12] {
+        let widths = widths(fields[slot]);
+        let longer = |key: &String| {
+            widths
+                .iter()
+                .map(|w| format!("{key}{w}"))
+                .collect::<Vec<_>>()
+        };
+        keys = keys.iter().flat_map(longer).collect();
+    }
+    let kinds = [kind.as_str(), "gregorian"];
+    let found = kinds.into_iter().find_map(|kind| {
+        keys.iter().find_map(|key| {
+            let path = format!("calendar/{kind}/availableFormats/{key}");
+            Some((bundle.lookup(&path)?, key.clone()))
+        })
+    });
+    found
+}
+
+/// `adjustFieldTypes()`: `pattern`, found under the skeleton `key`, with the
+/// widths of the fields asked for.
+fn adjust(pattern: &str, key: &str, fields: &Fields) -> String {
+    let mut of_key: Fields = [None; 13];
+    for (c, len) in runs(key) {
+        if let Some(slot) = field_slot(c) {
+            of_key[slot] = Some((c, len));
+        }
+    }
+    let mut out = String::new();
+    let mut quoted = false;
+    for (c, len) in runs(pattern) {
+        if c == '\'' && len % 2 == 1 {
+            quoted = !quoted;
+        }
+        let slot = field_slot(c).filter(|_| !quoted);
+        let asked = slot.and_then(|slot| Some((slot, fields[slot]?)));
+        let Some((slot, (ask, ask_len))) = asked else {
+            out.extend(std::iter::repeat_n(c, len));
+            continue;
+        };
+        let ask_len = if ask == 'E' { ask_len.max(3) } else { ask_len };
+        let key_len = of_key[slot].map_or(0, |f| f.1);
+        let key_numeric = of_key[slot].is_some_and(|f| is_numeric_field(f.0, f.1));
+        // The widths of hours, minutes and seconds are the locale's, and so
+        // is a number in place of a name.
+        let keep =
+            matches!(slot, 8..=10) || key_len == ask_len || is_numeric_field(c, len) != key_numeric;
+        let len = if keep { len } else { ask_len };
+        let c = match slot {
+            1 if ask != 'Y' => c,
+            3 | 6 | 8 => c,
+            _ => ask,
+        };
+        out.extend(std::iter::repeat_n(c, len));
+    }
+    out
+}
+
+/// The runs of the same character.
+fn runs(text: &str) -> Vec<(char, usize)> {
+    let mut runs: Vec<(char, usize)> = Vec::new();
+    for c in text.chars() {
+        match runs.last_mut() {
+            Some(run) if run.0 == c => run.1 += 1,
+            _ => runs.push((c, 1)),
+        }
+    }
+    runs
+}
+
+/// The pattern of the full or the long style, whose skeletons ICU knows as
+/// well: of a date with a weekday, and of a time with its zone.
+fn of_style(locale: &str, fields: &Fields) -> Option<String> {
+    let style = match (fields[3], fields[6], fields[10], fields[12]) {
+        (Some((_, 4)), Some(('E', 4)), None, None) => 4,
+        (None, None, Some(_), Some(('z', len))) => usize::from(len < 4),
+        _ => return None,
+    };
+    let kind = ucal::calendar_kind_from_locale(locale, ucal::caltype::TRADITIONAL);
+    let pattern = *crate::sys::udat::date_time_patterns(locale, &kind).get(style)?;
+    let mut own: Fields = [None; 13];
+    for (c, len) in runs(&extract_skeleton(pattern, false)) {
+        own[field_slot(c)?] = Some((c, len));
+    }
+    // AM and PM go with the hours.
+    own[7] = None;
+    let same = |(a, b): (&Option<(char, usize)>, &Option<(char, usize)>)| match (a, b) {
+        (Some(a), Some(b)) => a.0 == b.0,
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    let long = |f: Option<(char, usize)>| f.is_none_or(|f| f.1 == 4);
+    let names = |f: &Fields| long(f[3]) && long(f[6]);
+    (own.iter().zip(fields).all(same) && names(&own))
+        .then(|| adjust(pattern, &extract_skeleton(pattern, false), fields))
+}
+
+/// `getBestPattern()` from the locale's `availableFormats`: of all the fields,
+/// or of the date and of the time, put together.
+fn from_available(locale: &str, fields: &Fields) -> Option<String> {
+    let mut fields = *fields;
+    if let Some(('j', len)) = fields[8] {
+        // The hours of the locale's time.
+        let time = crate::sys::udat::date_time_patterns(locale, "gregorian")
+            .get(3)
+            .copied()?;
+        let hour = runs(time)
+            .into_iter()
+            .find(|r| matches!(r.0, 'H' | 'h' | 'K' | 'k'))?;
+        let cycle = crate::sys::loc::keyword_value(locale, "hours").unwrap_or_default();
+        let hour = match cycle.as_str() {
+            "h11" | "h12" => 'h',
+            "h23" | "h24" => 'H',
+            _ if matches!(hour.0, 'H' | 'k') => 'H',
+            _ => 'h',
+        };
+        fields[8] = Some((hour, len));
+    }
+    // The pattern of `h` has AM and PM without being asked for them.
+    if matches!(fields[7], Some(('a', _))) && fields[8].is_some() {
+        fields[7] = None;
+    }
+    let find = |fields: &Fields| {
+        let (pattern, key) = available(locale, fields)?;
+        Some(adjust(pattern, &key, fields))
+    };
+    if let Some(pattern) = of_style(locale, &fields).or_else(|| find(&fields)) {
+        return Some(pattern);
+    }
+    // CLDR's patterns with a week depend on its number, and ICU has none.
+    if fields[4].is_some() {
+        return Some(String::new());
+    }
+    let (mut date, mut time) = (fields, fields);
+    date[7..].fill(None);
+    time[..7].fill(None);
+    if date == fields || time == fields {
+        return None;
+    }
+    let date = of_style(locale, &date).or_else(|| find(&date))?;
+    let time = of_style(locale, &time).or_else(|| find(&time))?;
+    let style = match (fields[3], fields[6]) {
+        (Some((_, 4)), Some(_)) => 0,
+        (Some((_, 4)), None) => 1,
+        (Some((_, 3)), _) => 2,
+        _ => 3,
+    };
+    Some(crate::sys::udat::glue_of_style(locale, style, &date, &time))
+}
+
 fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
-    let mut fields: [Option<(char, usize)>; 12] = [None; 12];
+    let mut fields: [Option<(char, usize)>; 13] = [None; 13];
     let chars: Vec<char> = clean_skel.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -184,6 +390,10 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
         }
     }
 
+    if let Some(pattern) = from_available(locale, &fields) {
+        return pattern;
+    }
+
     let has_era = fields[0].is_some();
     let has_year = fields[1].is_some();
     let has_month = fields[3].is_some();
@@ -191,8 +401,8 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
     let has_weekday = fields[6].is_some();
     let has_hour = fields[8].is_some();
     let has_min = fields[9].is_some();
-    let has_sec = fields[10].is_some();
-    let _has_zone = fields[11].is_some();
+    let has_sec = fields[10].is_some() || fields[11].is_some();
+    let _has_zone = fields[12].is_some();
 
     let mut builder = FieldSetBuilder::new();
     builder.date_fields = match (has_year, has_month, has_day, has_weekday) {
@@ -236,7 +446,7 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
     }
 
     if has_hour || has_min || has_sec {
-        builder.time_precision = if let Some((sc, sl)) = fields[10] {
+        builder.time_precision = if let Some((sc, sl)) = fields[11].or(fields[10]) {
             if sc == 'S' {
                 Some(TimePrecision::Subsecond(match sl {
                     1 => SubsecondDigits::S1,
@@ -259,7 +469,7 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
         };
     }
 
-    if let Some((zc, zl)) = fields[11] {
+    if let Some((zc, zl)) = fields[12] {
         builder.zone_style = Some(match (zc, zl) {
             ('z', 4..) => ZoneStyle::SpecificLong,
             ('z', _) => ZoneStyle::SpecificShort,
@@ -297,9 +507,17 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
         .build_composite()
         .ok()
         .and_then(|fset| {
-            FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new(prefs, fset).ok()
+            FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new_unstable(
+                &Dates, prefs, fset,
+            )
+            .ok()
         })
-        .map(|dtf| dtf.format(&sample_zdt).pattern().write_to_string().into_owned())
+        .map(|dtf| {
+            dtf.format(&sample_zdt)
+                .pattern()
+                .write_to_string()
+                .into_owned()
+        })
         .unwrap_or_else(|| clean_skel.to_owned());
 
     // Some locales (e.g. `de`) use a numeric month in `Length::Medium` (`dd.MM.y`),
@@ -314,17 +532,33 @@ fn best_pattern_for_locale(locale: &str, clean_skel: &str) -> String {
             .build_composite()
             .ok()
             .and_then(|fset| {
-                FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new(prefs, fset).ok()
+                FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new_unstable(
+                    &Dates, prefs, fset,
+                )
+                .ok()
             })
-            .map(|dtf| dtf.format(&sample_zdt).pattern().write_to_string().into_owned());
+            .map(|dtf| {
+                dtf.format(&sample_zdt)
+                    .pattern()
+                    .write_to_string()
+                    .into_owned()
+            });
         date_only.length = Some(Length::Long);
         let long_date = date_only
             .build_composite()
             .ok()
             .and_then(|fset| {
-                FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new(prefs, fset).ok()
+                FixedCalendarDateTimeFormatter::<cal::Gregorian, _>::try_new_unstable(
+                    &Dates, prefs, fset,
+                )
+                .ok()
             })
-            .map(|dtf| dtf.format(&sample_zdt).pattern().write_to_string().into_owned());
+            .map(|dtf| {
+                dtf.format(&sample_zdt)
+                    .pattern()
+                    .write_to_string()
+                    .into_owned()
+            });
         if let (Some(md), Some(ld)) = (med_date, long_date) {
             if base_pat.contains(&md) {
                 base_pat = base_pat.replacen(&md, &ld, 1);
@@ -374,7 +608,7 @@ fn pattern_month_width(pattern: &str) -> Option<usize> {
     None
 }
 
-fn apply_skeleton_overrides(pattern: &str, fields: &[Option<(char, usize)>; 12]) -> String {
+fn apply_skeleton_overrides(pattern: &str, fields: &[Option<(char, usize)>; 13]) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let n = chars.len();
     let mut i = 0;
@@ -439,6 +673,18 @@ fn apply_skeleton_overrides(pattern: &str, fields: &[Option<(char, usize)>; 12])
                         // Day: honor `dd` padding
                         5 => {
                             let use_len = if req_len == 2 && c == 'd' { 2 } else { cur_len };
+                            for _ in 0..use_len {
+                                out.push(c);
+                            }
+                            continue;
+                        }
+                        // Weekday: a short name for a short one
+                        6 if c == 'E' && req_ch == 'E' => {
+                            let use_len = match req_len {
+                                1..=3 if cur_len > 3 => 1,
+                                1..=3 => cur_len,
+                                _ => req_len,
+                            };
                             for _ in 0..use_len {
                                 out.push(c);
                             }

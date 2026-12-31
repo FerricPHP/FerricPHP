@@ -10,6 +10,7 @@
 //! The one `unsafe` block left is `loc::lc_messages`'s `setlocale` query.
 #![allow(unsafe_code)]
 
+mod calsys;
 pub mod loc;
 pub mod rbt;
 pub mod rbt_pars;
@@ -27,6 +28,8 @@ pub mod ures;
 pub mod uset;
 pub mod utext;
 pub mod utrans;
+pub mod zone_names;
+pub mod zones;
 
 /// The empty type of a handle whose service is not implemented yet: a
 /// value of it cannot exist, so code holding one is unreachable.

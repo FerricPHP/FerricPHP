@@ -18,6 +18,8 @@ fn main() {
         ("src/locdisp/region.txt", "region"),
         ("src/locdisp/curr.txt", "curr"),
         ("src/locdisp/num.txt", "num"),
+        ("src/locdisp/cal.txt", "cal"),
+        ("src/locdisp/zone.txt", "zone"),
         ("src/icu4x/rbnf_data.txt", "rbnf"),
     ] {
         println!("cargo:rerun-if-changed={src}");

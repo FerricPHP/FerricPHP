@@ -92,28 +92,25 @@
 //!   numbering systems).
 //! * **`Intl\NumberFormatter` / `NumberRangeFormatter`** (10; `unumf_*` 8,
 //!   `unumrf_*` 7): skeletons and range formatting — missing.
-//! * **`IntlDateFormatter`** (78; `udat_*` 15): `icu_datetime` (semantic
-//!   field sets, `DateTimeNames` with patterns, time zone names) — partial:
-//!   ICU pattern semantics, lenient flag, capitalization context;
-//!   parsing (`udat_parse*`) — missing.
-//! * **`IntlDatePatternGenerator`** (8; `udatpg_*` 6): missing (ICU4X keeps
-//!   skeleton matching internal to `icu_datetime`).
+//! * **`IntlDateFormatter`** (78; `udat_*` 15): the names of months and
+//!   days by `icu_datetime`, over CLDR 44.1's data
+//!   (`php-intl-dates`); the patterns of ICU's bundles, their numbers and
+//!   parsing are ICU's rules in `crate::sys::udat`.
+//! * **`IntlDatePatternGenerator`** (8; `udatpg_*` 6): the skeletons of
+//!   ICU's `availableFormats` (`crate::sys::udatpg`), others by the field
+//!   sets of `icu_datetime`.
 //! * **`MessageFormatter`** (53; `umsg_*` 5): pattern parser ours
 //!   (`msgpattern`); `MessageFormat` 1 formatting and parsing (choice,
 //!   plural, select, nested number/date formats) — missing.
 //!   `uplrules_*` (4) behind plural arguments: `icu_plurals` — ICU4X.
-//! * **`IntlCalendar` / `IntlGregorianCalendar`** (104; `ucal_*` 44):
-//!   `icu_calendar` (dates in the Gregorian, Buddhist, Japanese, Chinese,
-//!   Dangi, Hebrew, Islamic, Indian, Persian, Coptic, Ethiopic and ROC
-//!   calendars, Temporal-style arithmetic, week information) — partial:
-//!   ICU's field model (set, add, roll, clear, lenient, fieldDifference,
-//!   limits), milliseconds, the Julian–Gregorian switch
-//!   (`setGregorianChange`), `getKeywordValuesForLocale` — missing.
-//! * **`IntlTimeZone`** (64; the `ucal_*` time zone functions): `icu_time`
-//!   (IANA ↔ BCP 47 ids, canonical ids, Windows → IANA, offsets from 2015
-//!   on) — partial: full transition history, DST savings, IANA → Windows,
-//!   country lists, the tz data version; display names via
-//!   `icu_datetime` — partial.
+//! * **`IntlCalendar` / `IntlGregorianCalendar`** (104; `ucal_*` 44): the
+//!   calendar systems of `icu_calendar`, with ICU's numbers for years, eras
+//!   and months (`crate::sys::calsys`), under ICU's field model (set, add,
+//!   roll, clear, lenient, fieldDifference, limits) in `crate::sys::ucal`.
+//! * **`IntlTimeZone`** (64; the `ucal_*` time zone functions): ICU's
+//!   `zoneinfo64` (tz 2023c) read with ICU4X's `zoneinfo64` crate
+//!   (`crate::sys::zones`), its IDs and names from ICU's bundles
+//!   (`crate::sys::zone_names`).
 //! * **`IntlRelativeDateTimeFormatter`** (19; `ureldatefmt_*` 5,
 //!   `ucasemap_*` 4): `icu_experimental::relativetime` — partial
 //!   (`combineDateAndTime` missing); title-casing: `icu_casemap` — ICU4X.

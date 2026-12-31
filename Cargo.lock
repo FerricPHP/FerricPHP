@@ -1412,10 +1412,8 @@ dependencies = [
  "displaydoc",
  "fixed_decimal",
  "icu_calendar",
- "icu_datetime_data",
  "icu_decimal",
  "icu_locale_core",
- "icu_locale_fallback",
  "icu_pattern",
  "icu_plurals",
  "icu_provider",
@@ -1425,12 +1423,6 @@ dependencies = [
  "writeable",
  "zerovec",
 ]
-
-[[package]]
-name = "icu_datetime_data"
-version = "2.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03801a886f2a71cebe1f45967cfd189d5c13330e0ab1ad3dde2ec4189ac123de"
 
 [[package]]
 name = "icu_decimal"
@@ -3019,6 +3011,7 @@ dependencies = [
 name = "php-intl"
 version = "0.1.0"
 dependencies = [
+ "calendrical_calculations",
  "encoding_rs",
  "fixed_decimal",
  "icu_calendar",
@@ -3036,10 +3029,25 @@ dependencies = [
  "icu_time",
  "libc",
  "php-date",
+ "php-intl-dates",
  "php-memlimit",
  "php-runtime",
  "unicode-bidi",
  "writeable",
+ "zerovec",
+ "zoneinfo64",
+]
+
+[[package]]
+name = "php-intl-dates"
+version = "0.1.0"
+dependencies = [
+ "icu_datetime",
+ "icu_decimal",
+ "icu_locale_fallback",
+ "icu_pattern",
+ "icu_provider",
+ "icu_time",
  "zerovec",
 ]
 
@@ -3791,6 +3799,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "resb"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22d392791f3c6802a1905a509e9d1a6039cbbcb5e9e00e5a6d3661f7c874f390"
+dependencies = [
+ "potential_utf",
+ "serde_core",
+]
 
 [[package]]
 name = "ring"
@@ -5055,3 +5073,16 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zoneinfo64"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed6eb2607e906160c457fd573e9297e65029669906b9ac8fb1b5cd5e055f0705"
+dependencies = [
+ "calendrical_calculations",
+ "icu_locale_core",
+ "potential_utf",
+ "resb",
+ "serde",
+]

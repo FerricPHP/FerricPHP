@@ -243,6 +243,8 @@ struct Compiled {
     formats: HashMap<usize, SubFormat>,
     /// `getArgTypeList()` (numbered arguments).
     arg_types: Vec<FType>,
+    /// `hasArgTypeConflicts`: an argument is of two types.
+    conflicts: bool,
 }
 
 impl Compiled {
@@ -250,6 +252,7 @@ impl Compiled {
         let pat = MessagePattern::parse(pattern)?;
         let mut formats = HashMap::new();
         let mut arg_types: Vec<FType> = Vec::new();
+        let mut conflicts = false;
         let parts = pat.parts().to_vec();
         let mut i = 1;
         while i < parts.len() {
@@ -282,6 +285,7 @@ impl Compiled {
                 if arg_types.len() <= n {
                     arg_types.resize(n + 1, FType::Object);
                 }
+                conflicts |= arg_types[n] != FType::Object && arg_types[n] != ty;
                 arg_types[n] = ty;
             }
             i += 1;
@@ -290,6 +294,7 @@ impl Compiled {
             pat,
             formats,
             arg_types,
+            conflicts,
         })
     }
 }
@@ -425,6 +430,11 @@ impl MessageFormatter {
         let icu = umsg::MessageFormat::open(&upat, &locale).map_err(|(c, pe)| (c, pe, false))?;
         let compiled =
             Compiled::new(&upat, &locale).map_err(|c| (c, UParseError::default(), false))?;
+        // umsg_open(); umsg_applyPattern() does not look.
+        if compiled.conflicts {
+            let code = UErrorCode::ARGUMENT_TYPE_MISMATCH;
+            return Err((code, UParseError::default(), false));
+        }
         Ok(Self {
             icu,
             locale,
@@ -1521,7 +1531,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust MessageFormat pattern check (ICU was deleted)"]
     fn basic() {
         assert_eq!(
             fmt("en_US", "Hello {0}!", &[MsgValue::Str(b"World")]),
@@ -1550,7 +1559,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust MessageFormat pattern check (ICU was deleted)"]
     fn plural_select_choice() {
         let p = "{0,plural,offset:1 =1{only} one{# other} other{{0,number,#.00} #}}";
         assert_eq!(fmt("en", p, &[MsgValue::Int(1)]), "only");
@@ -1576,7 +1584,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust MessageFormat pattern check (ICU was deleted)"]
     fn named() {
         let a = [
             (MsgKey::Name(b"n"), MsgValue::Int(5)),
@@ -1595,7 +1602,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust MessageFormat pattern check (ICU was deleted)"]
     fn parse() {
         let r = parse_message(
             "en",
@@ -1613,7 +1619,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust MessageFormat pattern check (ICU was deleted)"]
     fn errors() {
         let e = MessageFormatter::new("en", b"{0,choice}").unwrap_err();
         assert_eq!(e.intl_code(), UErrorCode::PATTERN_SYNTAX_ERROR);
@@ -1631,7 +1636,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust MessageFormat pattern check (ICU was deleted)"]
     fn nested_timezone_and_set_pattern_preserve() {
         let dt = PhpDateTime {
             timestamp: 1_679_911_200, // 2023-03-27 10:00:00 UTC -> 19:00 Asia/Tokyo

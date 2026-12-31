@@ -207,7 +207,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "needs the Rust ResourceBundle (ICU was deleted)"]
     fn bundles() {
         let (rb, _) = ResourceBundle::new(Some("es"), None, true).unwrap();
         assert_eq!(rb.count(), 14);

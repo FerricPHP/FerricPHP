@@ -20,7 +20,7 @@ Each tree file holds its bundles in name order, a pre-order dump of each:
     [key             an array starts
     }  ]             the table or array ends
     key<TAB>text     a string (in an array the key is empty)
-    >key<TAB>path    an alias (num.txt only; its path starts /LOCALE/)
+    >key<TAB>path    an alias (num.txt, cal.txt; its path starts /LOCALE/)
 
 Integer, binary and int-vector resources are left out.  Of `curr` only
 `Currencies`, `Currencies%narrow`, `CurrencyPlurals` and
@@ -31,10 +31,15 @@ bundle: misc/numberingSystems.txt, its integers as strings, and a
 `supplementalData` one: the `CurrencyMap` of curr/supplementalData.txt
 resolved to each region's currency as ucurr_forLocale() picks it (the
 first legal tender, else the first), and its `CurrencyMeta` (digits,
-rounding, cash digits, cash rounding, space-separated).  alias.txt has
+rounding, cash digits, cash rounding, space-separated).  cal.txt has the
+`calendar` tables' DateTimePatterns, availableFormats, quarters and periods of a day, the names of
+yesterday, today and tomorrow, and a `supplementalData` bundle (see
+`calendar_data()`).  zone.txt has the `zoneStrings` of the zone
+bundles.  zones.txt has the time zones (`zones()`).  alias.txt has
 one `language<TAB>replacement` line per entry.
 """
 
+import datetime
 import os
 import re
 import sys
@@ -106,14 +111,14 @@ class Parser:
             return ('table', {})
         if k in ('s', 'w') and k1 not in ('{',) and not (k == 's' and self.peek(1)[0] == 'w'
                                                           and self.peek(1)[1].startswith(':')):
-            items, cur = [], []
+            items, cur, comma = [], [], False
             while True:
                 k, v = self.take()
                 if k in ('s', 'w'):
                     cur.append(v)
                 elif k == ',':
                     items.append(''.join(cur))
-                    cur = []
+                    cur, comma = [], True
                 elif k == '}':
                     if cur:
                         items.append(''.join(cur))
@@ -125,7 +130,8 @@ class Parser:
                     raise ValueError(f'unexpected {k} in an array at token {self.i}')
             if ty == 'alias':
                 return ('alias', items[0] if items else '')
-            return ('str', items[0]) if len(items) == 1 and ty != 'array' else ('array', items)
+            single = len(items) == 1 and ty != 'array' and not comma
+            return ('str', items[0]) if single else ('array', items)
         if k == '{':
             items = []
             while self.peek()[0] != '}':
@@ -183,7 +189,38 @@ def emit(out, key, node, aliases=False):
     # raw (int, binary, intvector): dropped
 
 
-def tree(src, out_path, keep=None, aliases=False, extra=()):
+def calendars(top):
+    """Of the `calendar` table only what makes an IntlDateFormatter's pattern
+    of its styles or of a skeleton, and the names of eras, of which ICU4X has
+    only the modern ones, and of quarters and the periods of a day, which it has
+    none of; of
+    `fields` the names of the days around today."""
+    kind, types = top.get('calendar', ('table', {}))
+    keep = ('DateTimePatterns', 'DateTimePatterns%atTime', 'dayPeriod',
+            'availableFormats', 'eras', 'monthNames', 'quarters')
+    kept = {}
+    for name, (kind, table) in types.items():
+        if kind == 'alias':
+            kept[name] = (kind, table)
+        elif kind == 'table':
+            # Of the names of the months only which bundle has them.
+            months = table.get('monthNames', ('alias', None))[0]
+            table = {k: v if k != 'monthNames' or months == 'alias' else ('table', {})
+                     for k, v in table.items() if k in keep}
+            if table.get('availableFormats', ('alias',))[0] == 'table':
+                # Without those that depend on a number (of a week).
+                formats = table['availableFormats'][1].items()
+                formats = {k: v for k, v in formats if v[0] == 'str' and '%' not in k}
+                table['availableFormats'] = ('table', formats)
+            if table:
+                kept[name] = (kind, table)
+    kind, fields = top.get('fields', ('table', {}))
+    kind, day = fields.get('day', ('table', {}))
+    fields = {'day': ('table', {'relative': day['relative']})} if 'relative' in day else {}
+    return {**top, 'calendar': ('table', kept), 'fields': ('table', fields)}
+
+
+def tree(src, out_path, keep=None, aliases=False, extra=(), change=lambda top: top):
     out = []
     for f in sorted(os.listdir(src)):
         if not f.endswith('.txt') or f in ('pool.res',):
@@ -193,6 +230,7 @@ def tree(src, out_path, keep=None, aliases=False, extra=()):
         name = f[:-4]
         bname, (kind, top) = Parser(text).bundle()
         assert bname == name and kind == 'table', f
+        top = change(top)
         out.append('@B ' + name)
         for k, tag in (('%%ALIAS', '@A '), ('%%Parent', '@P ')):
             if k in top:
@@ -271,6 +309,134 @@ def currency_data(path):
     return out
 
 
+def calendar_data(misc):
+    """What the calendars of ICU read of its supplemental data, as a
+    `supplementalData` bundle: `dayPeriodRules`, for each language the period
+    of each hour, and before them those of midnight and noon if it has them;
+    `eras`, the first day of each era of the Japanese calendar; `weekData`."""
+    def read(name):
+        with open(os.path.join(misc, name), encoding='utf-8-sig') as fh:
+            return fh.read()
+    _, (kind, top) = Parser(read('dayPeriods.txt')).bundle()
+    out = ['@B supplementalData', '{dayPeriodRules']
+    sets = top['rules'][1]
+    for locale, (kind, name) in sorted(top['locales'][1].items(), key=lambda e: e[0].encode()):
+        hours, at = [None] * 24, ''
+        for period, (kind, rule) in sets[name][1].items():
+            if 'at' in rule:
+                at += period + ' '
+                continue
+            start, end = (int(rule[k][1][:2]) for k in ('from', 'before'))
+            for h in range(start, end if start < end else end + 24):
+                hours[h % 24] = period
+        assert None not in hours, locale
+        out.append(locale + '\t' + at + ' '.join(hours))
+    text = read('supplementalData.txt')
+    japanese = re.search(r'^        japanese\{.*?^        \}', text, re.M | re.S).group()
+    eras = sorted((int(n), start) for n, start in
+                  re.findall(r'(\d+)\{\s*start:intvector\{([^}]*)\}', japanese))
+    assert [n for n, _ in eras] == list(range(len(eras))), 'an era is missing'
+    out += ['}', '[eras'] + ['\t' + ' '.join(re.findall(r'-?\d+', start)) for _, start in eras]
+    out += [']', '{weekData']
+    week = re.search(r'^    weekData\{.*?^    \}', text, re.M | re.S).group()
+    for region, data in sorted(re.findall(r'(\w+):intvector\{([^}]*)\}', week)):
+        out.append(region + '\t' + ' '.join(re.findall(r'\d+', data)))
+    out.append('}')
+    return out
+
+
+def zones(misc, out_path):
+    """The time zones of zoneinfo64.txt, a line each in their order there:
+    the ID; the region; the ID of the zone it is a link to, if it is one; its
+    canonical ID in CLDR and the one in the tz database, if they are others;
+    the Windows zone; `1` if its region is known by this zone; its BCP 47 ID; the
+    metazones it has been in, each with the seconds of the epoch it is in it from
+    and to; and of a zone that is no link each pair of a standard offset and what
+    daylight time adds to it.  Then a line for each Windows zone, `>`, its name,
+    and the first zone in each region, and for each metazone, `*`, its name, and
+    the zone it is known by in each region."""
+    def table(name, *path):
+        with open(os.path.join(misc, name), encoding='utf-8-sig') as fh:
+            _, node = Parser(fh.read()).bundle()
+        for key in path:
+            node = node[1][key]
+        return {k.replace(':', '/'): v[1] for k, v in node[1].items()}
+
+    with open(os.path.join(misc, 'zoneinfo64.txt'), encoding='utf-8') as fh:
+        text = fh.read()
+    head, rest = text.split('\n Names {', 1)
+    names, rest = rest.split('\n }', 1)
+    names = re.findall(r'"([^"]+)"', names)
+    regions = re.findall(r'"([^"]+)"', rest.split('Regions:array {', 1)[1])
+    version = re.search(r'TZVersion \{ "([^"]+)" \}', head).group(1)
+    items = re.findall(r'/\* (\S+) \*/ :(int|table) \{(.*?)\} //Z#(\d+)', head, re.S)
+    assert len(items) == len(names) == len(regions), (len(items), len(names), len(regions))
+    assert [i[0] for i in items] == names
+    target = {n: names[int(body)] if kind == 'int' else n for n, kind, body, _ in items}
+    is_canonical = table('timezoneTypes.txt', 'typeMap', 'timezone')
+    alias = table('timezoneTypes.txt', 'typeAlias', 'timezone')
+    iana = table('timezoneTypes.txt', 'ianaMap', 'timezone')
+    windows = table('windowsZones.txt', 'mapTimezones')
+    of_zone = {}
+    for win in sorted(windows, key=lambda k: k.encode()):
+        for region in sorted(windows[win]):
+            for zone in windows[win][region][1].split(' '):
+                of_zone.setdefault(zone, win)
+
+    def canonical(name):
+        if name in is_canonical:
+            return name
+        return alias.get(name) or alias.get(target[name]) or target[name]
+
+    # ZoneMeta::getCanonicalCountry()
+    in_region = {}
+    for name, region in zip(names, regions):
+        if canonical(name) == name and region != '001':
+            in_region.setdefault(region, []).append(name)
+    primary = {z[0] for z in in_region.values() if len(z) == 1}
+    primary |= set(table('metaZones.txt', 'primaryZones').values())
+    def seconds(date):
+        date = datetime.datetime.strptime(date + ' +0000', '%Y-%m-%d %H:%M %z')
+        return int(date.timestamp())
+
+    metazones = {}
+    for zone, periods in table('metaZones.txt', 'metazoneInfo').items():
+        of = []
+        for period in periods:
+            if isinstance(period, tuple):
+                period = period[1]
+            period = period if isinstance(period, list) else [period]
+            name, start, end = (period + ['1970-01-01 00:00', '9999-12-31 23:59'])[:3]
+            of.append(f'{name} {seconds(start)} {seconds(end)}')
+        metazones[zone] = ';'.join(of)
+    golden = table('metaZones.txt', 'mapTimezones')
+
+    out = ['=' + version]
+    for (name, kind, body, _), region in zip(items, regions):
+        canon = canonical(name)
+        offsets = ''
+        if kind == 'table':
+            pairs = re.findall(r'-?\d+', re.search(r'typeOffsets:intvector \{([^}]*)\}', body).group(1))
+            offsets = ' '.join(f'{a},{b}' for a, b in zip(pairs[::2], pairs[1::2]))
+            links = re.search(r'links:intvector \{([^}]*)\}', body)
+            links = [names[int(i)] for i in re.findall(r'\d+', links.group(1))] if links else [name]
+            assert links == [n for n in names if target[n] == name], name
+        out.append('\t'.join((name, region, target[name] if target[name] != name else '',
+                              canon if canon != name else '',
+                              iana.get(canon, ''), of_zone.get(canon, ''),
+                              '1' if canon in primary else '',
+                              is_canonical.get(canon, ''), metazones.get(canon, ''), offsets)))
+    for win in sorted(windows, key=lambda k: k.encode()):
+        firsts = (f"{r} {ids[1].split(' ')[0]}" for r, ids in sorted(windows[win].items()))
+        out.append('>' + win + '\t' + '\t'.join(firsts))
+    for name in sorted(golden, key=lambda k: k.encode()):
+        zones = (f'{r} {z[1]}' for r, z in sorted(golden[name].items()))
+        out.append('*' + name + '\t' + '\t'.join(zones))
+    with open(out_path, 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(out) + '\n')
+    print(out_path, len(out), 'lines')
+
+
 def main():
     data, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
@@ -282,6 +448,10 @@ def main():
          aliases=True,
          extra=numbering_systems(os.path.join(data, 'misc', 'numberingSystems.txt'))
          + currency_data(os.path.join(data, 'curr', 'supplementalData.txt')))
+    tree(os.path.join(data, 'locales'), os.path.join(out, 'cal.txt'), {'calendar', 'fields'},
+         aliases=True, change=calendars, extra=calendar_data(os.path.join(data, 'misc')))
+    tree(os.path.join(data, 'zone'), os.path.join(out, 'zone.txt'), {'zoneStrings'})
+    zones(os.path.join(data, 'misc'), os.path.join(out, 'zones.txt'))
     aliases(os.path.join(data, 'misc', 'metadata.txt'), os.path.join(out, 'alias.txt'))
 
 

@@ -747,37 +747,7 @@ impl IntlCalendar {
 
     /// `IntlGregorianCalendar::isLeapYear($year)`.
     pub fn is_leap_year(&self, year: i64) -> Result<bool> {
-        let y = int32_arg(year, 1)?;
-        let cutover_year = self.cutover_year();
-        Ok(if y >= cutover_year {
-            y.rem_euclid(4) == 0 && (y % 100 != 0 || y % 400 == 0)
-        } else {
-            y.rem_euclid(4) == 0
-        })
-    }
-
-    fn cutover_year(&self) -> i32 {
-        const DAY: f64 = 86_400_000.0;
-        let change = self.cal.gregorian_change().unwrap_or(-12_219_292_800_000.0);
-        let day = (change / DAY).floor();
-        let date = if day <= f64::from(i32::MIN) {
-            f64::from(i32::MIN) * DAY
-        } else if day >= f64::from(i32::MAX) {
-            f64::from(i32::MAX) * DAY
-        } else {
-            change
-        };
-        let zone = self.cal.time_zone_id().unwrap_or_default();
-        let Ok(mut g) = Calendar::open(Some(&zone), Some("en_US"), caltype::GREGORIAN) else {
-            return 1582;
-        };
-        let _ = g.set_millis(date);
-        let y = g.get(field::YEAR).unwrap_or(1582);
-        if g.get(field::ERA).unwrap_or(1) == 0 {
-            1 - y
-        } else {
-            y
-        }
+        Ok(self.cal.is_leap_year(int32_arg(year, 1)?))
     }
 }
 
@@ -814,7 +784,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn create_and_fields() {
         let mut c = IntlCalendar::create_instance(&utc(), Some("en_US")).unwrap();
         assert!(c.is_gregorian());
@@ -833,7 +802,6 @@ mod tests {
     /// Expected values: php-src `ext/intl/tests/calendar_getTemporalMonthCode.phpt`
     /// (the method is new in master; PHP 8.5 does not have it).
     #[test]
-    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn temporal_month_code() {
         if common::ICU_MAJOR < 73 {
             return;
@@ -861,7 +829,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn from_date_time_reuses_prototype() {
         let at = |timestamp| PhpDateTime {
             timestamp,
@@ -880,7 +847,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn from_date_time_ms_and_non_finite_set_time() {
         let pos = PhpDateTime {
             timestamp: 0,
@@ -917,7 +883,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn gregorian_bits() {
         let c = IntlCalendar::gregorian(&utc(), Some("en_US")).unwrap();
         assert!(c.is_leap_year(2000).unwrap());
@@ -930,7 +895,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Rust IntlCalendar (ICU was deleted)"]
     fn to_date_time() {
         let mut c =
             IntlCalendar::create_instance(&TimeZone::create_time_zone(b"GMT+01:00").unwrap(), None)

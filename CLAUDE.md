@@ -89,7 +89,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-openssl`  — OpenSSL binding with ext/openssl semantics
 - `crates/php-sqlite`   — ext/sqlite3 and ext/pdo_sqlite over Turso (`turso_core`), an in-process SQLite reimplementation in Rust
 - `crates/php-libxml`   — libxml2 2.15.3 and libxslt 1.1.45 in Rust, exporting their C ABI and linked statically (`src/libxml2/`, our derived copy of libxml-rs 0.1.0-alpha.60; libxslt and libexslt in `src/libxml2/xslt/` and `exslt/`; the C headers its users' glue reads in `include/`), plus the FFI base, ext/libxml, ext/xml (expat-style) and ext/xmlwriter; dom/simplexml/xmlreader/xsl build on it
-- `crates/php-intl`     — ICU binding with ext/intl semantics; normalization, IDNA, grapheme breaks, IntlChar and the error names are in safe Rust (ref: ext/intl)
+- `crates/php-intl`     — ext/intl on ICU4X's crates and ICU 74.2's data, in Rust, without ICU: `src/locdisp/*.txt` are ICU's bundles (`tools/gen_display_names.py`), `dates/` is CLDR 44.1 for `icu_datetime` (`tools/icu4x-datagen`), `src/sys/zoneinfo64.res` is tz 2023c; `tests/*_oracle.rs` compare it with C PHP 8.5's answers (ref: ext/intl, ICU)
 - `crates/php-exif`     — EXIF/JPEG/TIFF metadata parser with ext/exif semantics (ref: ext/exif)
 - `crates/php-sockets`  — ext/sockets over libc
 - `crates/php-sysv`     — ext/sysvmsg, sysvsem, sysvshm, shmop over libc

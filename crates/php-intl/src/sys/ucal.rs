@@ -1,24 +1,29 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Rust `Calendar` and `TimeZone` implementation replacing the former `ucal_*`
-//! binding, reusing `php-date` (IANA tzdb + Gregorian math) and `icu_calendar`
-//! (non-Gregorian calendars + locale week rules).
+// Derived from ICU 74.2 icu4c/source/i18n/calendar.cpp, gregocal.cpp and
+// hebrwcal.cpp, chnsecal.cpp, islamcal.cpp, astro.cpp (adding and rolling
+// months, the astronomical Islamic months)
+//   © 2016 and later: Unicode, Inc. and others.
+//   Copyright (C) 1997-2016, International Business Machines Corporation and
+//   others. All Rights Reserved.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Unicode-3.0
+//! ICU's `Calendar` over the calendar systems of ICU4X's `icu_calendar`
+//! (`calsys.rs`) and the time zones of its `zoneinfo64` (`zones.rs`), and the
+//! `ucal_*` functions about time zones.
+
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::struct_excessive_bools,
+    clippy::too_many_lines,
+    clippy::unused_self,
+    clippy::wildcard_imports
+)]
 
 use std::cell::Cell;
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
 
-use icu_calendar::types::{Month, RataDie, Weekday};
-use icu_calendar::week::WeekInformation;
-use icu_calendar::{AnyCalendar, AnyCalendarKind, Date};
-use icu_locale_core::Locale;
-use icu_provider::DataProvider;
-use icu_time::provider::windows::TimezoneIdentifiersWindowsV1;
-use icu_time::provider::Baked as TimeBaked;
-use icu_time::zone::iana::IanaParserExtended;
-use icu_time::zone::WindowsParser;
-
+use super::calsys::{self, Cutover, Limit, System};
+use super::zones::{self, Side, Transition, ZoneSpec};
 use crate::error::UErrorCode;
+use crate::locdisp::resbund::{self, Node};
 use crate::ustr;
 
 /// `UCalendarType`.
@@ -35,393 +40,23 @@ const DEFAULT_GREGORIAN_CHANGE_MS: f64 = -12_219_292_800_000.0;
 pub(crate) const UNIX_EPOCH_RD: i64 = 719_163;
 /// Unix epoch (1970-01-01) as Julian Day Number.
 const UNIX_EPOCH_JDN: i64 = 2_440_588;
-const MS_PER_DAY: i64 = 86_400_000;
 
-/// Resolved timezone backing `Calendar` and `IntlTimeZone`.
-#[derive(Debug, Clone)]
-pub(crate) enum ZoneSpec {
-    Iana(String, Arc<php_date::tz::TzInfo>),
-    Fixed { id: String, offset_ms: i32 },
-}
-
-impl ZoneSpec {
-    pub(crate) fn id(&self) -> &str {
-        match self {
-            Self::Iana(id, _) | Self::Fixed { id, .. } => id,
-        }
-    }
-
-    /// Standard (raw) offset and DST savings (both in ms) at UTC timestamp `utc_ms`.
-    pub(crate) fn offset_at_ms(&self, utc_ms: f64) -> (i32, i32) {
-        match self {
-            Self::Fixed { offset_ms, .. } => (*offset_ms, 0),
-            Self::Iana(_, info) => {
-                #[allow(clippy::cast_possible_truncation)]
-                let ts = (utc_ms / 1000.0).floor() as i64;
-                let (total_s, isdst, _) = info.zone_at(ts);
-                let total_ms = total_s.saturating_mul(1000);
-                if !isdst {
-                    (total_ms, 0)
-                } else {
-                    let std_s = iana_std_offset_secs(info, ts).unwrap_or(total_s - 3600);
-                    let std_ms = std_s.saturating_mul(1000);
-                    let dst_ms = total_ms.saturating_sub(std_ms);
-                    if dst_ms == 0 {
-                        (total_ms - 3_600_000, 3_600_000)
-                    } else {
-                        (std_ms, dst_ms)
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn utc_from_local_ms(
-        &self,
-        local_ms: f64,
-        non_existing: i32,
-        duplicated: i32,
-    ) -> f64 {
-        if non_existing == 2 {
-            if let Self::Iana(_, _) = self {
-                let (raw0, dst0) = self.offset_at_ms(local_ms);
-                let utc_a = local_ms - f64::from(raw0 + dst0);
-                let (raw_a, dst_a) = self.offset_at_ms(utc_a);
-                let utc_b = local_ms - f64::from(raw_a + dst_a);
-                let (raw_b, dst_b) = self.offset_at_ms(utc_b);
-                if raw_a + dst_a != raw_b + dst_b {
-                    if let Some(t_ms) = self.transition_ms(utc_a.min(utc_b), 0) {
-                        return t_ms;
-                    }
-                }
-            }
-        }
-        let (raw_off, dst_off) = self.offset_from_local_ms(local_ms, non_existing, duplicated);
-        local_ms - f64::from(raw_off + dst_off)
-    }
-
-    pub(crate) fn offset_from_local_ms(
-        &self,
-        local_ms: f64,
-        non_existing: i32,
-        duplicated: i32,
-    ) -> (i32, i32) {
-        match self {
-            Self::Fixed { offset_ms, .. } => (*offset_ms, 0),
-            Self::Iana(_, _) => {
-                // First pass at raw offset, then refine; check transition around local_ms.
-                let (raw0, dst0) = self.offset_at_ms(local_ms);
-                let utc_a = local_ms - f64::from(raw0 + dst0);
-                let (raw_a, dst_a) = self.offset_at_ms(utc_a);
-                let utc_b = local_ms - f64::from(raw_a + dst_a);
-                let (raw_b, dst_b) = self.offset_at_ms(utc_b);
-                if raw_a + dst_a == raw_b + dst_b {
-                    // Check if local_ms falls in a repeated (fall-back) hour:
-                    // probe 1 hour earlier/later to detect overlap.
-                    let (raw_prev, dst_prev) = self.offset_at_ms(utc_a - 3_600_000.0);
-                    if raw_prev + dst_prev > raw_a + dst_a {
-                        let utc_alt = local_ms - f64::from(raw_prev + dst_prev);
-                        let (r2, d2) = self.offset_at_ms(utc_alt);
-                        if r2 + d2 == raw_prev + dst_prev {
-                            // Repeated local time: duplicated==1 (LOCAL_FORMER) uses earlier offset.
-                            if duplicated == 1 {
-                                return (r2, d2);
-                            }
-                            return (raw_a, dst_a);
-                        }
-                    }
-                    (raw_a, dst_a)
-                } else {
-                    // Transition crossed (spring-forward gap):
-                    // `utc_a = local - off0` landed after the jump (off_a = DST, earlier UTC),
-                    // `utc_b = local - off_a` landed before the jump (off_b = STD, later UTC).
-                    // WALLTIME_LAST (0) = forward into DST (later wall time, off_b);
-                    // WALLTIME_FIRST (1) = backward into STD (earlier wall time, off_a).
-                    if non_existing == 1 {
-                        // WALLTIME_FIRST / LOCAL_FORMER
-                        (raw_b, dst_b)
-                    } else {
-                        // WALLTIME_LAST / LOCAL_LATTER
-                        (raw_a, dst_a)
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn in_dst_at_ms(&self, utc_ms: f64) -> bool {
-        self.offset_at_ms(utc_ms).1 != 0
-    }
-
-    pub(crate) fn dst_savings_ms(&self) -> i32 {
-        match self {
-            Self::Fixed { .. } => 0,
-            Self::Iana(_, info) => {
-                // Check recent/future transitions or POSIX rule for DST savings.
-                let now_s = (now() / 1000.0) as i64;
-                let (r_jan, d_jan) = self.offset_at_ms((now_s - 180 * 86400) as f64 * 1000.0);
-                if d_jan != 0 {
-                    return d_jan;
-                }
-                let (_, d_jul) = self.offset_at_ms((now_s + 180 * 86400) as f64 * 1000.0);
-                if d_jul != 0 {
-                    return d_jul;
-                }
-                let _ = r_jan;
-                if let Some(p) = &info.posix {
-                    if p.dst_end.is_some() {
-                        #[allow(clippy::cast_possible_truncation)]
-                        return (p.dst_offset - p.std_offset).saturating_mul(1000) as i32;
-                    }
-                }
-                0
-            }
-        }
-    }
-
-    pub(crate) fn transition_ms(&self, base_ms: f64, ty: i32) -> Option<f64> {
-        let Self::Iana(_, info) = self else {
-            return None;
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        let base_s = (base_ms / 1000.0).floor() as i64;
-        // ty: 0 = NEXT, 1 = NEXT_INCLUSIVE, 2 = PREVIOUS, 3 = PREVIOUS_INCLUSIVE
-        let is_prev = matches!(ty, 2 | 3);
-        let inclusive = matches!(ty, 1 | 3);
-        if is_prev {
-            let mut best: Option<i64> = None;
-            let start = base_s.saturating_sub(20 * 366 * 86400);
-            let end = base_s.saturating_add(1);
-            info.transitions_with(start, end, |tr| {
-                if tr.ts == start {
-                    return;
-                }
-                let ok = if inclusive {
-                    tr.ts <= base_s
-                } else {
-                    tr.ts < base_s
-                };
-                if ok {
-                    best = Some(tr.ts);
-                }
-            });
-            best.map(|s| s as f64 * 1000.0)
-        } else {
-            let mut found: Option<i64> = None;
-            let start = base_s.saturating_sub(1);
-            // When probing from far in the past (e.g. `rule_fingerprint` starting at
-            // -4.32e12 s), ensure the search window reaches into the real tzdb transition era.
-            let end = base_s.max(0).saturating_add(40 * 366 * 86400);
-            info.transitions_with_stop(start, end, |tr| {
-                if tr.ts == start {
-                    return true;
-                }
-                let ok = if inclusive {
-                    tr.ts >= base_s
-                } else {
-                    tr.ts > base_s
-                };
-                if ok {
-                    found = Some(tr.ts);
-                    return false;
-                }
-                true
-            });
-            found.map(|s| s as f64 * 1000.0)
-        }
-    }
-}
-
-fn iana_std_offset_secs(info: &php_date::tz::TzInfo, ts: i64) -> Option<i32> {
-    // Check 180 days earlier/later for a non-DST entry (standard offset in that era).
-    for delta in [-180 * 86400, 180 * 86400, -90 * 86400, 90 * 86400] {
-        let (off, isdst, _) = info.zone_at(ts.saturating_add(delta));
-        if !isdst {
-            return Some(off);
-        }
-    }
-    if let Some(p) = &info.posix {
-        #[allow(clippy::cast_possible_truncation)]
-        return Some(p.std_offset as i32);
-    }
-    None
-}
-
-/// Parses ICU fixed GMT/UTC offset strings (`GMT+05:30`, `GMT-00:30`,
-/// `GMT+01:02:03`, `UTC+2`, `+02:00`, `GMT`, `UTC`).
-pub(crate) fn parse_gmt_offset(raw: &str) -> Option<(String, i32)> {
-    let s = raw.trim();
-    if s.eq_ignore_ascii_case("GMT")
-        || s.eq_ignore_ascii_case("UTC")
-        || s.eq_ignore_ascii_case("UT")
-        || s.eq_ignore_ascii_case("GMT+0")
-        || s.eq_ignore_ascii_case("GMT-0")
-        || s.eq_ignore_ascii_case("GMT+00:00")
-        || s.eq_ignore_ascii_case("GMT-00:00")
-    {
-        return Some((s.to_owned(), 0));
-    }
-    let rest = s
-        .strip_prefix("GMT")
-        .or_else(|| s.strip_prefix("gmt"))
-        .or_else(|| s.strip_prefix("UTC"))
-        .or_else(|| s.strip_prefix("utc"))
-        .or_else(|| s.strip_prefix("UT"))
-        .or_else(|| {
-            if s.starts_with('+') || s.starts_with('-') {
-                Some(s)
-            } else {
-                None
-            }
-        })?;
-    let (sign, digits) = if let Some(d) = rest.strip_prefix('+') {
-        (1i32, d)
-    } else if let Some(d) = rest.strip_prefix('-') {
-        (-1i32, d)
-    } else {
-        return None;
-    };
-    if digits.is_empty() {
-        return None;
-    }
-    let (h, m, sec): (i32, i32, i32) = if digits.contains(':') {
-        let mut parts = digits.split(':');
-        let hs = parts.next()?;
-        let ms = parts.next()?;
-        let ss = parts.next();
-        if parts.next().is_some() || hs.len() > 2 || ms.len() != 2 {
-            return None;
-        }
-        let h: i32 = hs.parse().ok()?;
-        let m: i32 = ms.parse().ok()?;
-        let sec: i32 = match ss {
-            Some(x) if x.len() == 2 => x.parse().ok()?,
-            None => 0,
-            _ => return None,
-        };
-        (h, m, sec)
-    } else {
-        match digits.len() {
-            1 | 2 => (digits.parse().ok()?, 0, 0),
-            3 => (digits[..1].parse().ok()?, digits[1..].parse().ok()?, 0),
-            4 => (digits[..2].parse().ok()?, digits[2..].parse().ok()?, 0),
-            6 => (
-                digits[..2].parse().ok()?,
-                digits[2..4].parse().ok()?,
-                digits[4..6].parse().ok()?,
-            ),
-            _ => return None,
-        }
-    };
-    if !(0..=23).contains(&h) || !(0..=59).contains(&m) || !(0..=59).contains(&sec) {
-        return None;
-    }
-    let total_secs = sign * (h * 3600 + m * 60 + sec);
-    let canon = format_gmt_id(total_secs);
-    Some((canon, total_secs * 1000))
-}
-
-fn format_gmt_id(total_secs: i32) -> String {
-    let sign = if total_secs < 0 { '-' } else { '+' };
-    let abs = total_secs.unsigned_abs();
-    let h = abs / 3600;
-    let m = (abs % 3600) / 60;
-    let s = abs % 60;
-    if s == 0 {
-        format!("GMT{sign}{h:02}:{m:02}")
-    } else {
-        format!("GMT{sign}{h:02}:{m:02}:{s:02}")
-    }
-}
-
-pub(crate) fn resolve_zone(id: Option<&str>) -> ZoneSpec {
-    let Some(raw) = id.filter(|s| !s.is_empty()) else {
-        return resolve_zone(Some(&default_tz_string()));
-    };
-    if raw.eq_ignore_ascii_case("Etc/Unknown") {
-        return ZoneSpec::Fixed {
-            id: "Etc/Unknown".to_owned(),
-            offset_ms: 0,
-        };
-    }
-    if let Some(info) = php_date::tz::get(raw) {
-        return ZoneSpec::Iana(raw.to_owned(), info);
-    }
-    // ICU legacy 3-letter timezone aliases (e.g. `PST` -> `America/Los_Angeles`).
-    if let Some(target) = legacy_icu_tz_alias(raw) {
-        if let Some(info) = php_date::tz::get(target) {
-            return ZoneSpec::Iana(raw.to_owned(), info);
-        }
-    }
-    if let Some((canon, offset_ms)) = parse_gmt_offset(raw) {
-        return ZoneSpec::Fixed {
-            id: canon,
-            offset_ms,
-        };
-    }
-    ZoneSpec::Fixed {
-        id: "Etc/Unknown".to_owned(),
-        offset_ms: 0,
-    }
-}
-
-fn legacy_icu_tz_alias(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "ACT" => "Australia/Darwin",
-        "AET" => "Australia/Sydney",
-        "AGT" => "America/Argentina/Buenos_Aires",
-        "ART" => "Africa/Cairo",
-        "AST" => "America/Anchorage",
-        "BET" => "America/Sao_Paulo",
-        "BST" => "Asia/Dhaka",
-        "CAT" => "Africa/Harare",
-        "CNT" => "America/St_Johns",
-        "CST" => "America/Chicago",
-        "CTT" => "Asia/Shanghai",
-        "EAT" => "Africa/Addis_Ababa",
-        "ECT" => "Europe/Paris",
-        "EST" => "EST",
-        "HST" => "HST",
-        "IET" => "America/Indiana/Indianapolis",
-        "IST" => "Asia/Kolkata",
-        "JST" => "Asia/Tokyo",
-        "MIT" => "Pacific/Apia",
-        "MST" => "MST",
-        "NET" => "Asia/Yerevan",
-        "NST" => "Pacific/Auckland",
-        "PLT" => "Asia/Karachi",
-        "PNT" => "America/Phoenix",
-        "PRT" => "America/Puerto_Rico",
-        "PST" => "America/Los_Angeles",
-        "SST" => "Pacific/Guadalcanal",
-        "VST" => "Asia/Ho_Chi_Minh",
-        _ => return None,
-    })
-}
-
-fn default_tz_string() -> String {
-    if let Ok(tz) = std::env::var("TZ") {
-        let tz = tz.trim_start_matches(':');
-        if !tz.is_empty() && (php_date::tz::get(tz).is_some() || parse_gmt_offset(tz).is_some()) {
-            return tz.to_owned();
-        }
-    }
-    "UTC".to_owned()
-}
-
-fn calendar_kind_from_locale(locale: &str, ty: i32) -> String {
+pub(crate) fn calendar_kind_from_locale(locale: &str, ty: i32) -> String {
     if ty == caltype::GREGORIAN {
         return "gregorian".to_owned();
     }
     if let Ok(cal) = super::loc::keyword_value(locale, "calendar") {
         if !cal.is_empty() {
             let c = cal.to_ascii_lowercase();
-            return match c.as_str() {
-                "gregory" => "gregorian".to_owned(),
-                "ethioaa" => "ethiopic-amete-alem".to_owned(),
-                "islamicc" => "islamic-civil".to_owned(),
-                _ => c,
+            let c = match c.as_str() {
+                "gregory" => "gregorian",
+                "ethioaa" => "ethiopic-amete-alem",
+                "islamicc" => "islamic-civil",
+                c => c,
             };
+            if CAL_TYPES.contains(&c) {
+                return c.to_owned();
+            }
         }
     }
     // Check region's default calendar (e.g. th_TH -> buddhist, fa_IR -> persian).
@@ -437,791 +72,1547 @@ fn calendar_kind_from_locale(locale: &str, ty: i32) -> String {
     "gregorian".to_owned()
 }
 
-/// Astronomical Islamic (`calendar=islamic`) calendar matching ICU4C's
-/// `IslamicCalendar` (`islamcal.cpp` + `astro.cpp`), returning `(year, month 1..=12, day 1..=30)`
-/// from Unix `epoch_days` (days since 1970-01-01).
-pub(crate) fn islamic_astro_from_epoch_days(epoch_days: i64) -> (i32, u8, u8) {
-    const SYNODIC_MONTH: f64 = 29.530_588_853;
-    const JD_EPOCH: f64 = 2_447_891.5;
-    const HIJRA_JD: f64 = 1_948_439.5;
-    const TWO_PI: f64 = std::f64::consts::TAU;
-    const DEG: f64 = std::f64::consts::PI / 180.0;
-    const SUN_ETA_G: f64 = 279.403_303 * DEG;
-    const SUN_OMEGA_G: f64 = 282.768_422 * DEG;
-    const SUN_E: f64 = 0.016_713;
-    const MOON_L0: f64 = 318.351_648 * DEG;
-    const MOON_P0: f64 = 36.340_410 * DEG;
+/// The days from the epoch of the Islamic calendar to 1970.
+const ISLAMIC_EPOCH_DAYS: i64 = 492_148;
+const SYNODIC_MONTH: f64 = 29.530_588_853;
+const JD_EPOCH: f64 = 2_447_891.5;
+const HIJRA_JD: f64 = 1_948_439.5;
+const TWO_PI: f64 = std::f64::consts::TAU;
+const DEG: f64 = std::f64::consts::PI / 180.0;
+const SUN_ETA_G: f64 = 279.403_303 * DEG;
+const SUN_OMEGA_G: f64 = 282.768_422 * DEG;
+const SUN_E: f64 = 0.016_713;
+const MOON_L0: f64 = 318.351_648 * DEG;
+const MOON_P0: f64 = 36.340_410 * DEG;
 
-    fn norm_angle(a: f64) -> f64 {
-        a.rem_euclid(TWO_PI)
-    }
+fn norm_angle(a: f64) -> f64 {
+    a.rem_euclid(TWO_PI)
+}
 
-    fn true_anomaly(mean_anom: f64, ecc: f64) -> f64 {
-        let mut e = mean_anom;
-        for _ in 0..10 {
-            let delta = e - ecc * e.sin() - mean_anom;
-            e -= delta / (1.0 - ecc * e.cos());
-            if delta.abs() < 1e-5 {
-                break;
-            }
+fn true_anomaly(mean_anom: f64, ecc: f64) -> f64 {
+    let mut e = mean_anom;
+    for _ in 0..10 {
+        let delta = e - ecc * e.sin() - mean_anom;
+        e -= delta / (1.0 - ecc * e.cos());
+        if delta.abs() < 1e-5 {
+            break;
         }
-        2.0 * ((e / 2.0).tan() * ((1.0 + ecc) / (1.0 - ecc)).sqrt()).atan()
     }
+    2.0 * ((e / 2.0).tan() * ((1.0 + ecc) / (1.0 - ecc)).sqrt()).atan()
+}
 
-    fn moon_age_days(jd: f64) -> f64 {
-        let day = jd - JD_EPOCH;
-        let mean_anom_sun = norm_angle((TWO_PI / 365.242_191) * day + SUN_ETA_G - SUN_OMEGA_G);
-        let sun_lon = norm_angle(true_anomaly(mean_anom_sun, SUN_E) + SUN_OMEGA_G);
-        let mean_lon = norm_angle(13.176_396_6 * DEG * day + MOON_L0);
-        let mut mean_anom = norm_angle(mean_lon - 0.111_404_1 * DEG * day - MOON_P0);
-        let evection = 1.2739 * DEG * (2.0 * (mean_lon - sun_lon) - mean_anom).sin();
-        let annual = 0.1858 * DEG * mean_anom_sun.sin();
-        let a3 = 0.37 * DEG * mean_anom_sun.sin();
-        mean_anom += evection - annual - a3;
-        let eq_center = 6.2886 * DEG * mean_anom.sin();
-        let a4 = 0.214 * DEG * (2.0 * mean_anom).sin();
-        let mut moon_lon = mean_lon + evection + eq_center - annual + a4;
-        let variation = 0.6583 * DEG * (2.0 * (moon_lon - sun_lon)).sin();
-        moon_lon = norm_angle(moon_lon + variation);
-        let mut age = norm_angle(moon_lon - sun_lon) / TWO_PI;
-        if age > 0.5 {
-            age -= 1.0;
-        }
-        age * SYNODIC_MONTH
+fn moon_age_days(jd: f64) -> f64 {
+    let day = jd - JD_EPOCH;
+    let mean_anom_sun = norm_angle((TWO_PI / 365.242_191) * day + SUN_ETA_G - SUN_OMEGA_G);
+    let sun_lon = norm_angle(true_anomaly(mean_anom_sun, SUN_E) + SUN_OMEGA_G);
+    let mean_lon = norm_angle(13.176_396_6 * DEG * day + MOON_L0);
+    let mut mean_anom = norm_angle(mean_lon - 0.111_404_1 * DEG * day - MOON_P0);
+    let evection = 1.2739 * DEG * (2.0 * (mean_lon - sun_lon) - mean_anom).sin();
+    let annual = 0.1858 * DEG * mean_anom_sun.sin();
+    let a3 = 0.37 * DEG * mean_anom_sun.sin();
+    mean_anom += evection - annual - a3;
+    let eq_center = 6.2886 * DEG * mean_anom.sin();
+    let a4 = 0.214 * DEG * (2.0 * mean_anom).sin();
+    let mut moon_lon = mean_lon + evection + eq_center - annual + a4;
+    let variation = 0.6583 * DEG * (2.0 * (moon_lon - sun_lon)).sin();
+    moon_lon = norm_angle(moon_lon + variation);
+    let mut age = norm_angle(moon_lon - sun_lon) / TWO_PI;
+    if age > 0.5 {
+        age -= 1.0;
     }
+    age * SYNODIC_MONTH
+}
 
-    fn true_month_start(month: i64) -> i64 {
-        #[allow(clippy::cast_possible_truncation)]
-        let mut origin = ((month as f64) * SYNODIC_MONTH).floor() as i64;
-        let mut age = moon_age_days(HIJRA_JD + origin as f64);
-        if age >= 0.0 {
-            while age >= 0.0 {
-                origin -= 1;
-                age = moon_age_days(HIJRA_JD + origin as f64);
-            }
-            origin += 1;
-        } else {
-            while age < 0.0 {
-                origin += 1;
-                age = moon_age_days(HIJRA_JD + origin as f64);
-            }
-        }
-        origin
-    }
-
-    let days = epoch_days + 492_148;
+/// `IslamicCalendar::trueMonthStart()`: the day of the first new moon at or
+/// after the mean one, counted from the epoch of the calendar.
+fn true_month_start(month: i64) -> i64 {
     #[allow(clippy::cast_possible_truncation)]
-    let mut month = (((days - 29) as f64) / SYNODIC_MONTH).floor() as i64;
-    while true_month_start(month + 1) <= days {
+    let mut origin = ((month as f64) * SYNODIC_MONTH).floor() as i64;
+    let mut age = moon_age_days(HIJRA_JD + origin as f64);
+    if age >= 0.0 {
+        while age >= 0.0 {
+            origin -= 1;
+            age = moon_age_days(HIJRA_JD + origin as f64);
+        }
+        origin += 1;
+    } else {
+        while age < 0.0 {
+            origin += 1;
+            age = moon_age_days(HIJRA_JD + origin as f64);
+        }
+    }
+    origin
+}
+
+/// The day of the Unix epoch that a month (from 0) starts on.
+pub(crate) fn islamic_astro_month_start(year: i32, month: i32) -> i64 {
+    true_month_start((i64::from(year) - 1) * 12 + i64::from(month)) - ISLAMIC_EPOCH_DAYS
+}
+
+/// `IslamicCalendar::handleComputeFields()`: the year, the month from 0 and
+/// the day of a day of the Unix epoch at the time `utc_ms`.
+pub(crate) fn islamic_astro(epoch_day: i64, utc_ms: f64) -> (i32, i32, i32) {
+    let days = epoch_day + ISLAMIC_EPOCH_DAYS;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let floor = |n: f64| n.floor() as i64;
+    #[allow(clippy::cast_precision_loss)]
+    let mut month = floor(days as f64 / SYNODIC_MONTH);
+    #[allow(clippy::cast_precision_loss)]
+    let mean_start = floor(month as f64 * SYNODIC_MONTH);
+    // The moon of now decides on a month that starts late.
+    if days - mean_start >= 25 && moon_age_days(utc_ms / DAY_MS + 2_440_587.5) > 0.0 {
         month += 1;
     }
     while true_month_start(month) > days {
         month -= 1;
     }
-    #[allow(clippy::cast_possible_truncation)]
-    let year = (month.div_euclid(12) + 1) as i32;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let m = (month.rem_euclid(12) + 1) as u8;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let d = (days - true_month_start(month) + 1).clamp(1, 30) as u8;
-    (year, m, d)
+    let year = int(month.div_euclid(12)) + 1;
+    let day = int(days - true_month_start(month)) + 1;
+    (year, int(month.rem_euclid(12)), day)
 }
 
-fn to_any_calendar_kind(cal_type: &str) -> AnyCalendarKind {
-    match cal_type {
-        "buddhist" => AnyCalendarKind::Buddhist,
-        "chinese" => AnyCalendarKind::Chinese,
-        "coptic" => AnyCalendarKind::Coptic,
-        "dangi" => AnyCalendarKind::Dangi,
-        "ethiopic" => AnyCalendarKind::Ethiopian,
-        "ethiopic-amete-alem" => AnyCalendarKind::EthiopianAmeteAlem,
-        "hebrew" => AnyCalendarKind::Hebrew,
-        "indian" => AnyCalendarKind::Indian,
-        "islamic" | "islamic-civil" => AnyCalendarKind::HijriTabularTypeIIFriday,
-        "islamic-tbla" => AnyCalendarKind::HijriTabularTypeIIThursday,
-        "islamic-umalqura" => AnyCalendarKind::HijriUmmAlQura,
-        "japanese" => AnyCalendarKind::Japanese,
-        "persian" => AnyCalendarKind::Persian,
-        "roc" => AnyCalendarKind::Roc,
-        "iso8601" => AnyCalendarKind::Iso,
-        _ => AnyCalendarKind::Gregorian,
-    }
+/// `UCalendarDateFields`.
+pub(crate) mod field {
+    pub const ERA: i32 = 0;
+    pub const YEAR: i32 = 1;
+    pub const MONTH: i32 = 2;
+    pub const WEEK_OF_YEAR: i32 = 3;
+    pub const WEEK_OF_MONTH: i32 = 4;
+    pub const DAY_OF_MONTH: i32 = 5;
+    pub const DAY_OF_YEAR: i32 = 6;
+    pub const DAY_OF_WEEK: i32 = 7;
+    pub const DAY_OF_WEEK_IN_MONTH: i32 = 8;
+    pub const AM_PM: i32 = 9;
+    pub const HOUR: i32 = 10;
+    pub const HOUR_OF_DAY: i32 = 11;
+    pub const MINUTE: i32 = 12;
+    pub const SECOND: i32 = 13;
+    pub const MILLISECOND: i32 = 14;
+    pub const ZONE_OFFSET: i32 = 15;
+    pub const DST_OFFSET: i32 = 16;
+    pub const YEAR_WOY: i32 = 17;
+    pub const DOW_LOCAL: i32 = 18;
+    pub const EXTENDED_YEAR: i32 = 19;
+    pub const JULIAN_DAY: i32 = 20;
+    pub const MILLISECONDS_IN_DAY: i32 = 21;
+    pub const IS_LEAP_MONTH: i32 = 22;
+    pub const ORDINAL_MONTH: i32 = 23;
+    pub const COUNT: usize = 24;
 }
+use field::*;
 
-fn weekday_to_icu(w: Weekday) -> i32 {
-    match w {
-        Weekday::Sunday => 1,
-        Weekday::Monday => 2,
-        Weekday::Tuesday => 3,
-        Weekday::Wednesday => 4,
-        Weekday::Thursday => 5,
-        Weekday::Friday => 6,
-        Weekday::Saturday => 7,
-    }
-}
+/// `kUnset`, `kInternallySet`, `kMinimumUserStamp`: a field's stamp says
+/// whether and when it was set.
+const UNSET: i32 = 0;
+const INTERNALLY_SET: i32 = 1;
+const USER_STAMP: i32 = 2;
 
-fn icu_to_weekday(dow: i32) -> Option<Weekday> {
-    match dow {
-        1 => Some(Weekday::Sunday),
-        2 => Some(Weekday::Monday),
-        3 => Some(Weekday::Tuesday),
-        4 => Some(Weekday::Wednesday),
-        5 => Some(Weekday::Thursday),
-        6 => Some(Weekday::Friday),
-        7 => Some(Weekday::Saturday),
-        _ => None,
-    }
-}
+/// The times a calendar can be at.
+const MIN_MILLIS: f64 = -184_303_902_528_000_000.0;
+const MAX_MILLIS: f64 = 183_882_168_921_600_000.0;
 
-fn parse_icu4x_locale(locale: &str) -> Locale {
-    let tag = locale
-        .split('@')
-        .next()
-        .unwrap_or(locale)
-        .replace('_', "-");
-    tag.parse().unwrap_or_else(|_| Locale::UNKNOWN)
-}
+const DAY_MS: f64 = 86_400_000.0;
+const WEEK_MS: f64 = 7.0 * DAY_MS;
 
-/// Decomposed local date/time fields (Gregorian/proleptic).
+/// `UCAL_WALLTIME_FIRST`, `UCAL_WALLTIME_NEXT_VALID`.
+const WALLTIME_FIRST: i32 = 1;
+const WALLTIME_NEXT_VALID: i32 = 2;
+
+type Res<T> = Result<T, UErrorCode>;
+
+const ILLEGAL: UErrorCode = UErrorCode::ILLEGAL_ARGUMENT_ERROR;
+
+/// The time and the fields of a calendar, each computed from the other when
+/// it is asked for.
 #[derive(Debug, Clone, Copy)]
-struct LocalParts {
-    era: i32,
-    year: i32,       // positive era year (e.g. 2026)
-    ext_year: i32,   // extended year (e.g. 2026, 0 = 1 BCE)
-    month: i32,      // 0-based (0..=11)
-    day: i32,        // 1..=31
-    doy: i32,        // 1..=366
-    dow: i32,        // 1=Sun..=7=Sat
-    hour: i32,       // 0..=23
-    minute: i32,     // 0..=59
-    second: i32,     // 0..=59
-    ms: i32,         // 0..=999
-    raw_offset: i32, // ms
-    dst_offset: i32, // ms
-    epoch_days: i64, // days since 1970-01-01
+struct State {
+    time: f64,
+    fields: [i32; COUNT],
+    stamps: [i32; COUNT],
+    next_stamp: i32,
+    is_time_set: bool,
+    are_fields_set: bool,
+    are_all_fields_set: bool,
+    are_fields_virtually_set: bool,
 }
 
-/// A Rust `Calendar` (`UCalendar`) backed by `php-date` + `icu_calendar`.
+fn at(field: i32) -> usize {
+    usize::try_from(field).unwrap_or(0).min(COUNT - 1)
+}
+
+impl State {
+    fn at_time(time: f64) -> Self {
+        Self {
+            time,
+            fields: [0; COUNT],
+            stamps: [UNSET; COUNT],
+            next_stamp: USER_STAMP,
+            is_time_set: true,
+            are_fields_set: false,
+            are_all_fields_set: false,
+            are_fields_virtually_set: true,
+        }
+    }
+
+    fn cleared(self) -> Self {
+        Self {
+            is_time_set: false,
+            are_fields_virtually_set: false,
+            next_stamp: self.next_stamp,
+            ..Self::at_time(self.time)
+        }
+    }
+
+    fn is_set(&self, field: i32) -> bool {
+        self.are_fields_virtually_set || self.stamp(field) != UNSET
+    }
+
+    fn stamp(&self, field: i32) -> i32 {
+        self.stamps[at(field)]
+    }
+
+    /// `internalGet()`.
+    fn value(&self, field: i32) -> i32 {
+        self.fields[at(field)]
+    }
+
+    /// `internalGet()` with a default value.
+    fn value_or(&self, field: i32, default: i32) -> i32 {
+        if self.stamp(field) > UNSET {
+            self.value(field)
+        } else {
+            default
+        }
+    }
+
+    /// `internalSet()`.
+    fn put(&mut self, field: i32, value: i32) {
+        self.fields[at(field)] = value;
+        self.stamps[at(field)] = INTERNALLY_SET;
+    }
+
+    fn newest_stamp(&self, fields: std::ops::RangeInclusive<i32>) -> i32 {
+        fields.map(|f| self.stamp(f)).max().unwrap_or(UNSET)
+    }
+
+    /// `newerField()`.
+    fn newer(&self, default: i32, other: i32) -> i32 {
+        if self.stamp(other) > self.stamp(default) {
+            other
+        } else {
+            default
+        }
+    }
+
+    /// `resolveFields()`: of the groups of lines, the first with a line
+    /// whose fields are all set; of its lines, the one set last. A line is
+    /// the field it stands for, whether it only stands for it, and the other
+    /// fields it needs.
+    fn resolve(&self, groups: &[&[(i32, bool, &[i32])]]) -> Option<i32> {
+        let mut best = None;
+        for group in groups {
+            let mut best_stamp = UNSET;
+            for &(field, remap, needs) in *group {
+                let own = (!remap).then_some(field);
+                let stamps = own.iter().chain(needs).map(|&f| self.stamp(f));
+                if stamps.clone().any(|s| s == UNSET) {
+                    continue;
+                }
+                let stamp = stamps.max().unwrap_or(UNSET);
+                if stamp <= best_stamp {
+                    continue;
+                }
+                if !remap || field != DAY_OF_MONTH || self.stamp(WEEK_OF_MONTH) < self.stamp(field)
+                {
+                    best = Some(field);
+                }
+                if best == Some(field) {
+                    best_stamp = stamp;
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        None
+    }
+
+    /// The field that says which day it is (`kDatePrecedence`).
+    fn best_date(&self, chinese: bool) -> Option<i32> {
+        let other = if chinese {
+            (DAY_OF_MONTH, true, &[IS_LEAP_MONTH][..])
+        } else {
+            (DAY_OF_MONTH, true, &[YEAR][..])
+        };
+        let first = [
+            (DAY_OF_MONTH, false, &[][..]),
+            (WEEK_OF_YEAR, false, &[DAY_OF_WEEK]),
+            (WEEK_OF_MONTH, false, &[DAY_OF_WEEK]),
+            (DAY_OF_WEEK_IN_MONTH, false, &[DAY_OF_WEEK]),
+            (WEEK_OF_YEAR, false, &[DOW_LOCAL]),
+            (WEEK_OF_MONTH, false, &[DOW_LOCAL]),
+            (DAY_OF_WEEK_IN_MONTH, false, &[DOW_LOCAL]),
+            (DAY_OF_YEAR, false, &[]),
+            other,
+            (WEEK_OF_YEAR, true, &[YEAR_WOY]),
+        ];
+        let lines = if chinese { &first[..9] } else { &first[..] };
+        self.resolve(&[
+            lines,
+            &[
+                (WEEK_OF_YEAR, false, &[]),
+                (WEEK_OF_MONTH, false, &[]),
+                (DAY_OF_WEEK_IN_MONTH, false, &[]),
+                (DAY_OF_WEEK_IN_MONTH, true, &[DAY_OF_WEEK]),
+                (DAY_OF_WEEK_IN_MONTH, true, &[DOW_LOCAL]),
+            ],
+        ])
+    }
+
+    fn best_year(&self) -> Option<i32> {
+        self.resolve(&[&[
+            (YEAR, false, &[]),
+            (EXTENDED_YEAR, false, &[]),
+            (YEAR_WOY, false, &[WEEK_OF_YEAR]),
+        ]])
+    }
+}
+
+/// A calendar (`UCalendar`): ICU's fields and rules over the calendar
+/// systems of [`System`] and the time zones of [`ZoneSpec`].
 #[derive(Debug, Clone)]
 pub struct Calendar {
     pub(crate) zone: ZoneSpec,
     pub(crate) locale: String,
     pub(crate) cal_kind: String,
-    millis: f64,
-    fields: [Option<i32>; 24],
-    fields_set: Cell<[bool; 24]>,
-    dirty_time: bool,
+    system: System,
+    state: Cell<State>,
     lenient: bool,
     first_dow: i32,
     min_days: i32,
+    /// The first day of the weekend and its last one.
+    weekend: (i32, i32),
     repeated_wall_time: i32,
     skipped_wall_time: i32,
-    pub(crate) gregorian_change: f64,
+    gregorian_change: f64,
+    cutover: Cutover,
 }
 
-fn default_min_days_for_locale(locale: &str, cal_kind: &str) -> i32 {
-    if cal_kind == "iso8601" {
-        return 4;
+/// `Calendar::setWeekData()`: the first day of the week, how many days the
+/// first week of a year has at least, and the first and last day of the
+/// weekend.
+fn week_data(locale: &str) -> [i32; 4] {
+    let region = region_for_supplemental_data(locale);
+    let data = crate::locdisp::cal().root("supplementalData");
+    let of = |region| data.item_by_key("weekData")?.item_by_key(region);
+    let mut week = [1, 1, 7, 1];
+    if let Some(Node::Str(line)) = of(&region).or_else(|| of("001")) {
+        let n: Vec<i32> = line.split(' ').filter_map(|n| n.parse().ok()).collect();
+        if let [first, min_days, onset, _, cease, _] = n[..] {
+            week = [first, min_days, onset, cease];
+        }
     }
-    // Extract region (2 uppercase letters) or infer from language for CLDR minDays = 4 regions.
-    let base = locale.split('@').next().unwrap_or(locale);
-    let mut parts = base.split(['_', '-']);
-    let lang = parts.next().unwrap_or("").to_ascii_lowercase();
-    let region = parts
-        .find(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic()))
-        .map(|r| r.to_ascii_uppercase());
-    if let Some(r) = region.as_deref() {
-        return if matches!(
-            r,
-            "AD" | "AN" | "AT" | "AX" | "BE" | "BG" | "CH" | "CZ" | "DE" | "DK" | "EE" | "ES"
-                | "FI" | "FJ" | "FO" | "FR" | "GB" | "GF" | "GG" | "GI" | "GP" | "GR" | "HR"
-                | "HU" | "IE" | "IM" | "IS" | "IT" | "JE" | "LI" | "LT" | "LU" | "LV" | "MC"
-                | "MQ" | "NL" | "NO" | "PL" | "PM" | "PT" | "RE" | "RO" | "RU" | "SE" | "SI"
-                | "SJ" | "SK" | "SM" | "VA" | "YT"
-        ) {
-            4
-        } else {
-            1
-        };
+    let days = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    let first = super::loc::keyword_value(locale, "fw").unwrap_or_default();
+    if let Some(day) = (1..).zip(days).find(|d| d.1 == first) {
+        week[0] = day.0;
     }
-    if matches!(
-        lang.as_str(),
-        "de" | "fr" | "nl" | "es" | "it" | "sv" | "da" | "fi" | "pl" | "ru" | "cs" | "sk"
-            | "hu" | "ro" | "bg" | "el" | "hr" | "sl" | "et" | "lv" | "lt" | "is" | "nb" | "nn"
-            | "no"
-    ) {
-        4
-    } else {
-        1
-    }
+    week
 }
 
 impl Calendar {
     /// `ucal_open(zone, locale, type)`.
-    pub fn open(zone: Option<&[u16]>, locale: Option<&str>, ty: i32) -> Result<Self, UErrorCode> {
-        let loc_raw = locale.unwrap_or("");
-        let locale_norm = if loc_raw.is_empty() {
+    pub fn open(zone: Option<&[u16]>, locale: Option<&str>, ty: i32) -> Res<Self> {
+        let given = locale.unwrap_or("");
+        let locale = if given.is_empty() {
             super::loc::get_default()
         } else {
-            super::loc::name(loc_raw).unwrap_or_else(|_| loc_raw.to_owned())
+            super::loc::name(given).unwrap_or_else(|_| given.to_owned())
         };
-        let zone_str = match zone {
-            Some(z) => Some(ustr::from_u16(z)?),
-            None => None,
+        let zone = match zone {
+            Some(id) => ZoneSpec::create(&ustr::from_u16(id)?),
+            None => ZoneSpec::host(),
         };
-        let resolved_zone = resolve_zone(zone_str.as_deref());
-        let cal_kind = calendar_kind_from_locale(&locale_norm, ty);
-        let icu_loc = parse_icu4x_locale(&locale_norm);
-        let first_dow = WeekInformation::try_new(icu_loc.into())
-            .map_or(1, |w| weekday_to_icu(w.first_weekday));
-        let min_days = default_min_days_for_locale(&locale_norm, &cal_kind);
+        let cal_kind = calendar_kind_from_locale(&locale, ty);
+        let [mut first_dow, mut min_days, onset, cease] = week_data(&locale);
+        if cal_kind == "iso8601" {
+            let fw = super::loc::keyword_value(&locale, "fw").unwrap_or_default();
+            if fw.is_empty() {
+                first_dow = 2;
+            }
+            min_days = 4;
+        }
         Ok(Self {
-            zone: resolved_zone,
-            locale: locale_norm,
+            zone,
+            system: System::of(&cal_kind),
+            locale,
             cal_kind,
-            millis: now().trunc(),
-            fields: [None; 24],
-            fields_set: Cell::new([true; 24]),
-            dirty_time: false,
+            state: Cell::new(State::at_time(now().trunc())),
             lenient: true,
             first_dow,
             min_days,
+            weekend: (onset, cease),
             repeated_wall_time: 0,
             skipped_wall_time: 0,
             gregorian_change: DEFAULT_GREGORIAN_CHANGE_MS,
+            cutover: Cutover {
+                day: -141_427,
+                year: 1582,
+            },
         })
     }
 
     /// `ucal_clone()`.
-    pub fn try_clone(&self) -> Result<Self, UErrorCode> {
+    pub fn try_clone(&self) -> Res<Self> {
         Ok(self.clone())
     }
 
-    fn is_non_gregorian(&self) -> bool {
-        !matches!(self.cal_kind.as_str(), "gregorian" | "iso8601")
+    /// A copy at another time.
+    pub(crate) fn at_time(&self, time: f64) -> Self {
+        let copy = self.clone();
+        copy.state
+            .set(State::at_time(time.clamp(MIN_MILLIS, MAX_MILLIS)));
+        copy
     }
 
-    fn compute_millis(&self) -> Result<f64, UErrorCode> {
-        if !self.dirty_time {
-            return Ok(self.millis);
-        }
-        let base = self.decompose_utc_ms(self.millis);
-        // Resolve year/era
-        let mut ext_year = if let Some(ey) = self.fields[19] {
-            ey
-        } else if let Some(y) = self.fields[1] {
-            if self.fields[0] == Some(0) {
-                1 - y
-            } else {
-                y
-            }
-        } else {
-            base.ext_year
-        };
-        let mut month = self.fields[2]
-            .or(self.fields[23])
-            .unwrap_or(base.month);
-        let day = self.fields[5].unwrap_or(base.day);
-        let hour = if let Some(hod) = self.fields[11] {
-            hod
-        } else if let Some(h12) = self.fields[10] {
-            let ampm = self.fields[9].unwrap_or(if base.hour >= 12 { 1 } else { 0 });
-            ampm * 12 + (h12 % 12)
-        } else {
-            base.hour
-        };
-        let minute = self.fields[12].unwrap_or(base.minute);
-        let second = self.fields[13].unwrap_or(base.second);
-        let ms = self.fields[14].unwrap_or(base.ms);
+    /// Lets `f` read or change the state.
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut s = self.state.get();
+        let result = f(&mut s);
+        self.state.set(s);
+        result
+    }
 
+    // --- Fields from the time ---
+
+    /// `computeFields()`.
+    fn compute_fields(&self, s: &mut State) {
+        let (raw, dst) = self.zone.offset_at_ms(s.time);
+        let local = s.time + f64::from(raw) + f64::from(dst);
+        let days = (local / DAY_MS).floor();
+        #[allow(clippy::cast_possible_truncation)]
+        let (epoch_day, mut ms) = (days as i64, (local - days * DAY_MS) as i32);
+        for f in 0..23 {
+            s.stamps[at(f)] = INTERNALLY_SET;
+        }
+        let day = self.system.day(epoch_day, s.time, self.cutover);
+        let dow = i32::try_from((epoch_day + 4).rem_euclid(7)).unwrap_or(0) + 1;
+        for (field, value) in [
+            (JULIAN_DAY, int(epoch_day + UNIX_EPOCH_JDN)),
+            (DAY_OF_WEEK, dow),
+            (DOW_LOCAL, (dow - self.first_dow).rem_euclid(7) + 1),
+            (ERA, day.era),
+            (YEAR, day.year),
+            (EXTENDED_YEAR, day.extended_year),
+            (MONTH, day.month),
+            (ORDINAL_MONTH, day.ordinal_month),
+            (IS_LEAP_MONTH, i32::from(day.leap_month)),
+            (DAY_OF_MONTH, day.day),
+            (DAY_OF_YEAR, day.day_of_year),
+        ] {
+            s.put(field, value);
+        }
+        self.compute_week_fields(s);
+        s.put(MILLISECONDS_IN_DAY, ms);
+        for (field, count) in [(MILLISECOND, 1000), (SECOND, 60), (MINUTE, 60)] {
+            s.put(field, ms % count);
+            ms /= count;
+        }
+        s.put(HOUR_OF_DAY, ms);
+        s.put(AM_PM, ms / 12);
+        s.put(HOUR, ms % 12);
+        s.put(ZONE_OFFSET, raw);
+        s.put(DST_OFFSET, dst);
+    }
+
+    /// `computeWeekFields()`.
+    fn compute_week_fields(&self, s: &mut State) {
+        let year = s.value(EXTENDED_YEAR);
+        let (dow, doy) = (s.value(DAY_OF_WEEK), s.value(DAY_OF_YEAR));
+        let mut week_year = year;
+        let relative = (dow + 7 - self.first_dow) % 7;
+        let jan_1 = (dow - doy + 7001 - self.first_dow) % 7;
+        let mut week = (doy - 1 + jan_1) / 7;
+        if 7 - jan_1 >= self.min_days {
+            week += 1;
+        }
+        if week == 0 {
+            // Of the last week of the year before.
+            let doy = doy + self.system.year_length(year - 1, self.cutover);
+            week = self.week_number(doy, doy, dow);
+            week_year -= 1;
+        } else {
+            let last = self.system.year_length(year, self.cutover);
+            if doy >= last - 5 {
+                let last_relative = (relative + last - doy).rem_euclid(7);
+                if 6 - last_relative >= self.min_days && doy + 7 - relative > last {
+                    week = 1;
+                    week_year += 1;
+                }
+            }
+        }
+        s.put(WEEK_OF_YEAR, week);
+        s.put(YEAR_WOY, week_year);
+        let day = s.value(DAY_OF_MONTH);
+        s.put(WEEK_OF_MONTH, self.week_number(day, day, dow));
+        s.put(DAY_OF_WEEK_IN_MONTH, (day - 1) / 7 + 1);
+    }
+
+    /// `weekNumber()`: the week a day is in of a period whose day number
+    /// `day_of_period` is the weekday `dow`.
+    fn week_number(&self, day: i32, day_of_period: i32, dow: i32) -> i32 {
+        let start = (dow - self.first_dow - day_of_period + 1).rem_euclid(7);
+        let week = (day + start - 1) / 7;
+        week + i32::from(7 - start >= self.min_days)
+    }
+
+    // --- The time from fields ---
+
+    /// `updateTime()`, if the time is not known.
+    fn update_time(&self, s: &mut State) -> Res<()> {
+        if !s.is_time_set {
+            s.time = self.compute_time(s)?;
+            if self.lenient || !s.are_all_fields_set {
+                s.are_fields_set = false;
+            }
+            s.is_time_set = true;
+            s.are_fields_virtually_set = false;
+        }
+        Ok(())
+    }
+
+    /// `complete()`.
+    fn complete(&self, s: &mut State) -> Res<()> {
+        self.update_time(s)?;
+        if !s.are_fields_set {
+            self.compute_fields(s);
+            s.are_fields_set = true;
+            s.are_all_fields_set = true;
+        }
+        Ok(())
+    }
+
+    /// `computeTime()`.
+    fn compute_time(&self, s: &mut State) -> Res<f64> {
         if !self.lenient {
-            if !(0..=11).contains(&month)
-                || !(0..=23).contains(&hour)
-                || !(0..=59).contains(&minute)
-                || !(0..=59).contains(&second)
-                || !(0..=999).contains(&ms)
-            {
-                return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
-            }
-            let dim = php_date::dow::days_in_month(i64::from(ext_year), i64::from(month + 1)) as i32;
-            if day < 1 || day > dim {
-                return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
-            }
+            self.validate_fields(s)?;
         }
-
-        // Normalize month overflow/underflow into years.
-        if !(0..=11).contains(&month) {
-            let dy = month.div_euclid(12);
-            ext_year = ext_year.saturating_add(dy);
-            month = month.rem_euclid(12);
-        }
-
-        let epoch_days = if let Some(jd) = self.fields[20] {
-            i64::from(jd) - UNIX_EPOCH_JDN
-        } else if self.cal_kind == "hebrew"
-            && (self.fields[1].is_some() || self.fields[2].is_some() || self.fields[5].is_some())
+        #[allow(clippy::cast_precision_loss)]
+        let days = (self.compute_julian_day(s) - UNIX_EPOCH_JDN) as f64;
+        let in_day = if s.stamp(MILLISECONDS_IN_DAY) >= USER_STAMP
+            && s.newest_stamp(AM_PM..=MILLISECOND) <= s.stamp(MILLISECONDS_IN_DAY)
         {
-            // Hebrew calendar: month 0..=12 (in leap years, 5 = Adar I M05L, 6 = Adar II M06, 7..=12 = M07..M12;
-            // in common years, ICU still numbers Nisan as 6 (M07), skipping 5).
-            let hy = self.fields[1].or(self.fields[19]).unwrap_or(5730);
-            let hm = self.fields[2].or(self.fields[23]).unwrap_or(0);
-            let hd = u8::try_from(day.clamp(1, 30)).unwrap_or(1);
-            let icu_month = match hm {
-                0..=4 => Month::new(u8::try_from(hm + 1).unwrap_or(1)),
-                5 => Month::leap(5),
-                6 => Month::new(6),
-                7..=12 => Month::new(u8::try_from(hm).unwrap_or(7)),
-                _ => Month::new(1),
-            };
-            if let Ok(date) = Date::try_new_hebrew_v2(hy, icu_month, hd) {
-                date.to_rata_die().to_i64_date() - UNIX_EPOCH_RD
-            } else {
-                php_date::time::epoch_days_from_ymd(i64::from(ext_year), i64::from(month + 1), 1)
-                    + i64::from(day - 1)
+            f64::from(s.value(MILLISECONDS_IN_DAY))
+        } else {
+            millis_in_day(s)
+        };
+        let local = days * DAY_MS + in_day;
+        if s.stamp(ZONE_OFFSET) >= USER_STAMP || s.stamp(DST_OFFSET) >= USER_STAMP {
+            return Ok(local - f64::from(s.value(ZONE_OFFSET)) - f64::from(s.value(DST_OFFSET)));
+        }
+        let side = |first, side_of_first, other| if first { side_of_first } else { other };
+        let (raw, dst) = self.zone.offset_from_local_ms(
+            local,
+            side(
+                self.skipped_wall_time == WALLTIME_FIRST,
+                Side::Latter,
+                Side::Former,
+            ),
+            side(
+                self.repeated_wall_time == WALLTIME_FIRST,
+                Side::Former,
+                Side::Latter,
+            ),
+        );
+        let time = local - f64::from(raw) - f64::from(dst);
+        let total = |(raw, dst): (i32, i32)| raw + dst;
+        if (!self.lenient || self.skipped_wall_time == WALLTIME_NEXT_VALID)
+            && total(self.zone.offset_at_ms(time)) != raw + dst
+        {
+            // The clocks skip this time.
+            if !self.lenient {
+                return Err(ILLEGAL);
             }
-        } else if let Some(doy) = self.fields[6] {
-            php_date::time::epoch_days_from_ymd(i64::from(ext_year), 1, 1) + i64::from(doy - 1)
-        } else {
-            php_date::time::epoch_days_from_ymd(i64::from(ext_year), i64::from(month + 1), 1)
-                + i64::from(day - 1)
-        };
+            let previous = self.zone.transition_ms(time, Transition::PreviousInclusive);
+            return previous.ok_or(UErrorCode::INTERNAL_PROGRAM_ERROR);
+        }
+        Ok(time)
+    }
 
-        let local_ms_in_day = if let Some(mid) = self.fields[21] {
-            i64::from(mid)
+    /// `computeJulianDay()`.
+    fn compute_julian_day(&self, s: &mut State) -> i64 {
+        if s.stamp(JULIAN_DAY) >= USER_STAMP {
+            let stamp = s
+                .newest_stamp(ERA..=DAY_OF_WEEK_IN_MONTH)
+                .max(s.newest_stamp(YEAR_WOY..=EXTENDED_YEAR))
+                .max(s.stamp(ORDINAL_MONTH));
+            if stamp <= s.stamp(JULIAN_DAY) {
+                return i64::from(s.value(JULIAN_DAY));
+            }
+        }
+        let best = s.best_date(self.system.is_chinese());
+        let best = best.unwrap_or(DAY_OF_MONTH);
+        let (mut day, mut gregorian) = self.julian_day_by(s, best, false);
+        if self.system.is_gregorian() {
+            // `GregorianCalendar::handleComputeJulianDay()`
+            let cutover = self.cutover.day + UNIX_EPOCH_JDN;
+            let in_year = |s: &State| s.value(EXTENDED_YEAR) == self.cutover.year;
+            if best == WEEK_OF_YEAR && in_year(s) && day >= cutover {
+                return self.julian_day_by(s, best, true).0;
+            }
+            if gregorian != (day >= cutover) {
+                (day, gregorian) = self.julian_day_by(s, best, true);
+            }
+            if gregorian && in_year(s) {
+                if best == DAY_OF_YEAR {
+                    day -= i64::from(calsys::shift(self.cutover.year));
+                } else if best == WEEK_OF_MONTH {
+                    day += 14;
+                }
+            }
+        }
+        day
+    }
+
+    /// The Julian day number before the first of a month.
+    fn before_month(&self, s: &State, year: i32, month: Option<i32>, other: bool) -> (i64, bool) {
+        let leap = month.is_some() && s.value(IS_LEAP_MONTH) != 0;
+        let month = month.unwrap_or(0);
+        let (start, gregorian) = self
+            .system
+            .month_start(year, month, leap, self.cutover, other);
+        (start + UNIX_EPOCH_JDN - 1, gregorian)
+    }
+
+    /// `handleComputeJulianDay()`: from the field `best`, and whether the
+    /// month it counts from is of the Gregorian calendar.
+    fn julian_day_by(&self, s: &mut State, best: i32, other: bool) -> (i64, bool) {
+        let use_month = matches!(best, DAY_OF_MONTH | WEEK_OF_MONTH | DAY_OF_WEEK_IN_MONTH);
+        let year = if best == WEEK_OF_YEAR && s.newer(YEAR_WOY, YEAR) == YEAR_WOY {
+            s.value(YEAR_WOY)
         } else {
-            i64::from(hour) * 3_600_000
-                + i64::from(minute) * 60_000
-                + i64::from(second) * 1000
-                + i64::from(ms)
+            self.extended_year(s)
         };
-        let local_ms = (epoch_days as f64) * (MS_PER_DAY as f64) + (local_ms_in_day as f64);
-        if self.fields[15].is_some() || self.fields[16].is_some() {
-            let raw_off = self.fields[15].unwrap_or(base.raw_offset);
-            let dst_off = self.fields[16].unwrap_or(base.dst_offset);
-            Ok(local_ms - f64::from(raw_off + dst_off))
+        s.put(EXTENDED_YEAR, year);
+        let era_start = || self.system.era_start(self.era_or_none(s));
+        let month = if s.is_set(MONTH) || s.is_set(ORDINAL_MONTH) {
+            self.month(s)
+        } else if self.system == System::Japanese && year == era_start().0 {
+            era_start().1 - 1
         } else {
-            Ok(self.zone.utc_from_local_ms(
-                local_ms,
-                self.skipped_wall_time,
-                self.repeated_wall_time,
-            ))
+            0
+        };
+        let (start, gregorian) = self.before_month(s, year, use_month.then_some(month), other);
+        let day = match best {
+            DAY_OF_MONTH if s.is_set(DAY_OF_MONTH) => s.value_or(DAY_OF_MONTH, 1),
+            DAY_OF_MONTH
+                if self.system == System::Japanese
+                    && (year, month + 1) == (era_start().0, era_start().1) =>
+            {
+                era_start().2
+            }
+            DAY_OF_MONTH => 1,
+            DAY_OF_YEAR => s.value(DAY_OF_YEAR),
+            _ => {
+                return (
+                    self.julian_day_by_week(s, best, year, start, other),
+                    gregorian,
+                )
+            }
+        };
+        (start + i64::from(day), gregorian)
+    }
+
+    /// How many days after the first day of the week the Julian day is.
+    fn relative_dow(&self, julian_day: i64) -> i32 {
+        int((julian_day + 1).rem_euclid(7) + 1 - i64::from(self.first_dow)).rem_euclid(7)
+    }
+
+    fn julian_day_by_week(
+        &self,
+        s: &State,
+        best: i32,
+        year: i32,
+        mut start: i64,
+        other: bool,
+    ) -> i64 {
+        let mut first = self.relative_dow(start + 1);
+        let dow = self.local_dow(s);
+        let mut date = 1 - first + dow;
+        if best == DAY_OF_WEEK_IN_MONTH {
+            if date < 1 {
+                date += 7;
+            }
+            let n = s.value_or(DAY_OF_WEEK_IN_MONTH, 1);
+            if n >= 0 {
+                date += 7 * (n - 1);
+            } else {
+                let length = self.month_length(s, year, self.month(s));
+                date += ((length - date) / 7 + n + 1) * 7;
+            }
+            return start + i64::from(date);
+        }
+        let week = s.value(best);
+        let year_of_week = s.is_set(YEAR_WOY)
+            && (s.best_year() == Some(YEAR_WOY) || s.stamp(YEAR_WOY) == INTERNALLY_SET);
+        if best == WEEK_OF_YEAR && !year_of_week {
+            // The week may be of the year before or after.
+            let next = self.before_month(s, year + 1, None, other).0;
+            let next_first = self.relative_dow(next + 1);
+            let mut moved = None;
+            if week == 1 {
+                if next_first > 0 && 7 - next_first >= self.min_days {
+                    moved = Some(next);
+                }
+            } else if week >= self.get_limit(WEEK_OF_YEAR, Limit::LeastMaximum) {
+                let short = 7 - first < self.min_days;
+                let test = date + if short { 7 } else { 0 } + 7 * (week - 1);
+                if start + i64::from(test) > next {
+                    moved = Some(self.before_month(s, year - 1, None, other).0);
+                }
+            }
+            if let Some(moved) = moved {
+                start = moved;
+                first = self.relative_dow(start + 1);
+                date = 1 - first + dow;
+            }
+        }
+        if 7 - first < self.min_days {
+            date += 7;
+        }
+        start + i64::from(date) + 7 * (i64::from(week) - 1)
+    }
+
+    /// `getLocalDOW()`.
+    fn local_dow(&self, s: &State) -> i32 {
+        let best = s.resolve(&[&[(DAY_OF_WEEK, false, &[]), (DOW_LOCAL, false, &[])]]);
+        let dow = match best {
+            Some(DAY_OF_WEEK) => s.value(DAY_OF_WEEK) - self.first_dow,
+            Some(_) => s.value(DOW_LOCAL) - 1,
+            None => 0,
+        };
+        dow.rem_euclid(7)
+    }
+
+    /// `internalGetMonth()`.
+    fn month(&self, s: &State) -> i32 {
+        if s.stamp(ORDINAL_MONTH) <= s.stamp(MONTH) {
+            return s.value(MONTH);
+        }
+        let ordinal = s.value(ORDINAL_MONTH);
+        let skip = self.system == System::Hebrew
+            && ordinal > 5
+            && self.system.months_in_year(self.extended_year(s)) == 12;
+        ordinal + i32::from(skip)
+    }
+
+    fn month_length(&self, s: &State, year: i32, month: i32) -> i32 {
+        let leap = s.value(IS_LEAP_MONTH) != 0;
+        self.system.month_length(year, month, leap, self.cutover)
+    }
+
+    fn era_or_none(&self, s: &State) -> Option<i32> {
+        (s.stamp(ERA) > UNSET).then(|| s.value(ERA))
+    }
+
+    /// `handleGetExtendedYear()`.
+    fn extended_year(&self, s: &State) -> i32 {
+        const EPOCH_YEAR: i32 = 1970;
+        let extended_first = s.newer(EXTENDED_YEAR, YEAR) == EXTENDED_YEAR;
+        let extended_over_era = extended_first && s.newer(EXTENDED_YEAR, ERA) == EXTENDED_YEAR;
+        let era = self.era_or_none(s);
+        match self.system {
+            System::Gregorian => {
+                let mut by = EXTENDED_YEAR;
+                for other in [YEAR, YEAR_WOY] {
+                    if s.stamp(by) < s.stamp(other) {
+                        by = other;
+                    }
+                }
+                match by {
+                    EXTENDED_YEAR => s.value_or(EXTENDED_YEAR, EPOCH_YEAR),
+                    YEAR if era == Some(0) => 1 - s.value_or(YEAR, 1),
+                    YEAR => s.value_or(YEAR, EPOCH_YEAR),
+                    _ => {
+                        let year = s.value(YEAR_WOY);
+                        let year = if era == Some(0) { 1 - year } else { year };
+                        self.extended_year_from_week(s, year, s.value(WEEK_OF_YEAR))
+                    }
+                }
+            }
+            System::Buddhist if extended_first => s.value_or(EXTENDED_YEAR, EPOCH_YEAR),
+            System::Buddhist => s.value_or(YEAR, EPOCH_YEAR + 543) - 543,
+            System::Roc | System::Japanese if extended_over_era => {
+                s.value_or(EXTENDED_YEAR, EPOCH_YEAR)
+            }
+            System::Roc => match era {
+                None | Some(1) => s.value_or(YEAR, 1) + 1911,
+                Some(0) => 1912 - s.value_or(YEAR, 1),
+                Some(_) => EPOCH_YEAR,
+            },
+            System::Japanese => s.value_or(YEAR, 1) + self.system.era_start(era).0 - 1,
+            System::Chinese | System::Dangi => {
+                if s.newest_stamp(ERA..=YEAR) <= s.stamp(EXTENDED_YEAR) {
+                    s.value_or(EXTENDED_YEAR, 1)
+                } else {
+                    let epochs = if self.system == System::Dangi { 304 } else { 0 };
+                    (s.value_or(ERA, 1) - 1) * 60 + s.value_or(YEAR, 1) - epochs
+                }
+            }
+            _ if extended_first => s.value_or(EXTENDED_YEAR, 1),
+            System::Coptic if era == Some(0) => 1 - s.value_or(YEAR, 1),
+            System::Ethiopic if era.is_some_and(|era| era != 1) => s.value_or(YEAR, 1) - 5500,
+            System::EthiopicAmeteAlem => s.value_or(YEAR, 5501) - 5500,
+            _ => s.value_or(YEAR, 1),
         }
     }
 
-    fn decompose_utc_ms(&self, utc_ms: f64) -> LocalParts {
-        let (raw_offset, dst_offset) = self.zone.offset_at_ms(utc_ms);
-        let local_ms = utc_ms + f64::from(raw_offset + dst_offset);
-        let total_ms = local_ms.floor() as i64;
-        let epoch_days = total_ms.div_euclid(MS_PER_DAY);
-        let ms_in_day = total_ms.rem_euclid(MS_PER_DAY);
-        let ms = (ms_in_day % 1000) as i32;
-        let secs_in_day = ms_in_day / 1000;
-        let second = (secs_in_day % 60) as i32;
-        let minute = ((secs_in_day / 60) % 60) as i32;
-        let hour = (secs_in_day / 3600) as i32;
-        let (y, m, d) = php_date::time::date_from_epoch_days(epoch_days);
-        let doy = (php_date::dow::day_of_year(y, m, d) + 1) as i32;
-        // php_date::dow::day_of_week: 0=Sun..=6=Sat -> ICU: 1=Sun..=7=Sat.
-        let dow = (php_date::dow::day_of_week(y, m, d) + 1) as i32;
-        let ext_year = y as i32;
-        let (era, year) = if ext_year <= 0 {
-            (0, 1 - ext_year)
-        } else {
-            (1, ext_year)
-        };
-        LocalParts {
-            era,
-            year,
-            ext_year,
-            month: (m - 1) as i32,
-            day: d as i32,
-            doy,
-            dow,
-            hour,
-            minute,
-            second,
-            ms,
-            raw_offset,
-            dst_offset,
-            epoch_days,
+    /// `handleGetExtendedYearFromWeekFields()`.
+    fn extended_year_from_week(&self, s: &State, year: i32, week: i32) -> i32 {
+        let least = self.get_limit(WEEK_OF_YEAR, Limit::LeastMaximum);
+        match s.best_date(self.system.is_chinese()) {
+            Some(WEEK_OF_YEAR) => {
+                let dow = self.local_dow(s);
+                let start = self.before_month(s, year, None, false).0;
+                let next = self.before_month(s, year + 1, None, false).0;
+                let first = self.relative_dow(start + 1);
+                let in_year_before = 7 - first < self.min_days;
+                if week == 1 {
+                    year - i32::from(!in_year_before && dow < first)
+                } else if week >= least {
+                    let mut day = start + i64::from(7 - first + (week - 1) * 7 + dow);
+                    if !in_year_before {
+                        day -= 7;
+                    }
+                    year + i32::from(day + 1 >= next)
+                } else {
+                    year
+                }
+            }
+            Some(DAY_OF_MONTH) => {
+                let month = self.month(s);
+                if month == 0 && week >= least {
+                    year + 1
+                } else if week == 1 && month != 0 {
+                    year - 1
+                } else {
+                    year
+                }
+            }
+            _ => year,
         }
     }
+
+    /// `validateFields()`.
+    fn validate_fields(&self, s: &State) -> Res<()> {
+        for field in 0..24 {
+            if s.stamp(field) < USER_STAMP {
+                continue;
+            }
+            if self.system == System::Hebrew
+                && matches!(field, MONTH | ORDINAL_MONTH)
+                && self.system.months_in_year(self.extended_year(s)) == 12
+                && self.month(s) == 5
+            {
+                return Err(ILLEGAL);
+            }
+            let value = s.value(field);
+            let limits = match field {
+                DAY_OF_MONTH => 1..=self.month_length(s, self.extended_year(s), self.month(s)),
+                DAY_OF_YEAR => 1..=self.system.year_length(self.extended_year(s), self.cutover),
+                DAY_OF_WEEK_IN_MONTH if value == 0 => return Err(ILLEGAL),
+                _ => self.get_limit(field, Limit::Minimum)..=self.get_limit(field, Limit::Maximum),
+            };
+            if !limits.contains(&value) {
+                return Err(ILLEGAL);
+            }
+        }
+        Ok(())
+    }
+
+    // --- Reading and setting ---
 
     /// `ucal_getMillis()`.
-    pub fn millis(&self) -> Result<f64, UErrorCode> {
-        self.compute_millis()
+    pub fn millis(&self) -> Res<f64> {
+        self.with(|s| self.update_time(s).map(|()| s.time))
     }
 
     /// `ucal_setMillis()`.
-    pub fn set_millis(&mut self, t: f64) -> Result<(), UErrorCode> {
-        if !t.is_finite() {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+    pub fn set_millis(&mut self, t: f64) -> Res<()> {
+        let valid = MIN_MILLIS..=MAX_MILLIS;
+        if t.is_nan() || !self.lenient && !valid.contains(&t) {
+            return Err(ILLEGAL);
         }
-        self.millis = t.trunc();
-        self.fields = [None; 24];
-        self.dirty_time = false;
+        let next_stamp = self.state.get().next_stamp;
+        self.state.set(State {
+            next_stamp,
+            ..State::at_time(t.clamp(MIN_MILLIS, MAX_MILLIS))
+        });
         Ok(())
     }
 
     /// `ucal_get()`.
-    pub fn get(&self, field: i32) -> Result<i32, UErrorCode> {
+    pub fn get(&self, field: i32) -> Res<i32> {
         if !(0..24).contains(&field) {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+            return Err(ILLEGAL);
         }
-        let utc_ms = self.compute_millis()?;
-        self.fields_set.set([true; 24]);
-        let p = self.decompose_utc_ms(utc_ms);
-        if self.is_non_gregorian() && matches!(field, 0 | 1 | 2 | 5 | 6 | 19 | 22 | 23) {
-            let rd = RataDie::new(p.epoch_days + UNIX_EPOCH_RD);
-            let cal = AnyCalendar::new(to_any_calendar_kind(&self.cal_kind));
-            let date = Date::from_rata_die(rd, cal);
-            let yi = date.year();
-            let mi = date.month();
-            return Ok(match field {
-                0 => 1,
-                1 => yi.era_year_or_related_iso(),
-                2 => i32::from(mi.ordinal.saturating_sub(1)),
-                5 => i32::from(date.day_of_month().0),
-                6 => i32::from(date.day_of_year().0),
-                19 => yi.extended_year(),
-                22 => i32::from(mi.to_input().is_leap()),
-                23 => i32::from(mi.ordinal.saturating_sub(1)),
-                _ => unreachable!(),
-            });
-        }
-        let dow_local = ((p.dow - self.first_dow).rem_euclid(7)) + 1;
-        let (iso_y, iso_w) =
-            php_date::dow::isoweek_from_date(i64::from(p.ext_year), i64::from(p.month + 1), i64::from(p.day));
-        Ok(match field {
-            0 => p.era,
-            1 => p.year,
-            2 => p.month,
-            3 => iso_w as i32,
-            4 => ((p.day - 1) / 7) + 1,
-            5 => p.day,
-            6 => p.doy,
-            7 => p.dow,
-            8 => ((p.day - 1) / 7) + 1,
-            9 => i32::from(p.hour >= 12),
-            10 => p.hour % 12,
-            11 => p.hour,
-            12 => p.minute,
-            13 => p.second,
-            14 => p.ms,
-            15 => p.raw_offset,
-            16 => p.dst_offset,
-            17 => iso_y as i32,
-            18 => dow_local,
-            19 => p.ext_year,
-            20 => (p.epoch_days + UNIX_EPOCH_JDN) as i32,
-            21 => p.hour * 3_600_000 + p.minute * 60_000 + p.second * 1000 + p.ms,
-            22 => 0,
-            23 => p.month,
-            _ => return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
-        })
+        self.with(|s| self.get_field(s, field))
+    }
+
+    fn get_field(&self, s: &mut State, field: i32) -> Res<i32> {
+        self.complete(s)?;
+        Ok(s.value(field))
     }
 
     /// `ucal_set()`.
     pub fn set(&mut self, field: i32, value: i32) {
-        if let Ok(idx) = usize::try_from(field) {
-            if idx < 24 {
-                self.fields[idx] = Some(value);
-                let mut s = self.fields_set.get();
-                s[idx] = true;
-                self.fields_set.set(s);
-                self.dirty_time = true;
-            }
+        if (0..24).contains(&field) {
+            self.with(|s| self.set_field(s, field, value));
         }
+    }
+
+    fn set_field(&self, s: &mut State, field: i32, value: i32) {
+        if s.are_fields_virtually_set {
+            self.compute_fields(s);
+        }
+        s.fields[at(field)] = value;
+        if s.next_stamp == 10_000 {
+            recalculate_stamps(s);
+        }
+        s.stamps[at(field)] = s.next_stamp;
+        s.next_stamp += 1;
+        s.is_time_set = false;
+        s.are_fields_set = false;
+        s.are_fields_virtually_set = false;
     }
 
     /// `ucal_isSet()`.
     pub fn is_set(&self, field: i32) -> bool {
-        usize::try_from(field)
-            .ok()
-            .and_then(|i| self.fields_set.get().get(i).copied())
-            .unwrap_or(false)
+        (0..24).contains(&field) && self.state.get().is_set(field)
     }
 
     /// `ucal_clear()`.
     pub fn clear(&mut self) {
-        self.fields = [None; 24];
-        self.fields_set.set([false; 24]);
-        let (raw, dst) = self.zone.offset_from_local_ms(0.0, self.skipped_wall_time, self.repeated_wall_time);
-        self.millis = -f64::from(raw + dst);
-        self.dirty_time = false;
+        self.state.set(self.state.get().cleared());
     }
 
     /// `ucal_clearField()`.
     pub fn clear_field(&mut self, field: i32) {
-        if let Ok(idx) = usize::try_from(field) {
-            if idx < 24 {
-                if !self.dirty_time {
-                    let p = self.decompose_utc_ms(self.millis);
-                    self.fields[0] = Some(p.era);
-                    self.fields[1] = Some(p.year);
-                    self.fields[2] = Some(p.month);
-                    self.fields[5] = Some(p.day);
-                    self.fields[11] = Some(p.hour);
-                    self.fields[12] = Some(p.minute);
-                    self.fields[13] = Some(p.second);
-                    self.fields[14] = Some(p.ms);
-                    self.fields[19] = Some(p.ext_year);
-                }
-                self.fields[idx] = match idx {
-                    0 => Some(1),
-                    1 | 19 => Some(1970),
-                    2 | 23 => Some(0),
-                    5 | 6 => Some(1),
-                    9 | 10 | 11 | 12 | 13 | 14 | 21 => Some(0),
-                    _ => None,
-                };
-                let mut s = self.fields_set.get();
-                s[idx] = false;
-                self.fields_set.set(s);
-                self.dirty_time = true;
-            }
+        if (0..24).contains(&field) {
+            self.with(|s| self.unset_field(s, field));
         }
     }
 
-    /// `ucal_add()`.
-    pub fn add(&mut self, field: i32, amount: i32) -> Result<(), UErrorCode> {
-        if !(0..24).contains(&field) {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+    fn unset_field(&self, s: &mut State, field: i32) {
+        if s.are_fields_virtually_set {
+            self.compute_fields(s);
         }
-        let utc_ms = self.compute_millis()?;
-        self.millis = utc_ms;
-        self.fields = [None; 24];
-        self.dirty_time = false;
+        let other = match field {
+            MONTH => ORDINAL_MONTH,
+            ORDINAL_MONTH => MONTH,
+            _ => field,
+        };
+        for field in [field, other] {
+            s.fields[at(field)] = 0;
+            s.stamps[at(field)] = UNSET;
+        }
+        s.is_time_set = false;
+        s.are_fields_set = false;
+        s.are_all_fields_set = false;
+        s.are_fields_virtually_set = false;
+    }
+
+    fn set_time(s: &mut State, time: f64) {
+        *s = State {
+            next_stamp: s.next_stamp,
+            ..State::at_time(time)
+        };
+    }
+
+    // --- Adding and rolling ---
+
+    /// `ucal_add()`.
+    pub fn add(&mut self, field: i32, amount: i32) -> Res<()> {
+        self.with(|s| self.add_field(s, field, amount))
+    }
+
+    fn add_field(&self, s: &mut State, field: i32, amount: i32) -> Res<()> {
+        if !(0..24).contains(&field) {
+            return Err(ILLEGAL);
+        }
         if amount == 0 {
             return Ok(());
         }
-        match field {
-            14 => self.millis += f64::from(amount),
-            13 => self.millis += f64::from(amount) * 1000.0,
-            12 => self.millis += f64::from(amount) * 60_000.0,
-            10 | 11 => self.millis += f64::from(amount) * 3_600_000.0,
-            9 => self.millis += f64::from(amount) * 12.0 * 3_600_000.0,
-            5 | 6 | 7 | 8 | 18 | 20 => {
-                let p = self.decompose_utc_ms(self.millis);
-                let mut tmp = self.clone();
-                tmp.set(1, p.year);
-                tmp.set(0, p.era);
-                tmp.set(2, p.month);
-                tmp.set(5, p.day.saturating_add(amount));
-                self.millis = tmp.compute_millis()?;
+        let backwards = matches!(field, YEAR | YEAR_WOY) && self.years_go_backwards(s)?;
+        let amount = if backwards {
+            amount.saturating_neg()
+        } else {
+            amount
+        };
+        let unit = match field {
+            ERA => {
+                let era = self.get_field(s, ERA)?;
+                self.set_field(s, ERA, era.wrapping_add(amount));
+                return self.pin(s, ERA);
             }
-            3 | 4 => {
-                let p = self.decompose_utc_ms(self.millis);
-                let mut tmp = self.clone();
-                tmp.set(1, p.year);
-                tmp.set(0, p.era);
-                tmp.set(2, p.month);
-                tmp.set(5, p.day.saturating_add(amount.saturating_mul(7)));
-                self.millis = tmp.compute_millis()?;
+            MONTH | ORDINAL_MONTH if self.system == System::Hebrew => {
+                return self.add_hebrew_months(s, amount);
             }
-            2 | 23 => {
-                let p = self.decompose_utc_ms(self.millis);
-                let total_m = p.month + amount;
-                let dy = total_m.div_euclid(12);
-                let new_m = total_m.rem_euclid(12);
-                let new_y = p.ext_year + dy;
-                let max_d = php_date::dow::days_in_month(i64::from(new_y), i64::from(new_m + 1)) as i32;
-                let new_d = p.day.min(max_d);
-                let mut tmp = self.clone();
-                tmp.set(19, new_y);
-                tmp.set(2, new_m);
-                tmp.set(5, new_d);
-                self.millis = tmp.compute_millis()?;
+            MONTH | ORDINAL_MONTH if self.system.is_chinese() => {
+                return self.add_chinese_months(s, amount);
             }
-            1 | 17 | 19 => {
-                let p = self.decompose_utc_ms(self.millis);
-                let new_y = p.ext_year + amount;
-                let max_d = php_date::dow::days_in_month(i64::from(new_y), i64::from(p.month + 1)) as i32;
-                let new_d = p.day.min(max_d);
-                let mut tmp = self.clone();
-                tmp.set(19, new_y);
-                tmp.set(2, p.month);
-                tmp.set(5, new_d);
-                self.millis = tmp.compute_millis()?;
+            YEAR | YEAR_WOY | EXTENDED_YEAR | MONTH | ORDINAL_MONTH => {
+                // Whatever the calendar allows, this may leave the month.
+                let lenient = self.as_lenient();
+                let value = lenient.get_field(s, field)?;
+                lenient.set_field(s, field, value.wrapping_add(amount));
+                lenient.pin(s, DAY_OF_MONTH)?;
+                if !self.lenient {
+                    lenient.complete(s)?;
+                }
+                return Ok(());
             }
-            21 => self.millis += f64::from(amount),
-            _ => return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
+            WEEK_OF_YEAR | WEEK_OF_MONTH | DAY_OF_WEEK_IN_MONTH => WEEK_MS,
+            AM_PM => DAY_MS / 2.0,
+            DAY_OF_MONTH | DAY_OF_YEAR | DAY_OF_WEEK | DOW_LOCAL | JULIAN_DAY => DAY_MS,
+            HOUR_OF_DAY | HOUR => 3_600_000.0,
+            MINUTE => 60_000.0,
+            SECOND => 1000.0,
+            MILLISECOND | MILLISECONDS_IN_DAY => 1.0,
+            _ => return Err(ILLEGAL),
+        };
+        let keep_wall_time = unit >= DAY_MS / 2.0;
+        let offset = |s: &State| s.value(DST_OFFSET) + s.value(ZONE_OFFSET);
+        self.complete(s)?;
+        let (old_offset, old_wall) = (offset(s), s.value(MILLISECONDS_IN_DAY));
+        Self::set_time(s, s.time + f64::from(amount) * unit);
+        if !keep_wall_time {
+            return Ok(());
+        }
+        let time = s.time;
+        self.complete(s)?;
+        let adjust = (old_offset - offset(s)) % 86_400_000;
+        if s.value(MILLISECONDS_IN_DAY) == old_wall || adjust == 0 {
+            return Ok(());
+        }
+        Self::set_time(s, time + f64::from(adjust));
+        self.complete(s)?;
+        if s.value(MILLISECONDS_IN_DAY) != old_wall {
+            // The clocks skip the time of day.
+            match self.skipped_wall_time {
+                WALLTIME_NEXT_VALID => {
+                    let after = if adjust > 0 { s.time } else { time };
+                    let before = Transition::PreviousInclusive;
+                    if let Some(time) = self.zone.transition_ms(after, before) {
+                        Self::set_time(s, time);
+                    }
+                }
+                option if (option == WALLTIME_FIRST) == (adjust > 0) => Self::set_time(s, time),
+                _ => {}
+            }
         }
         Ok(())
     }
 
-    /// `ucal_roll()`.
-    pub fn roll(&mut self, field: i32, amount: i32) -> Result<(), UErrorCode> {
-        let min = self.limit(field, 4)?;
-        let max = self.limit(field, 5)?;
-        let span = max - min + 1;
-        if span <= 0 {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+    fn as_lenient(&self) -> Self {
+        let mut copy = self.clone();
+        copy.lenient = true;
+        copy
+    }
+
+    /// Whether the years of the calendar's era count down.
+    fn years_go_backwards(&self, s: &mut State) -> Res<bool> {
+        Ok(self.get_field(s, ERA)? == 0
+            && (self.cal_kind == "gregorian"
+                || matches!(self.system, System::Roc | System::Coptic)))
+    }
+
+    /// `pinField()`.
+    fn pin(&self, s: &mut State, field: i32) -> Res<()> {
+        let max = self.actual_maximum(*s, field)?;
+        let min = self.actual_minimum(*s, field)?;
+        let value = s.value(field);
+        if value > max {
+            self.set_field(s, field, max);
+        } else if value < min {
+            self.set_field(s, field, min);
         }
-        let cur = self.get(field)?;
-        let next = min + (cur - min + amount).rem_euclid(span);
-        self.set(field, next);
-        let m = self.compute_millis()?;
-        self.set_millis(m)
+        Ok(())
+    }
+
+    /// `HebrewCalendar::add()`: a common year has no month 5, Adar I.
+    fn add_hebrew_months(&self, s: &mut State, amount: i32) -> Res<()> {
+        let mut month = self.get_field(s, MONTH)?;
+        let mut year = self.get_field(s, YEAR)?;
+        let common = |year| self.system.months_in_year(year) == 12;
+        if amount > 0 {
+            let mut across = month < 5;
+            month = month.saturating_add(amount);
+            loop {
+                if across && month >= 5 && common(year) {
+                    month += 1;
+                }
+                if month <= 12 {
+                    break;
+                }
+                month -= 13;
+                year += 1;
+                across = true;
+            }
+        } else {
+            let mut across = month > 5;
+            month = month.saturating_add(amount);
+            loop {
+                if across && month <= 5 && common(year) {
+                    month -= 1;
+                }
+                if month >= 0 {
+                    break;
+                }
+                month += 13;
+                year -= 1;
+                across = true;
+            }
+        }
+        self.set_field(s, MONTH, month);
+        self.set_field(s, YEAR, year);
+        self.pin(s, DAY_OF_MONTH)
+    }
+
+    /// `ChineseCalendar::add()`: months from new moon to new moon.
+    fn add_chinese_months(&self, s: &mut State, amount: i32) -> Res<()> {
+        self.complete(s)?;
+        let day_of_month = s.value(DAY_OF_MONTH);
+        let mut start = i64::from(s.value(JULIAN_DAY) - day_of_month + 1) - UNIX_EPOCH_JDN;
+        for _ in 0..amount.unsigned_abs() {
+            let day = self.system.day(start, 0.0, self.cutover);
+            let length = self.system.month_length(
+                day.extended_year,
+                day.month,
+                day.leap_month,
+                self.cutover,
+            );
+            if amount > 0 {
+                start += i64::from(length);
+            } else {
+                start -= 1;
+                start -= i64::from(self.system.day(start, 0.0, self.cutover).day) - 1;
+            }
+        }
+        let first = int(start + UNIX_EPOCH_JDN) - 1;
+        if day_of_month > 29 {
+            self.set_field(s, JULIAN_DAY, first + day_of_month - 1);
+            self.complete(s)?;
+            if self.actual_maximum(*s, DAY_OF_MONTH)? < day_of_month {
+                return Ok(());
+            }
+        }
+        self.set_field(s, JULIAN_DAY, first + day_of_month);
+        Ok(())
+    }
+
+    /// `ucal_roll()`.
+    pub fn roll(&mut self, field: i32, amount: i32) -> Res<()> {
+        self.with(|s| self.roll_field(s, field, amount))
+    }
+
+    fn roll_field(&self, s: &mut State, field: i32, amount: i32) -> Res<()> {
+        if amount == 0 {
+            return Ok(());
+        }
+        self.complete(s)?;
+        if !(0..24).contains(&field) {
+            return Err(ILLEGAL);
+        }
+        let days = f64::from(amount) * DAY_MS;
+        match field {
+            WEEK_OF_YEAR if self.system.is_gregorian() => {
+                self.roll_week_of_year(s, amount);
+            }
+            DAY_OF_MONTH | WEEK_OF_MONTH
+                if self.system.is_gregorian()
+                    && s.value(EXTENDED_YEAR) == self.cutover.year
+                    && self.roll_in_cutover_month(s, field, amount) => {}
+            DAY_OF_MONTH | AM_PM | MINUTE | SECOND | MILLISECOND | MILLISECONDS_IN_DAY | ERA => {
+                let min = self.actual_minimum(*s, field)?;
+                let max = self.actual_maximum(*s, field)?;
+                let gap = max - min + 1;
+                let value = s.value(field).wrapping_add(amount).wrapping_sub(min);
+                self.set_field(s, field, value.rem_euclid(gap) + min);
+            }
+            HOUR | HOUR_OF_DAY => {
+                let old = s.value(field);
+                let hours = self.get_limit(field, Limit::Maximum) + 1;
+                let new = old.wrapping_add(amount).rem_euclid(hours);
+                Self::set_time(s, s.time + f64::from(new - old) * 3_600_000.0);
+            }
+            MONTH | ORDINAL_MONTH => return self.roll_month(s, amount),
+            YEAR | YEAR_WOY => {
+                let era = s.value(ERA);
+                let backwards = self.years_go_backwards(s)?;
+                let amount = if backwards {
+                    amount.wrapping_neg()
+                } else {
+                    amount
+                };
+                let mut year = s.value(field).wrapping_add(amount);
+                if era > 0 || year >= 1 {
+                    let max = self.actual_maximum(*s, field)?;
+                    if max < 32_768 {
+                        if year < 1 {
+                            year = max - (-year % max);
+                        } else if year > max {
+                            year = (year - 1) % max + 1;
+                        }
+                    } else if year < 1 {
+                        year = 1;
+                    }
+                } else if backwards {
+                    year = 1;
+                }
+                self.set_field(s, field, year);
+                self.pin(s, MONTH)?;
+                self.pin(s, DAY_OF_MONTH)?;
+            }
+            EXTENDED_YEAR => {
+                self.set_field(s, field, s.value(field).wrapping_add(amount));
+                self.pin(s, MONTH)?;
+                self.pin(s, DAY_OF_MONTH)?;
+            }
+            WEEK_OF_MONTH => {
+                let length = self.actual_maximum(*s, DAY_OF_MONTH)?;
+                let day = self.roll_weeks(s, s.value(DAY_OF_MONTH), length, amount);
+                self.set_field(s, DAY_OF_MONTH, day);
+            }
+            WEEK_OF_YEAR => {
+                let length = self.actual_maximum(*s, DAY_OF_YEAR)?;
+                let day = self.roll_weeks(s, s.value(DAY_OF_YEAR), length, amount);
+                self.set_field(s, DAY_OF_YEAR, day);
+                self.unset_field(s, MONTH);
+            }
+            DAY_OF_YEAR => {
+                let start = s.time - f64::from(s.value(DAY_OF_YEAR) - 1) * DAY_MS;
+                let year = f64::from(self.actual_maximum(*s, DAY_OF_YEAR)?) * DAY_MS;
+                Self::set_time(s, start + (s.time + days - start).rem_euclid(year));
+            }
+            DAY_OF_WEEK | DOW_LOCAL => {
+                let first = if field == DAY_OF_WEEK {
+                    self.first_dow
+                } else {
+                    1
+                };
+                let lead = (s.value(field) - first).rem_euclid(7);
+                let start = s.time - f64::from(lead) * DAY_MS;
+                Self::set_time(s, start + (s.time + days - start).rem_euclid(WEEK_MS));
+            }
+            DAY_OF_WEEK_IN_MONTH => {
+                let day = s.value(DAY_OF_MONTH);
+                let before = (day - 1) / 7;
+                let after = (self.actual_maximum(*s, DAY_OF_MONTH)? - day) / 7;
+                let start = s.time - f64::from(before) * WEEK_MS;
+                let gap = f64::from(before + after + 1) * WEEK_MS;
+                let time = s.time + f64::from(amount) * WEEK_MS;
+                Self::set_time(s, start + (time - start).rem_euclid(gap));
+            }
+            JULIAN_DAY => self.set_field(s, field, s.value(field).wrapping_add(amount)),
+            _ => return Err(ILLEGAL),
+        }
+        Ok(())
+    }
+
+    fn roll_month(&self, s: &mut State, amount: i32) -> Res<()> {
+        let month = s.value(MONTH);
+        if self.system.is_chinese() {
+            // `ChineseCalendar::roll()`, within the thirteen months of a
+            // year with a leap month.
+            let (year, ordinal) = (s.value(EXTENDED_YEAR), s.value(ORDINAL_MONTH));
+            let leap_year = self.system.is_leap_year(year, self.cutover);
+            let months = if leap_year { 13 } else { 12 };
+            let new = ordinal.wrapping_add(amount).rem_euclid(months);
+            return if new == ordinal {
+                Ok(())
+            } else {
+                self.add_chinese_months(s, new - ordinal)
+            };
+        }
+        let month = if self.system == System::Hebrew {
+            let months = self.system.months_in_year(s.value(YEAR));
+            let mut new = month + amount % months;
+            if months == 12 {
+                if amount > 0 && month < 5 && new >= 5 {
+                    new += 1;
+                } else if amount < 0 && month > 5 && new <= 5 {
+                    new -= 1;
+                }
+            }
+            (new + 13) % 13
+        } else {
+            let max = self.actual_maximum(*s, MONTH)?;
+            month.wrapping_add(amount).rem_euclid(max + 1)
+        };
+        self.set_field(s, MONTH, month);
+        self.pin(s, DAY_OF_MONTH)
+    }
+
+    /// The day `amount` weeks on in a period of `length` days, whose first
+    /// and last weeks may be short.
+    fn roll_weeks(&self, s: &State, day: i32, length: i32, amount: i32) -> i32 {
+        let dow = (s.value(DAY_OF_WEEK) - self.first_dow).rem_euclid(7);
+        let first = (dow - day + 1).rem_euclid(7);
+        let start = if 7 - first < self.min_days { 8 } else { 1 } - first;
+        let last = (length - day + dow) % 7;
+        let gap = length + 7 - last - start;
+        let days = i64::from(day) + i64::from(amount) * 7 - i64::from(start);
+        (int(days.rem_euclid(i64::from(gap))) + start).clamp(1, length)
+    }
+
+    /// `GregorianCalendar::roll()` of a week of the year.
+    fn roll_week_of_year(&self, s: &mut State, amount: i32) {
+        let (mut week, year) = (s.value(WEEK_OF_YEAR), s.value(YEAR_WOY));
+        let length = |year| self.system.year_length(year, self.cutover);
+        let mut day = s.value(DAY_OF_YEAR);
+        if self.month(s) == 0 {
+            if week >= 52 {
+                day += length(year);
+            }
+        } else if week == 1 {
+            day -= length(year - 1);
+        }
+        week = week.wrapping_add(amount);
+        if !(1..=52).contains(&week) {
+            let mut last = length(year);
+            let last_dow = (last - day + s.value(DAY_OF_WEEK) - self.first_dow).rem_euclid(7);
+            if 6 - last_dow >= self.min_days {
+                last -= 7;
+            }
+            let weeks = self.week_number(last, last, last_dow + 1);
+            week = (week + weeks - 1) % weeks + 1;
+        }
+        self.set_field(s, WEEK_OF_YEAR, week);
+        self.set_field(s, YEAR_WOY, year);
+    }
+
+    /// `GregorianCalendar::roll()` in the month that is ten days short;
+    /// `false` in another one.
+    fn roll_in_cutover_month(&self, s: &mut State, field: i32, amount: i32) -> bool {
+        let max = self.month_length(s, s.value(EXTENDED_YEAR), self.month(s));
+        let after = s.time >= self.gregorian_change;
+        let day = s.value(DAY_OF_MONTH) - if after { 10 } else { 0 };
+        let start = s.time - f64::from(day - 1) * DAY_MS;
+        let length = max - 10;
+        let end = start + f64::from(length) * DAY_MS;
+        if start >= self.gregorian_change || end < self.gregorian_change {
+            return false;
+        }
+        let time = if field == DAY_OF_MONTH {
+            let into = s.time - start + f64::from(amount) * DAY_MS;
+            into.rem_euclid(f64::from(length) * DAY_MS)
+        } else {
+            f64::from(self.roll_weeks(s, day, length, amount) - 1) * DAY_MS
+        };
+        Self::set_time(s, start + time);
+        true
+    }
+
+    // --- Limits ---
+
+    /// `getLimit()`.
+    fn get_limit(&self, field: i32, limit: Limit) -> i32 {
+        const HOUR_MS: i32 = 3_600_000;
+        let row = match field {
+            DAY_OF_WEEK | DOW_LOCAL => [1, 1, 7, 7],
+            AM_PM | IS_LEAP_MONTH => [0, 0, 1, 1],
+            HOUR => [0, 0, 11, 11],
+            HOUR_OF_DAY => [0, 0, 23, 23],
+            MINUTE | SECOND => [0, 0, 59, 59],
+            MILLISECOND => [0, 0, 999, 999],
+            ZONE_OFFSET => [-24 * HOUR_MS, -16 * HOUR_MS, 12 * HOUR_MS, 30 * HOUR_MS],
+            DST_OFFSET => [-HOUR_MS, -HOUR_MS, 2 * HOUR_MS, 2 * HOUR_MS],
+            JULIAN_DAY => [-0x7F00_0000, -0x7F00_0000, 0x7F00_0000, 0x7F00_0000],
+            MILLISECONDS_IN_DAY => [0, 0, 24 * HOUR_MS - 1, 24 * HOUR_MS - 1],
+            WEEK_OF_MONTH => {
+                let days = |limit| self.system.limit(DAY_OF_MONTH, limit) + 7 - self.min_days;
+                [
+                    i32::from(self.min_days == 1),
+                    1,
+                    days(Limit::LeastMaximum) / 7,
+                    (days(Limit::Maximum) + 6) / 7,
+                ]
+            }
+            _ => return self.system.limit(field, limit),
+        };
+        row[match limit {
+            Limit::Minimum => 0,
+            Limit::GreatestMinimum => 1,
+            Limit::LeastMaximum => 2,
+            Limit::Maximum => 3,
+        }]
     }
 
     /// `ucal_getLimit()`.
-    pub fn limit(&self, field: i32, ty: i32) -> Result<i32, UErrorCode> {
+    pub fn limit(&self, field: i32, ty: i32) -> Res<i32> {
         if !(0..24).contains(&field) {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+            return Err(ILLEGAL);
         }
-        // ty: 0=MIN, 1=MAX, 2=GREATEST_MIN, 3=LEAST_MAX, 4=ACTUAL_MIN, 5=ACTUAL_MAX
-        let is_min = matches!(ty, 0 | 2 | 4);
-        let is_actual_max = ty == 5;
-        let is_least_max = ty == 3;
-        Ok(match field {
-            0 => i32::from(!is_min),
-            1 | 17 => {
-                if is_min {
-                    1
-                } else {
-                    292_278_994
-                }
-            }
-            2 | 23 => {
-                if is_min {
-                    0
-                } else {
-                    11
-                }
-            }
-            3 => {
-                if is_min {
-                    1
-                } else if is_least_max {
-                    52
-                } else {
-                    53
-                }
-            }
-            4 => {
-                if is_min {
-                    0
-                } else if is_least_max {
-                    4
-                } else {
-                    6
-                }
-            }
-            5 => {
-                if is_min {
-                    1
-                } else if is_least_max {
-                    28
-                } else if is_actual_max {
-                    let utc_ms = self.compute_millis().unwrap_or(self.millis);
-                    let p = self.decompose_utc_ms(utc_ms);
-                    php_date::dow::days_in_month(i64::from(p.ext_year), i64::from(p.month + 1)) as i32
-                } else {
-                    31
-                }
-            }
-            6 => {
-                if is_min {
-                    1
-                } else if is_least_max {
-                    365
-                } else if is_actual_max {
-                    let utc_ms = self.compute_millis().unwrap_or(self.millis);
-                    let p = self.decompose_utc_ms(utc_ms);
-                    if php_date::dow::is_leap(i64::from(p.ext_year)) {
-                        366
-                    } else {
-                        365
-                    }
-                } else {
-                    366
-                }
-            }
-            7 | 18 => {
-                if is_min {
-                    1
-                } else {
-                    7
-                }
-            }
-            8 => {
-                if is_min {
-                    1
-                } else if is_least_max {
-                    4
-                } else {
-                    5
-                }
-            }
-            9 => i32::from(!is_min),
-            10 => {
-                if is_min {
-                    0
-                } else {
-                    11
-                }
-            }
-            11 => {
-                if is_min {
-                    0
-                } else {
-                    23
-                }
-            }
-            12 | 13 => {
-                if is_min {
-                    0
-                } else {
-                    59
-                }
-            }
-            14 => {
-                if is_min {
-                    0
-                } else {
-                    999
-                }
-            }
-            15 => {
-                if is_min {
-                    -43_200_000
-                } else {
-                    50_400_000
-                }
-            }
-            16 => {
-                if is_min {
-                    0
-                } else {
-                    7_200_000
-                }
-            }
-            19 => {
-                if is_min {
-                    -292_275_055
-                } else {
-                    292_278_994
-                }
-            }
-            20 => {
-                if is_min {
-                    -2_130_706_432
-                } else {
-                    2_130_706_432
-                }
-            }
-            21 => {
-                if is_min {
-                    0
-                } else {
-                    86_399_999
-                }
-            }
-            22 => 0,
-            _ => return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
-        })
+        match ty {
+            0 => Ok(self.get_limit(field, Limit::Minimum)),
+            1 => Ok(self.get_limit(field, Limit::Maximum)),
+            2 => Ok(self.get_limit(field, Limit::GreatestMinimum)),
+            3 => Ok(self.get_limit(field, Limit::LeastMaximum)),
+            4 => self.actual_minimum(self.state.get(), field),
+            _ => self.actual_maximum(self.state.get(), field),
+        }
     }
+
+    /// `getActualMinimum()`.
+    fn actual_minimum(&self, mut s: State, field: i32) -> Res<i32> {
+        let mut value = self.get_limit(field, Limit::GreatestMinimum);
+        let end = self.get_limit(field, Limit::Minimum);
+        // Only a zone offset has two, and no time is in two zones.
+        if value == end || self.system.is_gregorian() {
+            return Ok(end);
+        }
+        let lenient = self.as_lenient();
+        let mut result = value;
+        while value >= end {
+            lenient.set_field(&mut s, field, value);
+            if lenient.get_field(&mut s, field)? != value {
+                break;
+            }
+            result = value;
+            value -= 1;
+            if result - end > 1000 {
+                break;
+            }
+        }
+        Ok(result)
+    }
+
+    /// `getActualMaximum()`.
+    fn actual_maximum(&self, mut s: State, field: i32) -> Res<i32> {
+        let lenient = self.as_lenient();
+        match field {
+            DAY_OF_MONTH | DAY_OF_YEAR => {
+                let leap = s.value(IS_LEAP_MONTH) != 0;
+                lenient.prepare_actual(&mut s, field, false)?;
+                lenient.complete(&mut s)?;
+                let year = s.value(EXTENDED_YEAR);
+                Ok(if field == DAY_OF_YEAR {
+                    self.system.year_length(year, self.cutover)
+                } else {
+                    let month = s.value(MONTH);
+                    self.system.month_length(year, month, leap, self.cutover)
+                })
+            }
+            DAY_OF_WEEK | AM_PM | HOUR | HOUR_OF_DAY | MINUTE | SECOND | MILLISECOND
+            | ZONE_OFFSET | DST_OFFSET | DOW_LOCAL | JULIAN_DAY | MILLISECONDS_IN_DAY => {
+                Ok(self.get_limit(field, Limit::Maximum))
+            }
+            ORDINAL_MONTH => {
+                self.complete(&mut s)?;
+                let leap = self
+                    .system
+                    .is_leap_year(s.value(EXTENDED_YEAR), self.cutover);
+                let limit = if leap {
+                    Limit::Maximum
+                } else {
+                    Limit::LeastMaximum
+                };
+                Ok(self.get_limit(field, limit))
+            }
+            YEAR if self.system == System::Japanese => {
+                let era = self.get_field(&mut s, ERA)?;
+                if era == self.system.last_era() {
+                    return Ok(self.get_limit(YEAR, Limit::Maximum));
+                }
+                let (next, month, day) = self.system.era_start(Some(era + 1));
+                let years = next - self.system.era_start(Some(era)).0 + 1;
+                Ok(years - i32::from((month, day) == (1, 1)))
+            }
+            YEAR if self.system.is_gregorian() => {
+                let era = self.get_field(&mut s, ERA)?;
+                let start = s;
+                let (mut good, mut bad) = (1, 140_743);
+                while good + 1 < bad {
+                    let year = i32::midpoint(good, bad);
+                    lenient.set_field(&mut s, YEAR, year);
+                    lenient.complete(&mut s)?;
+                    if s.value(YEAR) == year && s.value(ERA) == era {
+                        good = year;
+                    } else {
+                        bad = year;
+                        s = start;
+                    }
+                }
+                Ok(good)
+            }
+            _ => {
+                let from = self.get_limit(field, Limit::LeastMaximum);
+                let to = self.get_limit(field, Limit::Maximum);
+                self.actual_helper(s, field, from, to)
+            }
+        }
+    }
+
+    /// `prepareGetActual()`.
+    fn prepare_actual(&self, s: &mut State, field: i32, minimum: bool) -> Res<()> {
+        self.set_field(s, MILLISECONDS_IN_DAY, 0);
+        let least = |field| self.get_limit(field, Limit::GreatestMinimum);
+        match field {
+            YEAR | EXTENDED_YEAR => self.set_field(s, DAY_OF_YEAR, least(DAY_OF_YEAR)),
+            YEAR_WOY => {
+                self.set_field(s, WEEK_OF_YEAR, least(WEEK_OF_YEAR));
+                self.set_field(s, DAY_OF_MONTH, least(DAY_OF_MONTH));
+            }
+            MONTH => self.set_field(s, DAY_OF_MONTH, least(DAY_OF_MONTH)),
+            DAY_OF_WEEK_IN_MONTH => {
+                self.set_field(s, DAY_OF_MONTH, 1);
+                let dow = self.get_field(s, DAY_OF_WEEK)?;
+                self.set_field(s, DAY_OF_WEEK, dow);
+            }
+            WEEK_OF_MONTH | WEEK_OF_YEAR => {
+                let mut dow = self.first_dow;
+                if minimum {
+                    dow = (dow + 6) % 7;
+                    if dow < 1 {
+                        dow += 7;
+                    }
+                }
+                self.set_field(s, DAY_OF_WEEK, dow);
+            }
+            _ => {}
+        }
+        self.set_field(s, field, least(field));
+        Ok(())
+    }
+
+    /// `getActualHelper()`: the last value from `value` on, up to `end`,
+    /// that the field takes.
+    fn actual_helper(&self, mut s: State, field: i32, mut value: i32, end: i32) -> Res<i32> {
+        if value == end {
+            return Ok(value);
+        }
+        let step = if end > value { 1 } else { -1 };
+        self.complete(&mut s)?;
+        let lenient = self.as_lenient();
+        lenient.prepare_actual(&mut s, field, step < 0)?;
+        lenient.set_field(&mut s, field, value);
+        let mut result = value;
+        if lenient.get_field(&mut s, field)? != value && field != WEEK_OF_MONTH && step > 0 {
+            return Ok(result);
+        }
+        while value != end {
+            value += step;
+            lenient.add_field(&mut s, field, step)?;
+            if lenient.get_field(&mut s, field)? != value {
+                break;
+            }
+            result = value;
+        }
+        Ok(result)
+    }
+
+    // --- The rest of `ucal.h` ---
 
     /// `ucal_getAttribute()`.
     pub fn attribute(&self, attr: i32) -> i32 {
@@ -1237,215 +1628,166 @@ impl Calendar {
 
     /// `ucal_setAttribute()`.
     pub fn set_attribute(&mut self, attr: i32, v: i32) {
+        let mut week = false;
         match attr {
             0 => self.lenient = v != 0,
-            1 => self.first_dow = v,
-            2 => self.min_days = v,
-            3 => self.repeated_wall_time = v,
+            1 if (1..=7).contains(&v) && v != self.first_dow => {
+                self.first_dow = v;
+                week = true;
+            }
+            2 if v.clamp(1, 7) != self.min_days => {
+                self.min_days = v.clamp(1, 7);
+                week = true;
+            }
+            3 if matches!(v, 0 | 1) => self.repeated_wall_time = v,
             4 => self.skipped_wall_time = v,
             _ => {}
+        }
+        if week {
+            self.with(|s| s.are_fields_set = false);
         }
     }
 
     /// `ucal_getTimeZoneID()`.
-    pub fn time_zone_id(&self) -> Result<Vec<u16>, UErrorCode> {
+    pub fn time_zone_id(&self) -> Res<Vec<u16>> {
         Ok(self.zone.id().encode_utf16().collect())
     }
 
     /// `ucal_setTimeZone()`.
-    pub fn set_time_zone(&mut self, id: &[u16]) -> Result<(), UErrorCode> {
-        let s = ustr::from_u16(id)?;
-        self.zone = resolve_zone(Some(&s));
-        // If the calendar was cleared (no fields set, not dirty), keep the
-        // wall-clock epoch 1970-01-01 00:00:00 in the newly assigned timezone.
-        if !self.dirty_time && self.fields_set.get().iter().all(|&b| !b) {
-            let (raw, dst) = self.zone.offset_from_local_ms(
-                0.0,
-                self.skipped_wall_time,
-                self.repeated_wall_time,
-            );
-            self.millis = -f64::from(raw + dst);
-        }
+    pub fn set_time_zone(&mut self, id: &[u16]) -> Res<()> {
+        self.set_zone(ZoneSpec::create(&ustr::from_u16(id)?));
         Ok(())
     }
 
-    /// `ucal_getTimeZoneDisplayName()`.
-    pub fn time_zone_display_name(&self, ty: i32, locale: &str) -> Result<Vec<u16>, UErrorCode> {
-        let is_dst_type = matches!(ty, 2 | 3);
-        let is_short = matches!(ty, 1 | 3);
-        let pat_u16 = ustr::str_u16(if is_short { "z" } else { "zzzz" });
-        let id_u16: Vec<u16> = self.zone.id().encode_utf16().collect();
-        // Pick a timestamp whose DST state matches `is_dst_type` (Jan vs Jul 2024).
-        let jan_ms = 1_705_276_800_000.0_f64; // 2024-01-15 UTC
-        let jul_ms = 1_721_001_600_000.0_f64; // 2024-07-15 UTC
-        let probe_ms = if self.zone.in_dst_at_ms(jan_ms) == is_dst_type {
-            jan_ms
-        } else if self.zone.in_dst_at_ms(jul_ms) == is_dst_type {
-            jul_ms
-        } else {
-            self.compute_millis().unwrap_or(self.millis)
-        };
-        let loc = if locale.is_empty() {
-            &self.locale
-        } else {
-            locale
-        };
-        if let Ok(df) = crate::sys::udat::DateFormat::open(
-            -2,
-            -2,
-            Some(loc),
-            Some(&id_u16),
-            Some(&pat_u16),
-        ) {
-            if let Ok(out) = df.format(probe_ms) {
-                if !out.is_empty() {
-                    return Ok(out);
-                }
-            }
-        }
-        Ok(id_u16)
+    /// `adoptTimeZone()`.
+    pub(crate) fn set_zone(&mut self, zone: ZoneSpec) {
+        self.zone = zone;
+        self.with(|s| s.are_fields_set = false);
     }
 
     /// `ucal_inDaylightTime()`.
-    pub fn in_daylight_time(&self) -> Result<bool, UErrorCode> {
-        let utc_ms = self.compute_millis()?;
-        Ok(self.zone.in_dst_at_ms(utc_ms))
+    pub fn in_daylight_time(&self) -> Res<bool> {
+        Ok(self.zone.uses_daylight_time(now()) && self.get(DST_OFFSET)? != 0)
     }
 
     /// `ucal_getGregorianChange()`.
-    pub fn gregorian_change(&self) -> Result<f64, UErrorCode> {
+    pub fn gregorian_change(&self) -> Res<f64> {
         Ok(self.gregorian_change)
     }
 
     /// `ucal_setGregorianChange()`.
-    pub fn set_gregorian_change(&mut self, d: f64) -> Result<(), UErrorCode> {
-        self.gregorian_change = d;
+    pub fn set_gregorian_change(&mut self, date: f64) -> Res<()> {
+        let day = (date / DAY_MS).floor();
+        let far = day.clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+        #[allow(clippy::float_cmp)]
+        let far_away = far != day || day == f64::from(i32::MIN) || day == f64::from(i32::MAX);
+        self.gregorian_change = if far_away { far * DAY_MS } else { date };
+        // The year it is in, by the calendar as it was before.
+        let default = Cutover {
+            day: -141_427,
+            year: 1582,
+        };
+        let (raw, dst) = self.zone.offset_at_ms(self.gregorian_change);
+        let local = far * DAY_MS + (date - day * DAY_MS).clamp(0.0, DAY_MS);
+        let local = ((local + f64::from(raw + dst)) / DAY_MS).floor();
+        #[allow(clippy::cast_possible_truncation)]
+        let (day, local) = (far as i64, local as i64);
+        let year = System::Gregorian.day(local, 0.0, default).extended_year;
+        self.cutover = Cutover { day, year };
         Ok(())
+    }
+
+    /// `GregorianCalendar::isLeapYear()`.
+    pub fn is_leap_year(&self, year: i32) -> bool {
+        calsys::gregorian_leap(year, self.cutover)
     }
 
     /// `ucal_equivalentTo()`.
     pub fn equivalent_to(&self, other: &Calendar) -> bool {
+        #[allow(clippy::float_cmp)]
+        let same_change =
+            !self.system.is_gregorian() || self.gregorian_change == other.gregorian_change;
         self.cal_kind == other.cal_kind
+            && same_change
             && self.zone.id() == other.zone.id()
             && self.lenient == other.lenient
             && self.first_dow == other.first_dow
             && self.min_days == other.min_days
+            && self.weekend == other.weekend
             && self.repeated_wall_time == other.repeated_wall_time
             && self.skipped_wall_time == other.skipped_wall_time
     }
 
-    /// Locale resolution without region expansion (used by `udat_getLocaleByType()`).
-    pub fn locale_by_type_unexpanded(&self, ty: i32) -> Result<String, UErrorCode> {
-        self.resolve_locale_by_type(ty, false)
-    }
-
-    /// `ucal_getLocaleByType()`.
-    pub fn locale_by_type(&self, ty: i32) -> Result<String, UErrorCode> {
-        self.resolve_locale_by_type(ty, true)
-    }
-
-    fn resolve_locale_by_type(&self, ty: i32, expand_region: bool) -> Result<String, UErrorCode> {
-        // ULOC_ACTUAL_LOCALE = 0, ULOC_VALID_LOCALE = 1
-        if ty != 0 && ty != 1 {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+    /// `ucal_getLocaleByType()`: the bundles of the names of the months.
+    pub fn locale_by_type(&self, ty: i32) -> Res<String> {
+        if !matches!(ty, 0 | 1) {
+            return Err(ILLEGAL);
         }
-        let base = self.locale.split('@').next().unwrap_or(&self.locale);
-        let base = base.split('.').next().unwrap_or(base);
-        // Strip legacy POSIX `_EURO` variant if present (`fr_CA@euro` canonicalizes to `fr_CA`).
-        let base = base.strip_suffix("_EURO").unwrap_or(base);
-        let installed = crate::uloc::installed_locales();
-        // Resolve VALID_LOCALE by walking parent chain until found in installed locales.
-        let mut valid = base.replace('-', "_");
-        while !valid.is_empty() && valid != "root" && !installed.contains(&valid.as_str()) {
-            if let Some((parent, _)) = valid.rsplit_once('_') {
-                valid = parent.to_owned();
-            } else {
-                valid = "root".to_owned();
-                break;
-            }
-        }
-        if valid.is_empty() {
-            valid = "root".to_owned();
-        }
-        // ICU Calendar resolves regionless locales (e.g. `nl`, `fr`, `pt`, `zh_Hant`) to their
-        // likely-subtags region (`nl_NL`, `fr_FR`, `pt_BR`, `zh_Hant_TW`) for VALID_LOCALE, while
-        // ACTUAL_LOCALE reflects the bundle holding the calendar data (`nl`, `fr`, `pt`, `zh_Hant`).
-        if expand_region
-            && valid != "root"
-            && super::loc::country(&valid).map_or(true, |c| c.is_empty())
+        let part = |f: fn(&str) -> Res<String>, of: &str| f(of).unwrap_or_default();
+        let base = self.locale.split('@').next().unwrap_or_default();
+        let min = super::loc::minimize_subtags(base).unwrap_or_default();
+        let script = part(super::loc::script, base);
+        let locale = if part(super::loc::country, base).is_empty()
+            || !script.is_empty() && part(super::loc::script, &min).is_empty()
         {
-            if let Ok(full) = super::loc::add_likely_subtags(&valid) {
-                let lang = super::loc::language(&full).unwrap_or_default();
-                let script = super::loc::script(&full).unwrap_or_default();
-                let region = super::loc::country(&full).unwrap_or_default();
-                let had_script = super::loc::script(&valid).is_ok_and(|s| !s.is_empty());
-                if !lang.is_empty() && !region.is_empty() {
-                    let with_script = if !script.is_empty() {
-                        Some(format!("{lang}_{script}_{region}"))
-                    } else {
-                        None
-                    };
-                    let lang_region = format!("{lang}_{region}");
-                    if had_script {
-                        if let Some(ws) = with_script.as_deref() {
-                            if installed.contains(&ws) {
-                                valid = ws.to_owned();
-                            } else if installed.contains(&lang_region.as_str()) {
-                                valid = lang_region;
-                            }
-                        }
-                    } else if installed.contains(&lang_region.as_str()) {
-                        valid = lang_region;
-                    } else if let Some(ws) = with_script.as_deref() {
-                        if installed.contains(&ws) {
-                            valid = ws.to_owned();
-                        }
-                    }
-                }
-            }
-        }
-        if ty == 1 {
-            return Ok(valid);
-        }
-        // ULOC_ACTUAL_LOCALE (0): ICU's calendar/date data usually resides at the base
-        // language bundle (`ru`, `nl`, `fr`, `es`, `en`, `pt`, `de`) unless the region has its
-        // own distinct bundle (`pt_PT`, `en_GB`, `en_AU`, `en_CA`, `fr_CA`, `es_MX`, `zh_Hant`, ...).
-        if let Some((lang, _rest)) = valid.split_once('_') {
-            let keep_region = if expand_region {
-                matches!(
-                    valid.as_str(),
-                    "en_GB" | "en_AU" | "en_CA" | "de_AT" | "de_CH"
-                        | "pt_PT" | "fr_CA" | "fr_CH" | "es_MX" | "es_419"
-                        | "zh_Hant" | "zh_Hans" | "zh_TW" | "zh_HK" | "sr_Latn" | "sr_Cyrl"
-                )
+            let max = super::loc::add_likely_subtags(base).unwrap_or_default();
+            let (language, region) = (
+                part(super::loc::language, &max),
+                part(super::loc::country, &max),
+            );
+            if region.is_empty() {
+                language
             } else {
-                matches!(
-                    valid.as_str(),
-                    "en_US" | "en_GB" | "en_AU" | "en_CA" | "de_DE" | "de_AT" | "de_CH"
-                        | "pt_PT" | "pt_BR" | "fr_CA" | "fr_CH" | "es_MX" | "es_419"
-                        | "zh_Hant" | "zh_Hans" | "zh_TW" | "zh_HK" | "sr_Latn" | "sr_Cyrl"
-                )
-            };
-            if !keep_region && installed.contains(&lang) {
-                return Ok(lang.to_owned());
+                format!("{language}_{region}")
             }
+        } else {
+            base.to_owned()
+        };
+        let default = crate::common::default_locale();
+        let bundle = resbund::open(crate::locdisp::cal(), locale.as_bytes(), &default)?;
+        if ty == 1 {
+            return Ok(bundle.chain[0].name().to_owned());
         }
-        Ok(valid)
+        let of = |kind| bundle.lookup_with_locale(&format!("calendar/{kind}/monthNames"));
+        let found = of(self.cal_kind.as_str()).or_else(|| of("gregorian"));
+        Ok(found.map_or("root", |(name, _)| name).to_owned())
     }
 
     /// `ucal_getType()`.
-    pub fn cal_type(&self) -> Result<String, UErrorCode> {
+    pub fn cal_type(&self) -> Res<String> {
         Ok(self.cal_kind.clone())
     }
 
+    /// `getRelatedYear()`.
+    pub(crate) fn related_year(&self) -> Res<i32> {
+        Ok(self.system.related_year(self.get(EXTENDED_YEAR)?))
+    }
+
+    /// `setRelatedYear()`.
+    pub(crate) fn set_related_year(&mut self, year: i32) {
+        self.set(EXTENDED_YEAR, self.system.extended_year_from_related(year));
+    }
+
     /// `Calendar::getTemporalMonthCode()`.
-    pub fn temporal_month_code(&self) -> Result<String, UErrorCode> {
-        let utc_ms = self.compute_millis()?;
-        let p = self.decompose_utc_ms(utc_ms);
-        let rd = RataDie::new(p.epoch_days + UNIX_EPOCH_RD);
-        let cal = AnyCalendar::new(to_any_calendar_kind(&self.cal_kind));
-        let date = Date::from_rata_die(rd, cal);
-        Ok(date.month().to_input().code().0.to_string())
+    pub fn temporal_month_code(&self) -> Res<String> {
+        let month = self.get(MONTH)?;
+        Ok(match self.system {
+            System::Hebrew if month == 5 => "M05L".to_owned(),
+            System::Hebrew if month > 5 => format!("M{month:02}"),
+            _ if self.get(IS_LEAP_MONTH)? != 0 => format!("M{:02}L", month + 1),
+            _ => format!("M{:02}", month + 1),
+        })
+    }
+
+    /// Whether the day is one of the Julian calendar.
+    pub(crate) fn is_julian(&self) -> Res<bool> {
+        let day = i64::from(self.get(JULIAN_DAY)?) - UNIX_EPOCH_JDN;
+        Ok(self.system.is_gregorian() && day < self.cutover.day)
+    }
+
+    /// Whether the year of a Hebrew calendar has Adar I.
+    pub(crate) fn is_leap_hebrew_year(&self) -> Res<bool> {
+        Ok(self.system.months_in_year(self.get(EXTENDED_YEAR)?) == 13)
     }
 
     /// Whether the calendar is a `GregorianCalendar`.
@@ -1453,121 +1795,140 @@ impl Calendar {
         matches!(self.cal_kind.as_str(), "gregorian" | "iso8601")
     }
 
-    /// `ucal_getDayOfWeekType()`.
-    pub fn day_of_week_type(&self, dow: i32) -> Result<i32, UErrorCode> {
-        let w = icu_to_weekday(dow).ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
-        let icu_loc = parse_icu4x_locale(&self.locale);
-        let is_weekend = WeekInformation::try_new(icu_loc.into())
-            .map_or_else(
-                |_| matches!(w, Weekday::Saturday | Weekday::Sunday),
-                |info| info.weekend.contains(w),
-            );
-        // UCAL_WEEKDAY = 0, UCAL_WEEKEND = 1
+    /// `ucal_getDayOfWeekType()`: no region's weekend starts or ends within
+    /// a day.
+    pub fn day_of_week_type(&self, dow: i32) -> Res<i32> {
+        if !(1..=7).contains(&dow) {
+            return Err(ILLEGAL);
+        }
+        let (onset, cease) = self.weekend;
+        let is_weekend = if onset <= cease {
+            (onset..=cease).contains(&dow)
+        } else {
+            dow >= onset || dow <= cease
+        };
         Ok(i32::from(is_weekend))
     }
 
     /// `ucal_getWeekendTransition()`.
-    pub fn weekend_transition(&self, dow: i32) -> Result<i32, UErrorCode> {
-        let w = icu_to_weekday(dow).ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
-        let icu_loc = parse_icu4x_locale(&self.locale);
-        let weekend_days: (Weekday, Weekday) = WeekInformation::try_new(icu_loc.into()).map_or(
-            (Weekday::Saturday, Weekday::Sunday),
-            |info| {
-                if info.weekend.contains(Weekday::Friday) && info.weekend.contains(Weekday::Saturday)
-                {
-                    (Weekday::Friday, Weekday::Saturday)
-                } else {
-                    (Weekday::Saturday, Weekday::Sunday)
-                }
-            },
-        );
-        if w == weekend_days.0 {
+    pub fn weekend_transition(&self, dow: i32) -> Res<i32> {
+        if dow == self.weekend.0 {
             Ok(0)
-        } else if w == weekend_days.1 {
+        } else if dow == self.weekend.1 {
             Ok(86_400_000)
         } else {
-            Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR)
+            Err(ILLEGAL)
         }
     }
 
     /// `ucal_isWeekend()`.
-    pub fn is_weekend(&self, date: f64) -> Result<bool, UErrorCode> {
-        let p = self.decompose_utc_ms(date);
-        Ok(self.day_of_week_type(p.dow)? != 0)
+    pub fn is_weekend(&self, date: f64) -> Res<bool> {
+        Ok(self.day_of_week_type(self.at_time(date).get(DAY_OF_WEEK)?)? != 0)
     }
 
     /// `ucal_getFieldDifference()`.
-    pub fn field_difference(&mut self, target: f64, field: i32) -> Result<i32, UErrorCode> {
+    pub fn field_difference(&mut self, target: f64, field: i32) -> Res<i32> {
         if !(0..24).contains(&field) {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+            return Err(ILLEGAL);
         }
-        let start = self.compute_millis()?;
-        let diff_ms = target - start;
-        let step_ms: f64 = match field {
-            14 => 1.0,
-            13 => 1_000.0,
-            12 => 60_000.0,
-            10 | 11 => 3_600_000.0,
-            5 | 6 | 7 | 18 | 20 => 86_400_000.0,
-            3 | 4 => 7.0 * 86_400_000.0,
-            2 | 23 => 30.436_875 * 86_400_000.0,
-            1 | 17 | 19 => 365.2425 * 86_400_000.0,
-            _ => return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
+        let start = self.millis()?;
+        let result = self.with(|s| self.difference(s, start, target, field))?;
+        self.with(|s| {
+            Self::set_time(s, start);
+            self.add_field(s, field, result)
+        })?;
+        Ok(result)
+    }
+
+    /// The largest amount that adds up to no more than `target`, by doubling
+    /// it and then by halves.
+    fn difference(&self, s: &mut State, start: f64, target: f64, field: i32) -> Res<i32> {
+        let mut added = |amount| {
+            Self::set_time(s, start);
+            self.add_field(s, field, amount)?;
+            self.update_time(s)?;
+            Ok::<f64, UErrorCode>(s.time)
         };
-        let ratio = diff_ms / step_ms;
-        if !ratio.is_finite() || ratio > f64::from(i32::MAX) || ratio < f64::from(i32::MIN) {
-            return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+        #[allow(clippy::float_cmp)]
+        if start == target {
+            return Ok(0);
         }
-        #[allow(clippy::cast_possible_truncation)]
-        let mut guess = ratio.trunc() as i32;
-        if matches!(field, 1 | 2 | 5 | 6 | 17 | 19 | 23) {
-            let dir = if diff_ms >= 0.0 { 1 } else { -1 };
-            let mut probe = self.clone();
-            probe.set_millis(start)?;
-            probe.add(field, guess)?;
-            while (dir > 0 && probe.millis()? > target) || (dir < 0 && probe.millis()? < target) {
-                guess -= dir;
-                probe = self.clone();
-                probe.set_millis(start)?;
-                probe.add(field, guess)?;
+        let forward = start < target;
+        let beyond = |time: f64| {
+            if forward {
+                time > target
+            } else {
+                time < target
             }
-            loop {
-                let mut next = self.clone();
-                next.set_millis(start)?;
-                next.add(field, guess + dir)?;
-                let m = next.millis()?;
-                if (dir > 0 && m <= target) || (dir < 0 && m >= target) {
-                    guess += dir;
-                } else {
-                    break;
-                }
+        };
+        let (mut within, mut past) = (0i32, if forward { 1i32 } else { -1 });
+        loop {
+            let time = added(past)?;
+            #[allow(clippy::float_cmp)]
+            if time == target {
+                return Ok(past);
             }
-            self.set_millis(start)?;
-            self.add(field, guess)?;
-        } else {
-            self.set_millis(start)?;
-            self.add(field, guess)?;
+            if beyond(time) {
+                break;
+            }
+            within = past;
+            past = match past {
+                i32::MAX | i32::MIN => return Err(ILLEGAL),
+                n if n > i32::MAX / 2 => i32::MAX,
+                n => n.wrapping_mul(2),
+            };
         }
-        Ok(guess)
+        while past.abs_diff(within) > 1 {
+            let half = within + (past - within) / 2;
+            let time = added(half)?;
+            #[allow(clippy::float_cmp)]
+            if time == target {
+                return Ok(half);
+            }
+            if beyond(time) {
+                past = half;
+            } else {
+                within = half;
+            }
+        }
+        Ok(within)
     }
 
     /// `ucal_getTimeZoneTransitionDate()`.
-    pub fn transition(&self, ty: i32) -> Result<Option<f64>, UErrorCode> {
-        let base = self.compute_millis()?;
-        Ok(self.zone.transition_ms(base, ty))
+    pub fn transition(&self, which: Transition) -> Res<Option<f64>> {
+        Ok(self.zone.transition_ms(self.millis()?, which))
     }
+}
 
-    /// `ucal_getTimeZoneOffsetFromLocal()`.
-    pub fn offset_from_local(
-        &self,
-        non_existing: i32,
-        duplicated: i32,
-    ) -> Result<(i32, i32), UErrorCode> {
-        let utc_ms = self.compute_millis()?;
-        let p = self.decompose_utc_ms(utc_ms);
-        let local_ms = utc_ms + f64::from(p.raw_offset + p.dst_offset);
-        Ok(self.zone.offset_from_local_ms(local_ms, non_existing, duplicated))
+/// `computeMillisInDay()`.
+fn millis_in_day(s: &State) -> f64 {
+    let hour_stamp = s.stamp(HOUR).max(s.stamp(AM_PM));
+    let hours = if hour_stamp.max(s.stamp(HOUR_OF_DAY)) == UNSET {
+        0.0
+    } else if hour_stamp <= s.stamp(HOUR_OF_DAY) {
+        f64::from(s.value(HOUR_OF_DAY))
+    } else {
+        f64::from(s.value(HOUR)) + 12.0 * f64::from(s.value(AM_PM))
+    };
+    let minutes = hours * 60.0 + f64::from(s.value(MINUTE));
+    let seconds = minutes * 60.0 + f64::from(s.value(SECOND));
+    seconds * 1000.0 + f64::from(s.value(MILLISECOND))
+}
+
+/// `recalculateStamp()`: the same order from the lowest numbers.
+fn recalculate_stamps(s: &mut State) {
+    let mut set: Vec<usize> = (0..COUNT).filter(|&f| s.stamps[f] >= USER_STAMP).collect();
+    set.sort_by_key(|&f| s.stamps[f]);
+    s.next_stamp = USER_STAMP;
+    for f in set {
+        s.stamps[f] = s.next_stamp;
+        s.next_stamp += 1;
     }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn int(n: i64) -> i32 {
+    n as i32
 }
 
 /// `ucal_getNow()`: milliseconds since the Unix epoch.
@@ -1578,228 +1939,64 @@ pub fn now() -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
 /// `ucal_getDefaultTimeZone()`.
-pub fn default_time_zone() -> Result<Vec<u16>, UErrorCode> {
-    Ok(default_tz_string().encode_utf16().collect())
+pub fn default_time_zone() -> Res<Vec<u16>> {
+    Ok(utf16(ZoneSpec::host().id()))
 }
 
 /// `ucal_getDSTSavings()`.
-pub fn dst_savings(id: &[u16]) -> Result<i32, UErrorCode> {
-    let s = ustr::from_u16(id)?;
-    Ok(resolve_zone(Some(&s)).dst_savings_ms())
-}
-
-/// Cached `icu_time` Windows <-> BCP-47 <-> IANA maps.
-struct WindowsTzTables {
-    /// BCP-47 timezone subtag (`"uslax"`) -> Windows ID (`"Pacific Standard Time"`).
-    bcp47_to_win: HashMap<String, String>,
-    /// BCP-47 timezone subtag -> canonical IANA ID (`"America/Los_Angeles"`).
-    bcp47_to_iana: HashMap<String, String>,
-}
-
-fn windows_tz_tables() -> &'static WindowsTzTables {
-    static TABLES: OnceLock<WindowsTzTables> = OnceLock::new();
-    TABLES.get_or_init(|| {
-        let mut bcp47_to_iana: HashMap<String, String> = HashMap::new();
-        for entry in IanaParserExtended::new().iter() {
-            let bcp = entry.time_zone.0.as_str().to_owned();
-            // ICU 74 canonical name overrides for legacy CLDR primary IDs
-            let canon = match entry.canonical {
-                "Asia/Kolkata" => "Asia/Calcutta",
-                "Asia/Ho_Chi_Minh" => "Asia/Saigon",
-                "Asia/Kathmandu" => "Asia/Katmandu",
-                other => other,
-            };
-            bcp47_to_iana.entry(bcp).or_insert_with(|| canon.to_owned());
-        }
-        let mut bcp47_to_win: HashMap<String, String> = HashMap::new();
-        if let Ok(resp) =
-            DataProvider::<TimezoneIdentifiersWindowsV1>::load(&TimeBaked, Default::default())
-        {
-            let map = resp.payload.get();
-            for (key, idx) in map.map.as_borrowed().iter() {
-                let win_name = key.split('/').next().unwrap_or(&key);
-                if let Some(tz) = map.bcp47_ids.get(idx) {
-                    let bcp = tz.0.as_str().to_owned();
-                    bcp47_to_win.entry(bcp).or_insert_with(|| win_name.to_owned());
-                }
-            }
-        }
-        // CLDR `windowsZones.xml` secondary IANA zones (ICU4X `TimezoneIdentifiersWindowsV1`
-        // stores only the primary zone per `(WindowsID, territory)` key).
-        for (iana, win) in [
-            ("America/Indiana/Knox", "Central Standard Time"),
-            ("America/Indiana/Tell_City", "Central Standard Time"),
-            ("America/Menominee", "Central Standard Time"),
-            ("America/North_Dakota/Beulah", "Central Standard Time"),
-            ("America/North_Dakota/Center", "Central Standard Time"),
-            ("America/North_Dakota/New_Salem", "Central Standard Time"),
-            ("America/Detroit", "Eastern Standard Time"),
-            ("America/Indiana/Petersburg", "Eastern Standard Time"),
-            ("America/Indiana/Vincennes", "Eastern Standard Time"),
-            ("America/Indiana/Winamac", "Eastern Standard Time"),
-            ("America/Kentucky/Louisville", "Eastern Standard Time"),
-            ("America/Kentucky/Monticello", "Eastern Standard Time"),
-            ("America/Indiana/Marengo", "US Eastern Standard Time"),
-            ("America/Indiana/Vevay", "US Eastern Standard Time"),
-            ("America/Boise", "Mountain Standard Time"),
-            ("America/Juneau", "Alaskan Standard Time"),
-            ("America/Metlakatla", "Alaskan Standard Time"),
-            ("America/Nome", "Alaskan Standard Time"),
-            ("America/Sitka", "Alaskan Standard Time"),
-            ("America/Yakutat", "Alaskan Standard Time"),
-            ("America/Phoenix", "US Mountain Standard Time"),
-            ("America/Toronto", "Eastern Standard Time"),
-            ("America/Nipigon", "Eastern Standard Time"),
-            ("America/Thunder_Bay", "Eastern Standard Time"),
-            ("America/Iqaluit", "Eastern Standard Time"),
-            ("America/Pangnirtung", "Eastern Standard Time"),
-            ("America/Rainy_River", "Central Standard Time"),
-            ("America/Rankin_Inlet", "Central Standard Time"),
-            ("America/Resolute", "Central Standard Time"),
-            ("America/Cambridge_Bay", "Mountain Standard Time"),
-            ("America/Edmonton", "Mountain Standard Time"),
-            ("America/Inuvik", "Mountain Standard Time"),
-            ("America/Yellowknife", "Mountain Standard Time"),
-            ("America/Vancouver", "Pacific Standard Time"),
-            ("America/Glace_Bay", "Atlantic Standard Time"),
-            ("America/Goose_Bay", "Atlantic Standard Time"),
-            ("America/Moncton", "Atlantic Standard Time"),
-            ("America/Blanc-Sablon", "SA Western Standard Time"),
-            ("America/Atikokan", "SA Pacific Standard Time"),
-            ("America/Creston", "US Mountain Standard Time"),
-            ("America/Dawson_Creek", "US Mountain Standard Time"),
-            ("America/Fort_Nelson", "US Mountain Standard Time"),
-            ("America/Swift_Current", "Canada Central Standard Time"),
-            ("Australia/Melbourne", "AUS Eastern Standard Time"),
-            ("Australia/Currie", "Tasmania Standard Time"),
-            ("Australia/Lindeman", "E. Australia Standard Time"),
-            ("Asia/Urumqi", "Central Asia Standard Time"),
-            ("Europe/Busingen", "W. Europe Standard Time"),
-            ("Europe/Uzhgorod", "FLE Standard Time"),
-            ("Europe/Zaporozhye", "FLE Standard Time"),
-        ] {
-            let p = IanaParserExtended::new().parse(iana);
-            if !p.time_zone.is_unknown() {
-                bcp47_to_win
-                    .entry(p.time_zone.0.as_str().to_owned())
-                    .or_insert_with(|| win.to_owned());
-            }
-        }
-        WindowsTzTables {
-            bcp47_to_win,
-            bcp47_to_iana,
-        }
-    })
+pub fn dst_savings(id: &[u16]) -> Res<i32> {
+    Ok(ZoneSpec::create(&ustr::from_u16(id)?).dst_savings_ms(now()))
 }
 
 /// `ucal_getCanonicalTimeZoneID()`: the canonical ID and whether it is a
 /// system zone.
-pub fn canonical_id(id: &[u16]) -> Result<(Vec<u16>, bool), UErrorCode> {
-    let s = ustr::from_u16(id)?;
-    if s.is_empty() {
-        return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+pub fn canonical_id(id: &[u16]) -> Res<(Vec<u16>, bool)> {
+    let id = ustr::from_u16(id)?;
+    if id == "Etc/Unknown" {
+        return Ok((utf16(&id), false));
     }
-    if s.eq_ignore_ascii_case("Etc/Unknown") {
-        return Ok(("Etc/Unknown".encode_utf16().collect(), false));
+    if let Some(zone) = zones::find(&id) {
+        return Ok((utf16(zone.canonical), true));
     }
-    if let Some((canon, _)) = parse_gmt_offset(&s) {
-        if !s.eq_ignore_ascii_case("GMT") && !s.eq_ignore_ascii_case("UTC") {
-            return Ok((canon.encode_utf16().collect(), false));
-        }
-    }
-    let parsed = IanaParserExtended::new().parse(&s);
-    if !parsed.time_zone.is_unknown() {
-        let canon = match parsed.canonical {
-            "Etc/UTC" if s.eq_ignore_ascii_case("GMT") => "Etc/GMT",
-            other => other,
-        };
-        return Ok((canon.encode_utf16().collect(), true));
-    }
-    if php_date::tz::is_valid_id(&s) {
-        return Ok((s.encode_utf16().collect(), true));
-    }
-    Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR)
+    let custom = zones::parse_custom_id(&id).ok_or(ILLEGAL)?;
+    Ok((utf16(&zones::custom_id(custom)), false))
 }
 
 /// `ucal_getIanaTimeZoneID()`.
-pub fn iana_id(id: &[u16]) -> Result<Vec<u16>, UErrorCode> {
-    let s = ustr::from_u16(id)?;
-    let parsed = IanaParserExtended::new().parse(&s);
-    if !parsed.time_zone.is_unknown() {
-        return Ok(parsed.canonical.encode_utf16().collect());
-    }
-    if php_date::tz::is_valid_id(&s) {
-        return Ok(s.encode_utf16().collect());
-    }
-    Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR)
+pub fn iana_id(id: &[u16]) -> Res<Vec<u16>> {
+    let id = ustr::from_u16(id)?;
+    let zone = zones::find(&id).filter(|z| z.id != "Etc/Unknown");
+    zone.map(|z| utf16(z.iana)).ok_or(ILLEGAL)
 }
 
-/// All IANA IDs sharing the same CLDR zone identity as `id` (for `countEquivalentIDs` / `getEquivalentID`).
-pub fn equivalent_ids(id: &[u16]) -> Vec<String> {
-    let Ok(s) = ustr::from_u16(id) else {
-        return Vec::new();
-    };
-    let parsed = IanaParserExtended::new().parse(&s);
-    if parsed.time_zone.is_unknown() {
-        return Vec::new();
-    }
-    let target = parsed.time_zone;
-    let mut out: Vec<String> = IanaParserExtended::new()
-        .iter_all()
-        .filter(|e| e.time_zone == target)
-        .map(|e| e.normalized.to_owned())
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+/// `TimeZone::countEquivalentIDs()` and `getEquivalentID()`: the zones with
+/// the rules of one.
+pub fn equivalent_ids(id: &[u16]) -> Vec<&'static str> {
+    let id = ustr::from_u16(id).unwrap_or_default();
+    zones::find(&id).map_or_else(Vec::new, zones::SystemZone::equivalents)
 }
 
-/// `IntlTimeZone::getRegion($id)` (2-letter ISO region or `"001"` for non-regional zones).
+/// `TimeZone::getRegion()`.
 pub fn region(id: &[u16]) -> Option<String> {
-    let s = ustr::from_u16(id).ok()?;
-    let parsed = IanaParserExtended::new().parse(&s);
-    if parsed.time_zone.is_unknown() {
-        return None;
-    }
-    let bcp = parsed.time_zone.0.as_str();
-    if matches!(bcp, "utc" | "gmt" | "unk") || bcp.starts_with("utc") || bcp.starts_with("etc") {
-        return Some("001".to_owned());
-    }
-    if bcp.len() >= 5 && bcp.as_bytes()[0].is_ascii_alphabetic() && bcp.as_bytes()[1].is_ascii_alphabetic() {
-        return Some(bcp[..2].to_ascii_uppercase());
-    }
-    Some("001".to_owned())
+    let id = ustr::from_u16(id).ok()?;
+    zones::find(&id).map(|z| z.region.to_owned())
 }
 
-/// `ucal_getWindowsTimeZoneID()`.
-pub fn windows_id(id: &[u16]) -> Result<Vec<u16>, UErrorCode> {
-    let s = ustr::from_u16(id)?;
-    let parsed = IanaParserExtended::new().parse(&s);
-    if !parsed.time_zone.is_unknown() {
-        let tables = windows_tz_tables();
-        if let Some(win) = tables.bcp47_to_win.get(parsed.time_zone.0.as_str()) {
-            return Ok(win.encode_utf16().collect());
-        }
-    }
-    Ok(Vec::new())
+/// `ucal_getWindowsTimeZoneID()`: empty when there is none.
+pub fn windows_id(id: &[u16]) -> Res<Vec<u16>> {
+    let id = ustr::from_u16(id)?;
+    Ok(zones::find(&id).map_or_else(Vec::new, |z| utf16(z.windows)))
 }
 
-/// `ucal_getTimeZoneIDForWindowsID()`.
-pub fn id_for_windows_id(winid: &[u16], region: Option<&str>) -> Result<Vec<u16>, UErrorCode> {
-    let win = ustr::from_u16(winid)?;
-    let reg = region
-        .filter(|r| !r.is_empty())
-        .and_then(|r| r.parse::<icu_locale_core::subtags::Region>().ok());
-    let parser = WindowsParser::new();
-    let tz = parser.parse(&win, reg).or_else(|| parser.parse(&win, None));
-    if let Some(tz) = tz {
-        let tables = windows_tz_tables();
-        if let Some(iana) = tables.bcp47_to_iana.get(tz.0.as_str()) {
-            return Ok(iana.encode_utf16().collect());
-        }
-    }
-    Ok(Vec::new())
+/// `ucal_getTimeZoneIDForWindowsID()`: empty when there is none.
+pub fn id_for_windows_id(winid: &[u16], region: Option<&str>) -> Res<Vec<u16>> {
+    let name = ustr::from_u16(winid)?;
+    Ok(zones::for_windows(&name, region).map_or_else(Vec::new, utf16))
 }
 
 /// Result of [`id_for_windows_id_ascii`].
@@ -1824,70 +2021,36 @@ pub fn id_for_windows_id_ascii(
 }
 
 /// `ucal_getTZDataVersion()`.
-pub fn tz_data_version() -> Result<String, UErrorCode> {
-    Ok(php_date::tz::version().to_owned())
+pub fn tz_data_version() -> Res<String> {
+    Ok(zones::version().to_owned())
 }
 
 /// `ucal_openTimeZones()`.
-pub fn all_time_zones() -> Result<Vec<String>, UErrorCode> {
-    Ok(php_date::tz::all_identifiers()
-        .map(str::to_owned)
-        .collect())
+pub fn all_time_zones() -> Res<Vec<String>> {
+    time_zone_id_enumeration(0, None, None)
 }
 
 /// `ucal_openCountryTimeZones()`.
-pub fn country_time_zones(country: &str) -> Result<Vec<String>, UErrorCode> {
-    let c = country.to_ascii_uppercase();
-    match php_date::tz::identifiers_list(php_date::tz::group::PER_COUNTRY, Some(&c)) {
-        Ok(list) => Ok(list.into_iter().map(str::to_owned).collect()),
-        Err(_) => Ok(Vec::new()),
-    }
+pub fn country_time_zones(country: &str) -> Res<Vec<String>> {
+    time_zone_id_enumeration(0, Some(country), None)
 }
 
-/// `ucal_openTimeZoneIDEnumeration()`.
+/// `ucal_openTimeZoneIDEnumeration()`: of any zone (0), of the canonical ones
+/// (1), or of those in a region (2).
 pub fn time_zone_id_enumeration(
     zone_type: i32,
     region: Option<&str>,
     raw_offset: Option<i32>,
-) -> Result<Vec<String>, UErrorCode> {
-    let mut ids = match region {
-        Some(r) if !r.is_empty() => country_time_zones(r)?,
-        _ => all_time_zones()?,
-    };
-    if zone_type == 1 || zone_type == 2 {
-        let parser = IanaParserExtended::new();
-        ids.retain(|id| {
-            let parsed = parser.parse(id);
-            if parsed.time_zone.is_unknown() {
-                return false;
-            }
-            let canon = match parsed.canonical {
-                "Etc/UTC" if id.eq_ignore_ascii_case("GMT") => "Etc/GMT",
-                other => other,
-            };
-            if canon != id {
-                return false;
-            }
-            if zone_type == 2 {
-                let bcp = parsed.time_zone.0.as_str();
-                if matches!(bcp, "utc" | "gmt" | "unk")
-                    || bcp.starts_with("utc")
-                    || bcp.starts_with("etc")
-                {
-                    return false;
-                }
-                return bcp.len() >= 5
-                    && bcp.as_bytes()[0].is_ascii_alphabetic()
-                    && bcp.as_bytes()[1].is_ascii_alphabetic();
-            }
-            true
-        });
-    }
-    if let Some(target_off) = raw_offset {
-        let now_ms = now();
-        ids.retain(|id| resolve_zone(Some(id)).offset_at_ms(now_ms).0 == target_off);
-    }
-    Ok(ids)
+) -> Res<Vec<String>> {
+    let now = now();
+    let ids = zones::all()
+        .iter()
+        .filter(|z| z.id != "Etc/Unknown")
+        .filter(|z| zone_type == 0 || z.canonical == z.id)
+        .filter(|z| zone_type != 2 || z.region != "001")
+        .filter(|z| region.is_none_or(|r| z.region.eq_ignore_ascii_case(r)))
+        .filter(|&z| raw_offset.is_none_or(|o| ZoneSpec::System(z).offset_at_ms(now).0 == o));
+    Ok(ids.map(|z| z.id.to_owned()).collect())
 }
 
 /// ICU's `CAL_TYPES`: every calendar type, in ICU's order.
