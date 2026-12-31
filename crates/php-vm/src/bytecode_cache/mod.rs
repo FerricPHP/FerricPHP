@@ -17,6 +17,7 @@
 pub mod body;
 pub mod codec;
 mod graph;
+mod lists;
 
 use crate::compiler::CompiledUnit;
 use crate::persistence::PersistentDeclarations;
@@ -177,7 +178,11 @@ mod tests {
     use super::*;
     use crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL;
     use crate::compiler::{compile, CompileOptions};
+    use crate::func::UserFunction;
+    use crate::zend_opcode::Blocks;
+    use std::ptr::NonNull;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A unit compiled as the script cache compiles one: its constant
     /// values persisted (`zend_persist_zval`, every string interned), as
@@ -359,32 +364,107 @@ mod tests {
         }
     }
 
+    /// The blocks of all tests: key, address and length.
+    static MADE: std::sync::Mutex<Vec<(usize, usize, usize)>> = std::sync::Mutex::new(Vec::new());
+    fn find(key: usize) -> Option<NonNull<u8>> {
+        let made = MADE.lock().unwrap();
+        let &(_, at, _) = made.iter().find(|m| m.0 == key)?;
+        NonNull::new(std::ptr::with_exposed_provenance_mut(at))
+    }
+    #[allow(clippy::unnecessary_wraps)] // as `Blocks::share` is
+    fn share(
+        _: i64,
+        key: usize,
+        len: usize,
+        write: &mut dyn FnMut(NonNull<u8>),
+    ) -> Option<NonNull<u8>> {
+        let block = Vec::leak(vec![0_u128; len.div_ceil(16)]);
+        let block = NonNull::from(block).cast::<u8>();
+        write(block);
+        let at = block.as_ptr().expose_provenance();
+        MADE.lock().unwrap().push((key, at, len));
+        Some(block)
+    }
+
+    fn blocks() -> Blocks {
+        static NEXT: AtomicU32 = AtomicU32::new(1 << 31);
+        Blocks {
+            find,
+            share,
+            same: |_| false,
+            numbers: |n| Some(NEXT.fetch_add(n, Ordering::Relaxed)),
+        }
+    }
+
+    /// The functions of a unit, those of its classes too.
+    fn all_functions(unit: &CompiledUnit) -> Vec<Rc<UserFunction>> {
+        let mut all = unit.decls.functions.borrow().clone();
+        for class in unit.decls.classes.borrow().iter() {
+            all.extend(class.methods.iter().map(|m| m.func.clone()));
+        }
+        all
+    }
+
+    /// What one reader makes of the parameters and return types is every
+    /// later one's, and the unit is the one read without.
+    #[test]
+    fn parameters_are_made_once_for_all_readers() {
+        let source = "<?php namespace N; interface I {}
+        class A implements I {
+            function m(self $a, ?I $longer_name = null, string|int $s = 'a longer default'): ?static {}
+            function n(/** a comment */ array $e = [], float $f = 1.5, bool &...$rest): (I&\\Countable)|null {}
+            function code($x = PHP_INT_SIZE . 'x' . self::class): I {}
+            function attribute(#[\\SensitiveParameter] A $y): void {}
+        }
+        function g(A $a, I&\\Countable $b, iterable $c = [], $d = -1): \\Some\\Other\\Name {}
+        function none() {}";
+        let image = encode(&compile_src(source, 0)).expect("encode");
+        let own = decode(&image).expect("decode");
+        let mut place = placed(image.clone(), |g| g == 7);
+        place.blocks = Some(blocks());
+        // SAFETY: the image was leaked, and nothing writes it.
+        let read = || unsafe { decode_in_place(place) }.expect("decode");
+        let units = [read(), read()];
+        let [first, second] = units.each_ref().map(all_functions);
+        assert_eq!(first.len(), 6);
+        for ((f, g), private) in first.iter().zip(&second).zip(all_functions(&own)) {
+            let name = f.name.to_string_lossy();
+            assert_eq!(format!("{:?}", f.params), format!("{:?}", private.params));
+            assert_eq!(f.return_type, private.return_type, "{name}");
+            let shared = !matches!(name.as_ref(), "code" | "attribute");
+            let same = std::ptr::eq(f.params.as_ptr(), g.params.as_ptr());
+            assert_eq!(same, shared, "{name}");
+            if let (Some(a), Some(b)) = (&f.return_type, &g.return_type) {
+                assert!(std::ptr::eq(&raw const **a, &raw const **b), "{name}");
+                assert_eq!(
+                    a.class_refs(),
+                    private.return_type.as_ref().unwrap().class_refs()
+                );
+            }
+            for p in f.params.iter().filter_map(|p| p.ty.as_ref()) {
+                assert_eq!(p.lc_cache.get().is_some(), shared, "nothing to add later");
+            }
+        }
+        // (Not the image's bytes: a string read in place has other flags.)
+        let [one, other] = units.each_ref().map(|u| encode(u).expect("encode"));
+        assert!(one == other, "the units differ");
+        // A restart gives the memory to others; the units go after that.
+        let within = place.image.cast::<u8>().addr().get();
+        let within = within..within + image.len();
+        for &(key, at, len) in MADE.lock().unwrap().iter() {
+            if within.contains(&key) {
+                let at = std::ptr::with_exposed_provenance_mut::<u8>(at);
+                // SAFETY: the leaked block; nothing looks at it from here on.
+                unsafe { at.write_bytes(0xa5, len) };
+            }
+        }
+        drop((first, second, units));
+    }
+
     /// What one reader makes of a function, its ops, literals and constant
     /// arrays, is every later one's.
     #[test]
     fn op_blocks_are_made_once_for_all_readers() {
-        use crate::zend_opcode::Blocks;
-        use std::ptr::NonNull;
-        static MADE: std::sync::Mutex<Vec<(usize, usize, usize)>> =
-            std::sync::Mutex::new(Vec::new());
-        fn find(key: usize) -> Option<NonNull<u8>> {
-            let made = MADE.lock().unwrap();
-            let &(_, at, _) = made.iter().find(|m| m.0 == key)?;
-            NonNull::new(std::ptr::with_exposed_provenance_mut(at))
-        }
-        fn share(
-            _: i64,
-            key: usize,
-            len: usize,
-            write: &mut dyn FnMut(NonNull<u8>),
-        ) -> Option<NonNull<u8>> {
-            let block = Vec::leak(vec![0_u128; len.div_ceil(16)]);
-            let block = NonNull::from(block).cast::<u8>();
-            write(block);
-            let at = block.as_ptr().expose_provenance();
-            MADE.lock().unwrap().push((key, at, len));
-            Some(block)
-        }
         let source = "<?php function f($a) {
             $x = ['one' => [1, 2, 'a longer string'], 'the second key' => [], 3 => 1.5];
             return $a . 'a string of the function' . count($x);
@@ -392,9 +472,8 @@ mod tests {
         let image = encode(&compile_src(source, 0)).expect("encode");
         let mut place = placed(image, |g| g == 7);
         place.blocks = Some(Blocks {
-            find,
-            share,
             same: |_| true,
+            ..blocks()
         });
         let read = || {
             // SAFETY: the image was leaked, and nothing writes it.

@@ -460,6 +460,20 @@ impl<'a> Reader<'a> {
         self.pos
     }
 
+    /// The length of the input.
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Reads on at `at`.
+    pub(crate) fn go_to(&mut self, at: usize) -> DResult<()> {
+        if at > self.data.len() {
+            return Err(DecodeError("offset exceeds input"));
+        }
+        self.pos = at;
+        Ok(())
+    }
+
     /// The length of what [`Writer::sized`] wrote, which follows.
     pub(crate) fn sized(&mut self) -> DResult<usize> {
         let n = self.u32()? as usize;

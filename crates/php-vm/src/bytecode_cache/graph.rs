@@ -29,6 +29,7 @@
 
 use super::body::{Bodies, Body, Shared, SharedImage, Stored};
 use super::codec::{prealloc, Codec, DResult, DecodeError, EResult, EncodeError, Reader, Writer};
+use super::lists::{can_be_shared, Lists};
 use crate::class::{
     AttributeInfo, AttributeSource, ClassDecl, ClassKind, ConstDecl, ConstExpr, MethodDecl,
     PropDecl, PropHooks, TraitRule,
@@ -50,6 +51,11 @@ use std::rc::Rc;
 
 /// The id of a table without declarations.
 const NO_DECLARATIONS: u32 = u32::MAX;
+
+/// The id of no return type.
+const NO_TYPE: u32 = u32::MAX;
+
+const NO_LIST: DecodeError = DecodeError("no such list");
 
 /// The longest run-time cache of an op array that is cached: past what any
 /// script has, and small enough to allocate for a damaged image.
@@ -85,8 +91,14 @@ struct Encoder<'w> {
     classes: Ids,
     hooks: Ids,
     attr_lists: Ids,
-    /// A function's parameters, which its op array's `arg_info` shares.
+    /// A function's parameters, which its op array's `arg_info` shares: the
+    /// lists that are written where they are first named.
     param_lists: Ids,
+    /// Those written after all else ([`super::lists`]), the return types too.
+    plain_lists: Ids,
+    params: Vec<Few<ParamInfo>>,
+    return_types: Ids,
+    returns: Vec<One<TypeDecl>>,
     tables: Ids,
     /// Tables referenced but not yet written.
     pending: Vec<(u32, Rc<DeclTable>)>,
@@ -104,6 +116,10 @@ impl<'w> Encoder<'w> {
             hooks: Ids::default(),
             attr_lists: Ids::default(),
             param_lists: Ids::default(),
+            plain_lists: Ids::default(),
+            params: Vec::new(),
+            return_types: Ids::default(),
+            returns: Vec::new(),
             tables: Ids::default(),
             pending: Vec::new(),
             bodies: Bodies::default(),
@@ -223,11 +239,51 @@ impl<'w> Encoder<'w> {
     }
 
     fn params(&mut self, params: &Few<ParamInfo>) -> EResult {
-        let (id, new) = self.param_lists.get(params.as_ptr());
+        let plain = can_be_shared(params);
+        self.w.bool(plain);
+        let lists = if plain {
+            &mut self.plain_lists
+        } else {
+            &mut self.param_lists
+        };
+        let (id, new) = lists.get(params.as_ptr());
         self.w.u32(id);
-        if !new {
-            return Ok(());
+        match (new, plain) {
+            (false, _) => Ok(()),
+            (true, true) => {
+                self.params.push(params.clone());
+                Ok(())
+            }
+            (true, false) => self.param_list(params),
         }
+    }
+
+    fn return_type(&mut self, ty: Option<&One<TypeDecl>>) {
+        let Some(ty) = ty else {
+            self.w.u32(NO_TYPE);
+            return;
+        };
+        let (id, new) = self.return_types.get(&raw const **ty);
+        self.w.u32(id);
+        if new {
+            self.returns.push(ty.clone());
+        }
+    }
+
+    /// What [`Decoder::lists`] reads first: the lists named so far, and where
+    /// they begin.
+    fn lists(&mut self) -> EResult {
+        let at = self.w.body().len();
+        let params = std::mem::take(&mut self.params);
+        self.w.count(params.len());
+        params.iter().try_for_each(|l| self.param_list(l))?;
+        std::mem::take(&mut self.returns).encode(self.w)?;
+        let at = u32::try_from(at).map_err(|_| EncodeError("too long"))?;
+        self.w.u32(at);
+        Ok(())
+    }
+
+    fn param_list(&mut self, params: &[ParamInfo]) -> EResult {
         self.w.count(params.len());
         for p in params.iter() {
             self.w.zstr(&p.name);
@@ -353,6 +409,7 @@ impl<'w> Encoder<'w> {
             }
         }
         self.params(arg_info)?;
+        self.return_type(return_type.as_ref());
         // Its static variables are those of the function whose code this
         // is (`static_variables_ptr`), found again when that is read back.
         self.w.bool(!statics_of.is_null());
@@ -414,7 +471,6 @@ impl<'w> Encoder<'w> {
             }
             scope_lc.encode(w)?;
             w.bool(*has_type_hints);
-            return_type.encode(w)?;
             w.u32(*return_mask);
             static_variables.encode(w)?;
             w.u64(*ref_args);
@@ -434,7 +490,7 @@ impl<'w> Encoder<'w> {
         self.w.zstr(&f.name);
         self.params(&f.params)?;
         self.w.u32(f.required);
-        f.return_type.encode(self.w)?;
+        self.return_type(f.return_type.as_ref());
         self.w.u32(f.flags);
         self.code(&f.code)?;
         self.w.u32(f.line_start);
@@ -591,6 +647,7 @@ impl<'w> Encoder<'w> {
 pub fn encode_unit(unit: &CompiledUnit, w: &mut Writer) -> EResult<Bodies> {
     let mut e = Encoder::new(w);
     e.unit(unit)?;
+    e.lists()?;
     Ok(e.bodies)
 }
 
@@ -599,7 +656,9 @@ pub fn encode_unit(unit: &CompiledUnit, w: &mut Writer) -> EResult<Bodies> {
 /// # Errors
 /// When a declaration holds a value without a compile-time form.
 pub(crate) fn encode_declarations(d: &PersistentDeclarations, w: &mut Writer) -> EResult {
-    Encoder::new(w).declarations(d)
+    let mut e = Encoder::new(w);
+    e.declarations(d)?;
+    e.lists()
 }
 
 /// Objects decoded so far, by id; `None` while an object's body is
@@ -645,6 +704,9 @@ struct Decoder<'r, 'a> {
     hooks: Slots<PropHooks>,
     attr_lists: Slots<Vec<AttributeInfo>>,
     param_lists: Slots<Few<ParamInfo>>,
+    lists: Lists,
+    /// Where the lists begin, which is where the rest ends.
+    end: usize,
     /// Tables are created empty at first reference and filled later.
     tables: Vec<Rc<DeclTable>>,
     filled: Vec<bool>,
@@ -668,6 +730,8 @@ impl<'r, 'a> Decoder<'r, 'a> {
             hooks: Slots::default(),
             attr_lists: Slots::default(),
             param_lists: Slots::default(),
+            lists: Lists::default(),
+            end: 0,
             tables: Vec::new(),
             filled: Vec::new(),
             nothing: Rc::new(DeclTable::default()),
@@ -808,11 +872,67 @@ impl<'r, 'a> Decoder<'r, 'a> {
         Ok(self.attr_lists.fill(id, attrs))
     }
 
-    fn params(&mut self) -> DResult<Few<ParamInfo>> {
+    /// Reads the lists the functions name by their numbers, or finds them
+    /// where another process put them.
+    fn lists(&mut self) -> DResult<()> {
+        const WHERE: DecodeError = DecodeError("where the lists are");
+        let start = self.r.position();
+        let end = self.r.len().checked_sub(4).ok_or(WHERE)?;
+        self.r.go_to(end)?;
+        self.end = self.r.u32()? as usize;
+        self.lists = if let Some(lists) = self.image.as_ref().and_then(|i| i.lists()) {
+            lists
+        } else {
+            self.r.go_to(self.end)?;
+            let n = self.r.count()?;
+            let mut params = prealloc(n);
+            for _ in 0..n {
+                params.push(self.param_list()?);
+            }
+            let own = Lists {
+                params: params.into(),
+                returns: Few::decode(self.r)?,
+            };
+            if self.r.position() != end {
+                return Err(WHERE);
+            }
+            let shared = self.image.as_ref().and_then(|i| i.share_lists(&own));
+            shared.unwrap_or(own)
+        };
+        self.r.go_to(start)
+    }
+
+    /// Fails unless all was read up to the lists.
+    fn all_read(&mut self) -> DResult<()> {
+        if self.r.position() != self.end {
+            return Err(DecodeError("trailing bytes"));
+        }
+        self.r.go_to(self.r.len())
+    }
+
+    fn return_type(&mut self) -> DResult<Option<One<TypeDecl>>> {
         let id = self.r.u32()?;
+        if id == NO_TYPE {
+            return Ok(None);
+        }
+        let ty = self.lists.returns.get(id as usize);
+        ty.cloned().map(Some).ok_or(NO_LIST)
+    }
+
+    fn params(&mut self) -> DResult<Few<ParamInfo>> {
+        let plain = self.r.bool()?;
+        let id = self.r.u32()?;
+        if plain {
+            return self.lists.params.get(id as usize).cloned().ok_or(NO_LIST);
+        }
         if let Some(p) = self.param_lists.lookup(id)? {
             return Ok((*p).clone());
         }
+        let list = Rc::new(self.param_list()?);
+        Ok((*self.param_lists.fill(id, list)).clone())
+    }
+
+    fn param_list(&mut self) -> DResult<Few<ParamInfo>> {
         let n = self.r.count()?;
         let mut out = prealloc(n);
         for _ in 0..n {
@@ -830,7 +950,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 attributes: self.attributes()?.into(),
             });
         }
-        Ok((*self.param_lists.fill(id, Rc::new(out.into()))).clone())
+        Ok(out.into())
     }
 
     fn code(&mut self) -> DResult<Rc<Code>> {
@@ -876,8 +996,11 @@ impl<'r, 'a> Decoder<'r, 'a> {
             1 => Some(self.table()?),
             _ => return Err(DecodeError("invalid option tag")),
         };
-        let arg_info = self.params()?;
-        let shared = Shared { decls, arg_info };
+        let shared = Shared {
+            decls,
+            arg_info: self.params()?,
+            return_type: self.return_type()?,
+        };
         let statics = self.r.bool()?;
         let len = self.r.sized()?;
         let at = self.r.position();
@@ -910,7 +1033,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             name: self.r.zstr()?,
             params: self.params()?,
             required: self.r.u32()?,
-            return_type: Option::decode(self.r)?,
+            return_type: self.return_type()?,
             flags: self.r.u32()?,
             code: self.code()?,
             line_start: self.r.u32()?,
@@ -1152,7 +1275,11 @@ pub(super) fn decode_op_array(
     shared: Shared,
     block: Option<OpBlock>,
 ) -> DResult<Box<ZendOpArray>> {
-    let Shared { decls, arg_info } = shared;
+    let Shared {
+        decls,
+        arg_info,
+        return_type,
+    } = shared;
     let ty = r.u8()?;
     let mut n = r.count()?;
     if block.is_some() {
@@ -1247,7 +1374,6 @@ pub(super) fn decode_op_array(
     }
     let scope_lc = Option::decode(r)?;
     let has_type_hints = r.bool()?;
-    let return_type = Option::decode(r)?;
     let return_mask = r.u32()?;
     let static_variables = Vec::decode(r)?;
     let ref_args = r.u64()?;
@@ -1303,12 +1429,25 @@ pub(super) fn decode_op_array(
     Ok(Box::new(oa))
 }
 
+/// What `read` makes of `r` after the lists it names.
+fn whole<'r, 'a, T>(
+    r: &'r mut Reader<'a>,
+    image: Option<Rc<SharedImage>>,
+    read: impl FnOnce(&mut Decoder<'r, 'a>) -> DResult<T>,
+) -> DResult<T> {
+    let mut d = Decoder::new(r, image);
+    d.lists()?;
+    let made = read(&mut d)?;
+    d.all_read()?;
+    Ok(made)
+}
+
 /// Reads a unit written by [`encode_unit`].
 ///
 /// # Errors
 /// When the input is truncated or malformed.
 pub fn decode_unit(r: &mut Reader<'_>) -> DResult<CompiledUnit> {
-    Decoder::new(r, None).unit()
+    whole(r, None, Decoder::unit)
 }
 
 /// [`decode_unit`] of `image`, in which the op arrays are left.
@@ -1319,7 +1458,7 @@ pub(super) fn decode_unit_in_place(
     r: &mut Reader<'_>,
     image: Rc<SharedImage>,
 ) -> DResult<CompiledUnit> {
-    Decoder::new(r, Some(image)).unit()
+    whole(r, Some(image), Decoder::unit)
 }
 
 /// Reads a preload image written by [`encode_declarations`].
@@ -1327,7 +1466,7 @@ pub(super) fn decode_unit_in_place(
 /// # Errors
 /// When the input is truncated or malformed.
 pub(crate) fn decode_declarations(r: &mut Reader<'_>) -> DResult<PersistentDeclarations> {
-    Decoder::new(r, None).declarations()
+    whole(r, None, Decoder::declarations)
 }
 
 impl Codec for ClassKind {

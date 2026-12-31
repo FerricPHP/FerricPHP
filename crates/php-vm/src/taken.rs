@@ -6,9 +6,10 @@
 //! A type is known in it by a [`Number`] of its own, which it gets with the
 //! first class it takes and no other type is ever given. (Its address would
 //! not do: a type that comes to lie where one was would take the classes of
-//! that one, which it does not name.) Numbers are given in turn, so types
-//! share a place only once more than [`PLACES`] have one; the older one then
-//! has its classes looked up by name again.
+//! that one, which it does not name.) A type that all processes read
+//! ([`crate::bytecode_cache`]) got its number when it was put there, from
+//! those the processes share. A type whose place another one took has its
+//! classes looked up by name again.
 
 use crate::class::Class;
 use crate::lookup_memo::{release, zeroed_table};
@@ -18,6 +19,16 @@ use std::rc::{Rc, Weak};
 /// How many types the table has room for, a power of two. (A framework's
 /// pages pass objects to some thousand of them.)
 const PLACES: usize = 2048;
+
+/// A type is in one of so many places from its own on.
+const NEAR: usize = 8;
+
+/// The first number of the types all processes read. Nothing is written to
+/// these, so they have one from the start.
+const SHARED: u32 = 1 << 31;
+
+/// The number of a type that keeps no classes.
+const NO_CLASSES: u32 = u32::MAX;
 
 /// What a type took last. Zeros: nothing.
 #[repr(C)]
@@ -70,6 +81,18 @@ static NOTHING: Nothing = Nothing(
 /// The thread's entries, without memory until a type takes a class.
 struct Table(OnceCell<Box<Entries>>);
 
+/// The place a type with `number` is put in if it is free.
+#[inline]
+fn own_place(number: u32) -> usize {
+    (number.wrapping_mul(0x9e37_79b9) >> (u32::BITS - PLACES.ilog2())) as usize
+}
+
+/// The places it can be in, its own first.
+fn near(entries: &Entries, number: u32) -> impl Iterator<Item = &Entry> + Clone {
+    let own = own_place(number);
+    (own..own + NEAR).map(move |i| &entries[i % PLACES])
+}
+
 impl Table {
     fn clear(&self) {
         for e in self.0.get().into_iter().flat_map(|t| t.iter()) {
@@ -105,12 +128,18 @@ pub(crate) fn forget() {
     TABLE.with(Table::clear);
 }
 
-/// What a type is known by; 0 until it has taken a class, and for good once
-/// the thread has used all numbers up.
+/// What a type is known by; 0 until it has taken a class.
 #[derive(Clone, Debug, Default)]
 pub struct Number(Cell<u32>);
 
 impl Number {
+    /// That of a type all processes read, `number` from [`SHARED`] on, or
+    /// that of one that keeps no classes.
+    pub(crate) fn of_shared(number: Option<u32>) -> Self {
+        debug_assert!(number.is_none_or(|n| n >= SHARED));
+        Number(Cell::new(number.unwrap_or(NO_CLASSES)))
+    }
+
     /// The type's entry. (One without a number finds one without a class.)
     #[inline]
     fn entry(&self) -> Option<&Entry> {
@@ -119,7 +148,11 @@ impl Number {
         // dropped, which puts others here, and are only read and written
         // through cells; no code of a class runs while one is looked at.
         let entries = unsafe { &*ENTRIES.get() };
-        Some(&entries[number as usize % PLACES]).filter(|e| e.of.get() == number)
+        let own = &entries[own_place(number)];
+        if own.of.get() == number {
+            return Some(own);
+        }
+        near(entries, number).find(|e| e.of.get() == number)
     }
 
     /// Whether the type took `class` and does so in this request.
@@ -140,19 +173,25 @@ impl Number {
     /// this request `by_alias`.
     pub(crate) fn learn(&self, class: &Rc<Class>, by_alias: bool) {
         if self.0.get() == 0 {
-            let next = LAST.with(|last| last.get().checked_add(1).inspect(|&n| last.set(n)));
-            self.0.set(next.unwrap_or(0));
+            let next = LAST.with(|last| {
+                let next = last.get() + 1;
+                (next < SHARED).then(|| last.replace(next) + 1)
+            });
+            self.0.set(next.unwrap_or(NO_CLASSES));
         }
         let number = self.0.get();
-        if number == 0 {
+        if number == NO_CLASSES {
             return;
         }
         // (No table any more: the thread ends.)
         let _ = TABLE.try_with(|table| {
             // SAFETY: zeros are empty entries, cells of integers.
-            let table = table.0.get_or_init(|| unsafe { zeroed_table() });
-            ENTRIES.set(&raw const **table);
-            let e = &table[number as usize % PLACES];
+            let entries = table.0.get_or_init(|| unsafe { zeroed_table() });
+            ENTRIES.set(&raw const **entries);
+            let of = |n: u32| near(entries, n).find(|e| e.of.get() == n);
+            let free = || near(entries, number).find(|e| e.of.get() == 0);
+            let own = || &entries[own_place(number)];
+            let e = of(number).or_else(free).unwrap_or_else(own);
             if e.of.get() != number || !e.holds() {
                 e.give_to(number);
             }
@@ -223,18 +262,53 @@ mod tests {
     #[test]
     fn types_that_share_a_place_take_only_their_own() {
         let (_vm, [a, b, _]) = classes();
-        let types: Vec<TypeDecl> = (0..=PLACES).map(|_| TypeDecl::default()).collect();
-        let (first, last) = (&types[0], &types[PLACES]);
-        first.learn_class(&a);
-        for ty in &types[1..] {
-            assert!(first.alias_class_is(&a) && !first.alias_class_is(&b));
-            ty.learn_class(&b);
+        let own: Vec<TypeDecl> = (0..3 * PLACES).map(|_| TypeDecl::default()).collect();
+        let shared = |n: u32| Number::of_shared(Some(SHARED + n));
+        let shared = (0..).take(own.len()).map(|n| TypeDecl {
+            taken: shared(5 * n),
+            ..TypeDecl::default()
+        });
+        let shared: Vec<TypeDecl> = shared.collect();
+        let mut known = 0;
+        for (one, other) in own.iter().zip(&shared) {
+            one.learn_class(&a);
+            assert!(one.alias_class_is(&a));
+            other.learn_class(&b);
+            assert!(other.alias_class_is(&b));
         }
-        assert!(!first.alias_class_is(&a) && !first.alias_class_is(&b));
-        assert!(last.alias_class_is(&b) && !last.alias_class_is(&a));
-        first.learn_class(&a);
-        assert!(first.alias_class_is(&a) && !first.alias_class_is(&b));
-        assert!(!last.alias_class_is(&a) && !last.alias_class_is(&b));
+        for (one, other) in own.iter().zip(&shared) {
+            assert!(!one.alias_class_is(&b) && !other.alias_class_is(&a));
+            known += usize::from(one.alias_class_is(&a)) + usize::from(other.alias_class_is(&b));
+        }
+        assert!((PLACES / 2..=PLACES).contains(&known), "{known} are known");
+    }
+
+    /// As many as a page of a framework has keep their places.
+    #[test]
+    fn half_the_places_can_be_used() {
+        let (_vm, [a, ..]) = classes();
+        for step in [1, 3, 40, 512, 2048] {
+            forget();
+            let taken = |n: u32| Number::of_shared(Some(SHARED + 7 + n * step));
+            let types: Vec<Number> = (0..).take(PLACES / 2).map(taken).collect();
+            for ty in &types {
+                ty.learn(&a, false);
+            }
+            let lost = types.iter().filter(|t| !t.has(&a)).count();
+            assert!(lost <= 10, "{lost} of numbers {step} apart");
+        }
+    }
+
+    /// Nothing is written to a type all processes read.
+    #[test]
+    fn a_shared_type_keeps_its_number() {
+        let (_vm, [a, ..]) = classes();
+        for (number, takes) in [(Some(SHARED + 3), true), (None, false)] {
+            let number = Number::of_shared(number);
+            let before = number.0.get();
+            number.learn(&a, false);
+            assert_eq!((number.0.get(), number.has(&a)), (before, takes));
+        }
     }
 
     /// A restart of opcache gives up the scripts and their classes: nothing
