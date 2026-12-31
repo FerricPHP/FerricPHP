@@ -115,7 +115,7 @@ mod tests {
             .spawn(move || {
                 let program =
                     php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default())
-                        .map_err(|e| e.message)?;
+                        .map_err(|e| e.message.clone())?;
                 let opts = CompileOptions {
                     filename: "t.php".into(),
                     stack_limit: limit,

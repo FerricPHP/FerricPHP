@@ -23,6 +23,7 @@ pub struct Span {
 
 /// A byte offset in 32 bits, saturated (see [`Span::new`]).
 #[allow(clippy::cast_possible_truncation)] // saturated just before
+#[inline]
 const fn offset32(x: usize) -> u32 {
     if x > u32::MAX as usize {
         u32::MAX
@@ -37,6 +38,7 @@ impl Span {
     /// twenty-four make every node smaller to build and to move. A source
     /// of 4 GiB or more cannot be held under any memory limit; its
     /// offsets past that would saturate.)
+    #[inline]
     pub const fn new(start: usize, end: usize, line: u32) -> Self {
         Self {
             start: offset32(start),

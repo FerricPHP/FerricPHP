@@ -91,3 +91,53 @@ int(8)
 int(8)
 int(12)
 1values.php(38) : eval()'d code(1) : eval()'d code(1) : eval()'d code
+int(7)
+string(3) "a$b"
+string(1) "x"
+NULL
+bool(true)
+int(7)
+int(10)
+int(-3)
+string(2) "ab"
+string(2) "a9"
+float(9.223372036854776E+18)
+string(4) "it's"
+array(0) {
+}
+string(1) "y"
+Error: Undefined constant "return7" 1
+ParseError: syntax error, unexpected string content "", expecting ";" 1
+ParseError: syntax error, unexpected end of file, expecting ";" 1
+Error: Undefined constant "none" 1
+2: The use statement with non-compound name 'Exception' has no effect 1
+null
+2: The use statement with non-compound name 'Exception' has no effect 1
+null
+2: The use statement with non-compound name 'Exception' has no effect 1
+2
+2: The use statement with non-compound name 'strlen' has no effect 1
+null
+2: The use statement with non-compound name 'E_ALL' has no effect 1
+30719
+2: The use statement with non-compound name 'C' has no effect 1
+null
+"Exception"
+["A\\B","C\\D","F"]
+1
+2: The use statement with non-compound name 'Closure' has no effect 1
+Closure [ <user> function {closure:/values.php(47) : eval()'d code:1} ] {
+  @@ /values.php(47) : eval()'d code 1 - 1
+}
+
+"Closure [ <user> function {closure:\/values.php(47) : eval()'d code:1} ] {\n  @@ \/values.php(47) : eval()'d code 1 - 1\n\n  - Parameters [2] {\n    Parameter #0 [ <required> A\\B $b ]\n    Parameter #1 [ <required> N\\C $c ]\n  }\n  - Return [ ?N\\D ]\n}\n"
+Closure [ <user> function {closure:/values.php(47) : eval()'d code:1} ] {
+  @@ /values.php(47) : eval()'d code 1 - 1
+
+  - Parameters [1] {
+    Parameter #0 [ <required> N\C $c ]
+  }
+}
+
+[1,2]
+"A\\B"

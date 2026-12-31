@@ -1,0 +1,151 @@
+int(2)
+string(1) "b"
+int(2)
+bool(false)
+bool(false)
+again
+6
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(6)
+string(1) "z"
+string(4) "edam"
+bool(false)
+bool(false)
+string(13) "in a function"
+bool(false)
+string(4) "back"
+string(6) "global"
+string(15) "through GLOBALS"
+int(2)
+string(7) "by name"
+string(9) "extracted"
+int(1)
+int(2)
+string(1) "c"
+string(10) "referenced"
+string(3) "too"
+string(3) "too"
+string(6) "thrown"
+string(1) "x"
+string(10) "referenced"
+int(1)
+array(22) {
+  [7]=>
+  string(1) "a"
+  [8]=>
+  string(1) "c"
+  [9]=>
+  string(1) "e"
+  [10]=>
+  string(1) "f"
+  [11]=>
+  string(3) "new"
+  [12]=>
+  string(1) "z"
+  [13]=>
+  string(1) "x"
+  [14]=>
+  string(4) "made"
+  [15]=>
+  string(4) "late"
+  [16]=>
+  string(1) "r"
+  [17]=>
+  string(1) "s"
+  [18]=>
+  string(4) "nine"
+  [19]=>
+  string(3) "one"
+  [20]=>
+  string(1) "b"
+  [21]=>
+  string(1) "d"
+  [22]=>
+  string(3) "two"
+  [23]=>
+  string(5) "three"
+  [24]=>
+  string(4) "four"
+  [25]=>
+  string(4) "five"
+  [26]=>
+  string(3) "six"
+  [27]=>
+  string(5) "seven"
+  [28]=>
+  string(5) "eight"
+}
+bool(false)
+string(5) "inner"
+bool(false)
+string(1) "n"
+int(1)
+array(2) {
+  ["p"]=>
+  string(2) "p!"
+  ["n"]=>
+  string(1) "n"
+}
+array(8) {
+  [0]=>
+  string(1) "p"
+  [1]=>
+  string(1) "l"
+  [2]=>
+  string(1) "n"
+  [3]=>
+  string(1) "o"
+  [4]=>
+  string(5) "fresh"
+  [5]=>
+  string(1) "q"
+  [6]=>
+  string(1) "m"
+  [7]=>
+  string(1) "k"
+}
+string(2) "nn"
+string(2) "oo"
+string(3) "new"
+string(5) "new q"
+array(2) {
+  ["m"]=>
+  &string(5) "newoo"
+  ["o"]=>
+  string(2) "oo"
+}
+string(5) "newoo"
+int(2)
+string(2) "2v"
+bool(false)
+array(12) {
+  [0]=>
+  string(1) "p"
+  [1]=>
+  string(1) "l"
+  [2]=>
+  string(1) "n"
+  [3]=>
+  string(1) "o"
+  [4]=>
+  string(5) "fresh"
+  [5]=>
+  string(3) "all"
+  [6]=>
+  string(1) "g"
+  [7]=>
+  string(3) "gen"
+  [8]=>
+  string(1) "y"
+  [9]=>
+  string(1) "q"
+  [10]=>
+  string(1) "m"
+  [11]=>
+  string(1) "k"
+}

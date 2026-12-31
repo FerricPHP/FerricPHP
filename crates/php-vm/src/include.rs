@@ -21,9 +21,9 @@ use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use std::rc::Rc;
 
+mod declares;
 mod evals;
 mod hoisted;
-mod declares;
 pub(crate) mod later;
 mod plain_eval;
 mod reuse;
@@ -1983,8 +1983,8 @@ impl Vm {
             return;
         }
         let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
-        if let Some(c) = self.zend_compile_file(src, path, unit, true, parsed, false) {
-            let _ = crate::zend_execute::attach_unit_op_arrays(c, path, unit);
+        if let Some(mut c) = self.zend_compile_file(src, path, unit, true, parsed, false) {
+            let _ = crate::zend_execute::attach_unit_op_arrays(&mut c, path, unit);
             self.mark_const_args(unit, self.optimization_level());
         }
     }
@@ -2098,7 +2098,7 @@ impl Vm {
             built.main_num_statics,
         );
         let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
-        if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
+        if crate::zend_execute::attach_unit_op_arrays(&mut c, filename, &unit).is_none() {
             // `zend_emit_recorded_errors()` of a compile that failed.
             for (level, msg, line) in &unit.warnings {
                 self.error_at(*level, msg, filename, *line)?;
@@ -3128,7 +3128,7 @@ pub(crate) fn compile_standalone_core(
     let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
 
     // Attach main + top-level/nested/closure op arrays.
-    if crate::zend_execute::attach_unit_op_arrays(c, path, &unit).is_none() {
+    if crate::zend_execute::attach_unit_op_arrays(&mut c, path, &unit).is_none() {
         return None;
     }
 

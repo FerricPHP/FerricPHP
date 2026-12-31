@@ -84,6 +84,7 @@ impl ShortBytes {
     }
 
     /// The boxed bytes, when they are.
+    #[inline]
     fn boxed(&self) -> Option<*mut [u8]> {
         if self.kind != Kind::Far {
             return None;

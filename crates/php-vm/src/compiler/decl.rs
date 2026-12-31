@@ -867,23 +867,19 @@ impl DeclMeta {
         let mut consts = Vec::new();
         let mut props: Vec<PropDecl> = Vec::new();
         let mut methods: Vec<MethodDecl> = Vec::new();
-        // The lower-cased names of `methods`, for the redeclaration test
-        // (a scan of every earlier method per method was quadratic: a
-        // class of 200 methods compared 20,000 pairs).
+        // The lower-cased names of `methods` when there are more than a few,
+        // for the redeclaration test (a scan of every earlier method per
+        // method was quadratic: a class of 200 methods compared 20,000
+        // pairs).
         let mut method_names: rustc_hash::FxHashSet<Vec<u8>> = rustc_hash::FxHashSet::default();
         let mut traits = Vec::new();
         let mut rules = Vec::new();
         let mut cases = Vec::new();
         let mut case_attrs = Vec::new();
         let mut case_docs = Vec::new();
-        let display = |n: &ZStr| {
-            let b = n.as_bytes();
-            match b.iter().position(|&c| c == 0) {
-                Some(p) => php_runtime::message::text(&b[..p]).into_owned(),
-                None => n.to_string_lossy(),
-            }
-        };
-        let cname = display(class_name);
+        let shown = class_name.as_bytes();
+        let shown = shown.split(|&c| c == 0).next().unwrap_or_default();
+        let cname = php_runtime::message::text(shown);
         for m in &cd.members {
             match &m.kind {
                 ClassMemberKind::Property(pg) => {
@@ -1247,7 +1243,18 @@ impl DeclMeta {
                     let mut fl = modifiers_to_flags(md.modifiers);
                     // Formatted only into an error message.
                     let mname = Lossy(&md.name.name);
-                    if !method_names.insert(md.name.name.to_ascii_lowercase()) {
+                    let twice = if methods.len() < 8 {
+                        let same =
+                            |m: &MethodDecl| m.name.as_bytes().eq_ignore_ascii_case(&md.name.name);
+                        methods.iter().any(same)
+                    } else {
+                        if method_names.is_empty() {
+                            let lc = |m: &MethodDecl| m.name.as_bytes().to_ascii_lowercase();
+                            method_names.extend(methods.iter().map(lc));
+                        }
+                        !method_names.insert(md.name.name.to_ascii_lowercase())
+                    };
+                    if twice {
                         return self
                             .err(format!("Cannot redeclare {cname}::{mname}()"), md.span.line);
                     }

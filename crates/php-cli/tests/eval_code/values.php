@@ -36,3 +36,14 @@ const C1 = 4;
 eval('const C2 = C1 * 2; function ev() { return C2; }');
 var_dump(ev(), C2, eval('return ev() + C1;'));
 echo eval('return eval("return eval(\'return __LINE__ . basename(__FILE__);\');");'), "\n";
+// Values written out, and what only looks like them.
+foreach (["return 7;", "return 'a\$b';", 'return "x";', "return NULL;", " return\n true ;", "return 007;", "return 1_0;", "return -3;", "return 'a' . 'b';", 'return "a{$i}";', "return 9223372036854775808;", "return 'it\\'s';", "return [];", "return true ? 'y' : 'n';"] as $i => $code) { var_dump(eval($code)); }
+foreach (["return7;", "return '", "return 1", "return none;"] as $code) { try { var_dump(eval($code)); } catch (Throwable $t) { echo get_class($t), ': ', $t->getMessage(), ' ', $t->getLine(), "\n"; } }
+// What `use` and `const` statements report.
+foreach (['use Exception;', 'namespace { use Exception; }', 'use Exception; $a = 1; return 2;', 'use function strlen;', 'use const E_ALL; return E_ALL;',
+    'const A1 = 1; use C;', 'namespace N; use Exception; return Exception::class;', 'use A\B, C\D as E; return [B::class, E::class, namespace\F::class];',
+    'use function A\f; return (function () { return 1; })();', 'use Closure; return fn() => 1;', 'namespace N; use A\B; return str_replace(\dirname(__FILE__), "", (new \ReflectionFunction(fn(B $b, C $c): ?D => 1))->__toString());', 'namespace N; return function (C $c) {};', 'const A2 = [1, 2]; return A2;', 'use A\B; const A3 = B::class; return A3;'] as $code) {
+    set_error_handler(function ($n, $m, $f, $l) { echo "$n: $m $l\n"; });
+    try { $v = eval($code); echo $v instanceof Closure ? str_replace(__DIR__, '', new ReflectionFunction($v)) : json_encode($v), "\n"; } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    restore_error_handler();
+}

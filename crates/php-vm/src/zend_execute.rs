@@ -426,8 +426,7 @@ pub fn attach_arg_info(
             }
         }
     }
-    // (Code for the script cache runs again and again: what takes looking at
-    // all of it is done once, now.)
+    // (Known better with the parameters' types.)
     if crate::zend_opcode::persist_immutable_literals_active() {
         compute_return_live_rc_cv_end(ops, oa.last_var, oa.num_args, params, &oa.try_catch);
     }
@@ -26798,6 +26797,37 @@ pub(crate) unsafe fn attach_symbol_table(ht: &mut php_runtime::HashTable, ex: *m
     }
 }
 
+/// `zend_attach_symbol_table` of a suspended frame `ex` after `code` ran on its
+/// table `ht` (`ZEND_CALL_NEEDS_REATTACH`), `before` the takeovers when it
+/// started ([`symtab_takeovers`]). Code took over the variables it has names
+/// for; when nothing else ran on a table meanwhile, the frame's others are
+/// attached as they were, and only these are looked up.
+///
+/// # Safety
+/// `ex` is a live frame on C's ops that was attached to `ht` when `code`
+/// started, and `code`'s frame is detached.
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+pub(crate) unsafe fn attach_symbol_table_again(
+    ht: &mut php_runtime::HashTable,
+    ex: *mut ExecuteData,
+    code: &OpArray,
+    before: u64,
+) {
+    let others = symtab_takeovers().wrapping_sub(before) != u64::from(code.last_var != 0);
+    // SAFETY: the caller's.
+    unsafe {
+        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+        if others || code.vars.len() > 8 {
+            return attach_symbol_table(ht, ex);
+        }
+        for name in code.vars.iter() {
+            if let Some(i) = oa.vars.iter().position(|v| v == name) {
+                ht.symtab_attach_cv(oa.vars[i].clone(), ExecuteData::var_num(ex, i));
+            }
+        }
+    }
+}
+
 /// `zend_detach_symbol_table`: detaches frame `ex`'s compiled variables from
 /// symbol table `ht` (moving defined CV values back into `ht` and removing
 /// `IS_UNDEF` buckets, leaving `ex`'s CV slots `IS_UNDEF`).
@@ -34789,10 +34819,12 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
         }
     }
     for i in 1..ops.len() {
-        if let Some(h) = fused_dim_handler(&ops[i - 1], &ops[i]) {
-            ops[i - 1].handler = h as usize;
-        }
-        if let Some(h) = direct_call_handler(ops, i - 1) {
+        let h = match ops[i - 1].opcode {
+            op::FETCH_DIM_R | op::FETCH_DIM_IS => fused_dim_handler(&ops[i - 1], &ops[i]),
+            op::INIT_FCALL => direct_call_handler(ops, i - 1),
+            _ => None,
+        };
+        if let Some(h) = h {
             ops[i - 1].handler = h as usize;
         }
     }
@@ -37768,15 +37800,17 @@ fn compute_return_live_rc_cv_end(
 /// handler, a cleared run-time cache; the functions it declared built the
 /// same way into `functions`. `None` when an op has no handler yet.
 pub fn build_op_array(
-    c: crate::zend_compile::ZendCompile,
+    mut c: impl std::borrow::BorrowMut<crate::zend_compile::ZendCompile>,
     filename: &ZStr,
     functions: &mut Vec<(ZStr, Box<OpArray>)>,
 ) -> Option<Box<OpArray>> {
-    build_op_array_with_decls(c, filename, functions, None, &[])
+    build_op_array_with_decls(c.borrow_mut(), filename, functions, None, &[])
 }
 
+/// [`build_op_array`] of what `c` compiled, taken out of it (the compiler
+/// itself, some hundred bytes, stays where it is).
 fn build_op_array_with_decls(
-    mut c: crate::zend_compile::ZendCompile,
+    c: &mut crate::zend_compile::ZendCompile,
     filename: &ZStr,
     functions: &mut Vec<(ZStr, Box<OpArray>)>,
     decls: Option<&crate::opcode::DeclTable>,
@@ -37791,8 +37825,8 @@ fn build_op_array_with_decls(
     } else {
         Vec::new()
     };
-    for (lc, f) in std::mem::take(&mut c.functions) {
-        let oa = build_op_array_with_decls(f, filename, functions, decls, &inlines)?;
+    for (lc, mut f) in std::mem::take(&mut c.functions) {
+        let oa = build_op_array_with_decls(&mut f, filename, functions, decls, &inlines)?;
         if collect_inlines && crate::zend_compile::closure_key_index(&lc).is_none() {
             if let Some(decls) = decls {
                 let funcs = decls.functions.borrow();
@@ -37814,17 +37848,17 @@ fn build_op_array_with_decls(
         functions.push((lc, oa));
     }
     if opt_level != 0 {
-        crate::zend_opt::optimize(&mut c, opt_level, &inlines);
+        crate::zend_opt::optimize(c, opt_level, &inlines);
     }
     let kept_from = c.place_kept_slots();
     let last_var = u32::try_from(c.vars.len()).ok()?;
     let block = crate::zend_opcode::pass_two(
-        c.ops,
-        c.literals,
+        std::mem::take(&mut c.ops),
+        std::mem::take(&mut c.literals),
         crate::zend_opcode::PassTwo {
             last_var,
             generator: c.is_generator,
-            const_exprs: c.const_expr_ranges.clone(),
+            const_exprs: &c.const_expr_ranges,
         },
     );
     // SAFETY: the block's ops are written only through this view, before
@@ -37837,16 +37871,22 @@ fn build_op_array_with_decls(
         return None;
     }
     const_expr_handlers(ops, &c.const_expr_ranges);
-    count_returns(ops, last_var);
+    // (Code for the script cache runs again and again: what takes looking at
+    // all of it is done once, now.)
+    if crate::zend_opcode::persist_immutable_literals_active() {
+        compute_return_live_rc_cv_end(ops, last_var, c.num_args, &[], &c.try_catch);
+    } else {
+        count_returns(ops, last_var);
+    }
     #[cfg(debug_assertions)]
     verify_operands(ops, last_var, c.t, filename, &c.function_name);
     let live_range = crate::zend_opcode::calc_live_ranges(ops, last_var, c.t);
     Some(Box::new(OpArray {
         ty: ZEND_USER_FUNCTION,
-        try_catch: c.try_catch.into(),
+        try_catch: std::mem::take(&mut c.try_catch).into(),
         live_range: live_range.into(),
         decls: None,
-        scope_lc: c.class_lc.map(ZStr::from),
+        scope_lc: c.class_lc.take().map(ZStr::from),
         arg_info: crate::few::Few::default(),
         has_type_hints: false,
         return_type: None,
@@ -37855,14 +37895,14 @@ fn build_op_array_with_decls(
         closure_obj: 0,
         lambdas: std::cell::Cell::new(ptr::null()),
         block,
-        vars: c.vars.into(),
+        vars: std::mem::take(&mut c.vars).into(),
         last_var,
         t: c.t,
         filename: filename.clone(),
-        function_name: c.function_name,
+        function_name: std::mem::take(&mut c.function_name),
         num_args: c.num_args,
         required_num_args: c.required_num_args,
-        static_variables: c.static_variables.into(),
+        static_variables: std::mem::take(&mut c.static_variables).into(),
         ref_args: 0,
         statics_of: ptr::null(),
         fn_flags: 0,
@@ -38546,7 +38586,7 @@ pub fn run_main_with(
 /// `None` when a function of the compile is not among the unit's
 /// declarations (nothing of the main code is kept then).
 pub(crate) fn attach_unit_op_arrays(
-    c: crate::zend_compile::ZendCompile,
+    c: &mut crate::zend_compile::ZendCompile,
     filename: &ZStr,
     unit: &crate::compiler::CompiledUnit,
 ) -> Option<()> {
@@ -38591,13 +38631,14 @@ pub(crate) fn attach_unit_op_arrays(
 /// the functions the old unit declared (whose calls then run them).
 pub(crate) fn build_unit_op_array(
     vm: &mut Vm,
-    c: crate::zend_compile::ZendCompile,
+    mut c: crate::zend_compile::ZendCompile,
     filename: &ZStr,
     unit: Option<&crate::compiler::CompiledUnit>,
 ) -> Option<Box<OpArray>> {
     let decls = unit.map(|u| u.decls.clone());
     let mut functions = Vec::new();
-    let mut oa = build_op_array_with_decls(c, filename, &mut functions, decls.as_deref(), &[])?;
+    let mut oa =
+        build_op_array_with_decls(&mut c, filename, &mut functions, decls.as_deref(), &[])?;
     oa.decls = decls.clone();
     // `ZEND_MAP_PTR(static_variables_ptr)` of the file's code: its unit's
     // main function keeps its static variables (cleared with the unit's
@@ -38819,7 +38860,11 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         // `zend_attach_symbol_table`: the compiled variables take the global
         // table's values (`$argv`, `$argc`, what an earlier script set) and
         // point `EG(symbol_table)`'s `IS_INDIRECT` entries at our CV slots.
-        main_attach(vm, ex);
+        let takeovers = symtab_takeovers();
+        if oa.last_var != 0 {
+            main_attach(vm, ex);
+            SYMTAB_TAKEOVERS.with(|c| c.set(takeovers.wrapping_add(1)));
+        }
         (*ex).opline = oa.block.ops().as_ptr().cast();
         (*ex).return_value = &raw mut ret;
         let _cache = code_run_time_cache(vm, oa, ex);
@@ -38838,7 +38883,7 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         // the global table (shutdown functions and destructors see them).
         main_detach(vm, ex);
         if !saved_main.is_null() {
-            main_attach(vm, saved_main);
+            attach_symbol_table_again(&mut vm.globals, saved_main, oa, takeovers);
         }
         (*stack).free_call_frame(ex);
         r

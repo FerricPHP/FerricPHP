@@ -17,8 +17,8 @@ use crate::compiler::{CompileOptions, CompiledUnit};
 use crate::decl_builder::{build_fn_host, build_main_host, build_unit_from_decls, FnAst};
 use crate::opcode::DeclTable;
 use crate::vm::{Vm, VmResult};
-use crate::zend_compile::{FileEnv, FnRecord, ZendCompile};
-use php_parser::ast::{ClassDecl, ClassKind, ClassMemberKind, NameKind, Program, StmtKind};
+use crate::zend_compile::{DeclRecorder, FileEnv, FnRecord, ZendCompile};
+use php_parser::ast::{ClassDecl, ClassKind, ClassMemberKind, NameKind, Program, Stmt, StmtKind};
 use php_runtime::ZStr;
 use std::rc::Rc;
 
@@ -84,6 +84,37 @@ pub(super) fn declaration_options(env: &FileEnv) -> Option<CompileOptions> {
     })
 }
 
+/// Whether the `use` and `const` statements of `program`, which declares no
+/// function and no class, are without an error or a warning: the compile to
+/// C's ops looks at neither.
+pub(super) fn names_are_in_order(program: &Program, env: &FileEnv) -> bool {
+    let names = |s: &Stmt| {
+        matches!(
+            s.kind,
+            StmtKind::Use { .. } | StmtKind::GroupUse { .. } | StmtKind::Const { .. }
+        )
+    };
+    let any = program.statements.iter().any(|s| match &s.kind {
+        StmtKind::Namespace { body, .. } => body.iter().flatten().any(names),
+        _ => names(s),
+    });
+    if !any {
+        return true;
+    }
+    let Some(options) = declaration_options(env) else {
+        return false;
+    };
+    // (Its text is for the declarations'.)
+    crate::decl_builder::build_decls(
+        program,
+        Rc::from([]),
+        options,
+        &DeclRecorder::default(),
+        None,
+    )
+    .is_ok_and(|built| built.warnings.is_empty())
+}
+
 impl Vm {
     /// The unit of `program`, which only declares, with nothing declared yet;
     /// `None` when that is for the full way.
@@ -105,7 +136,8 @@ impl Vm {
         let table = DeclTable::default();
         let mut left = Vec::new();
         let (mut hoisted_functions, mut hoisted_classes) = (Vec::new(), Vec::new());
-        for s in &program.statements {
+        let last = program.statements.len() - 1;
+        for (at, s) in program.statements.iter().enumerate() {
             match &s.kind {
                 StmtKind::Function(d) => {
                     let record = FnRecord {
@@ -147,7 +179,10 @@ impl Vm {
                     {
                         return None;
                     }
-                    meta.note_early_bound(&decl, index, true);
+                    // (What comes after it may use its constants.)
+                    if at != last {
+                        meta.note_early_bound(&decl, index, true);
+                    }
                     let bodies = c.members.iter().filter_map(|m| match &m.kind {
                         ClassMemberKind::Method(m) => Some(m),
                         _ => None,
@@ -162,7 +197,7 @@ impl Vm {
                             let mut env = ZendCompile::of_file(alone.file.clone());
                             env.class_name = Some(decl.name.clone());
                             env.class_lc = Some(decl.lc_name.as_bytes().to_vec());
-                            Rc::new(env)
+                            Rc::<ZendCompile>::from(env)
                         });
                         left.push(LeftOut {
                             host: made.func.clone(),

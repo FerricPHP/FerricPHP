@@ -187,6 +187,7 @@ static QUICK: [(u8, TokenKind); 256] = {
 /// ASCII.
 #[inline]
 fn label_end(src: &[u8], mut from: usize) -> usize {
+    #[inline(always)]
     const fn all(b: u8) -> u64 {
         u64::from_le_bytes([b; 8])
     }

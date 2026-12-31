@@ -367,7 +367,7 @@ impl Drop for OpBlock {
 
 /// What `pass_two` needs of the op array besides its ops and literals.
 #[derive(Clone, Debug, Default)]
-pub struct PassTwo {
+pub struct PassTwo<'a> {
     /// `op_array->last_var`: the compiled variables, before the
     /// temporaries.
     pub last_var: u32,
@@ -376,7 +376,7 @@ pub struct PassTwo {
     /// The op ranges of constant expressions. PHP evaluates those from
     /// their syntax tree (`zend_ast_evaluate`), so their operands stay in
     /// the order an "Unsupported operand types" names them in.
-    pub const_exprs: Vec<(u32, u32)>,
+    pub const_exprs: &'a [(u32, u32)],
 }
 
 /// `ZEND_PASS_TWO_UPDATE_JMP_TARGET`: the op number `node` holds becomes
@@ -403,53 +403,48 @@ fn jmp_target(at: usize, node: ZnodeOp) -> ZnodeOp {
 /// When an operand names a literal past `literals`.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // op arrays are far below 4 GiB
-pub fn pass_two(mut ops: Vec<ZendOp>, mut literals: Vec<Value>, info: PassTwo) -> OpBlock {
+pub fn pass_two(mut ops: Vec<ZendOp>, mut literals: Vec<Value>, info: PassTwo<'_>) -> OpBlock {
     let last = ops.len();
     let last_literal = literals.len();
-    // `zend_vm_set_opcode_handler`'s `SPEC_RULE_COMMUTATIVE`: the operands
-    // of a commutative op swapped when `op1_type < op2_type`
-    // (`zend_swap_operands`), so a constant or temporary is `op2` (the
-    // recursion guard of `[[]] === $a` is then `$a`'s).
-    for (at, o) in ops.iter_mut().enumerate() {
-        if o.op1_type < o.op2_type
-            && matches!(o.opcode, op::MUL | op::BW_OR | op::BW_AND | op::BW_XOR)
-            && info
-                .const_exprs
-                .iter()
-                .any(|&(start, end)| (start as usize..end as usize).contains(&at))
-        {
-            continue;
-        }
-        if matches!(
-            o.opcode,
-            op::MUL
-                | op::BW_OR
-                | op::BW_AND
-                | op::BW_XOR
-                | op::BOOL_XOR
-                | op::IS_IDENTICAL
-                | op::IS_NOT_IDENTICAL
-                | op::IS_EQUAL
-                | op::IS_NOT_EQUAL
-        ) && o.op1_type < o.op2_type
-        {
-            std::mem::swap(&mut o.op1_type, &mut o.op2_type);
-            std::mem::swap(&mut o.op1, &mut o.op2);
-        }
-    }
-    // `ZEND_ASSERT_CHECK`: if the result of `assert()` is unused, the
-    // check's is too (the call is the op before its jump target).
+    let lit_base = aligned16(size_of::<ZendOp>() * last);
     for at in 0..last {
+        // `ZEND_ASSERT_CHECK`: if the result of `assert()` is unused, the
+        // check's is too (the call is the op before its jump target).
         if ops[at].opcode == op::ASSERT_CHECK {
             let call = (ops[at].op2 as usize).checked_sub(1);
             if call.is_some_and(|c| c < last && ops[c].result_type == crate::zend_op::IS_UNUSED) {
                 ops[at].result_type = crate::zend_op::IS_UNUSED;
             }
         }
-    }
-    let lit_base = aligned16(size_of::<ZendOp>() * last);
-    for (at, opline) in ops.iter_mut().enumerate() {
+        let opline = &mut ops[at];
         match opline.opcode {
+            // `zend_vm_set_opcode_handler`'s `SPEC_RULE_COMMUTATIVE`: the
+            // operands of a commutative op swapped when
+            // `op1_type < op2_type` (`zend_swap_operands`), so a constant or
+            // temporary is `op2` (the recursion guard of `[[]] === $a` is
+            // then `$a`'s).
+            op::MUL
+            | op::BW_OR
+            | op::BW_AND
+            | op::BW_XOR
+            | op::BOOL_XOR
+            | op::IS_IDENTICAL
+            | op::IS_NOT_IDENTICAL
+            | op::IS_EQUAL
+            | op::IS_NOT_EQUAL
+                if opline.op1_type < opline.op2_type =>
+            {
+                let as_written =
+                    matches!(opline.opcode, op::MUL | op::BW_OR | op::BW_AND | op::BW_XOR)
+                        && info
+                            .const_exprs
+                            .iter()
+                            .any(|&(start, end)| (start as usize..end as usize).contains(&at));
+                if !as_written {
+                    std::mem::swap(&mut opline.op1_type, &mut opline.op2_type);
+                    std::mem::swap(&mut opline.op1, &mut opline.op2);
+                }
+            }
             op::JMP | op::FAST_CALL => opline.op1 = jmp_target(at, opline.op1),
             op::JMPZ
             | op::JMPNZ
@@ -834,6 +829,9 @@ pub fn calc_live_ranges(ops: &mut [ZendOp], last_var: u32, t: u32) -> Vec<LiveRa
     while opnum > 0 {
         opnum -= 1;
         let o = ops[opnum as usize];
+        if (o.result_type | o.op1_type | o.op2_type) & (IS_TMP_VAR | IS_VAR) == 0 {
+            continue;
+        }
         // `SEPARATE` redeclares its op1: not a definition here.
         if o.opcode == op::SEPARATE {
             continue;

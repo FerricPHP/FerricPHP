@@ -1542,7 +1542,8 @@ fn assert_standalone_c_ops_oracle(src: &str) {
 
     // Attach main + top-level/nested/closure op arrays (runs `localize_decls` on all of them!).
     assert!(
-        crate::zend_execute::attach_unit_op_arrays(c, &ZStr::from("t.php"), &new_unit).is_some(),
+        crate::zend_execute::attach_unit_op_arrays(&mut c, &ZStr::from("t.php"), &new_unit)
+            .is_some(),
         "attach_unit_op_arrays must succeed on standalone CompiledUnit"
     );
     assert!(new_unit.main.code.zend.is_set(), "main op array attached");

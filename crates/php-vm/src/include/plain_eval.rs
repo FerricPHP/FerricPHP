@@ -6,8 +6,8 @@
 //! `ZEND_INCLUDE_OR_EVAL` do it: the string is parsed where it is, compiled in
 //! one pass to an op array, and that is run. No compiled unit is made (its
 //! declarations, its host function, the records to use it again): code with a
-//! function, a closure, a class, a static variable, a `const` or a `use`, code
-//! that warns while it compiles, and code that does not compile go the way of a file
+//! function, a closure, a class or a static variable, code that warns while it
+//! compiles, and code that does not compile go the way of a file
 //! ([`Vm::op_include`]), which starts over and is the one that reports.
 //!
 //! php-src compiles the string each time. Here a string evaluated a second
@@ -22,7 +22,6 @@ use crate::func::Func;
 use crate::vm::{Vm, VmResult};
 use crate::zend_execute::OpArray;
 use crate::zend_op::{op, rt_constant, IS_CONST};
-use php_parser::ast::{Stmt, StmtKind};
 use php_runtime::{Kind, Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -144,6 +143,42 @@ fn returned_constant(oa: &OpArray) -> Option<Value> {
     Some(unsafe { (*rt_constant(ret, ret.op1)).clone() })
 }
 
+/// The value of code that is nothing but `return` and a value written out: a
+/// decimal integer, a string without escapes or variables, `null`, `true` or
+/// `false`. (`None` for all other code, some of the same meaning.)
+fn returned_literal(src: &[u8]) -> Option<Value> {
+    let rest = src.trim_ascii_start();
+    let (word, rest) = rest.split_first_chunk::<6>()?;
+    if !word.eq_ignore_ascii_case(b"return") {
+        return None;
+    }
+    let value = rest.trim_ascii_end().strip_suffix(b";")?.trim_ascii();
+    let (first, last) = (*value.first()?, *value.last()?);
+    if let [b'\'', text @ .., b'\''] | [b'"', text @ .., b'"'] = value {
+        let plain = first == last
+            && !(text.iter())
+                .any(|&c| c == first || c == b'\\' || (first == b'"' && matches!(c, b'$' | b'{')));
+        return plain.then(|| Value::Str(ZStr::from(text).into_interned()));
+    }
+    // (`return7` is a name.)
+    if !rest[0].is_ascii_whitespace() {
+        return None;
+    }
+    if first.is_ascii_digit() {
+        let decimal = value.len() <= 18
+            && (first != b'0' || value.len() == 1)
+            && value.iter().all(u8::is_ascii_digit);
+        let n = || (value.iter()).fold(0, |n, c| n * 10 + i64::from(c - b'0'));
+        return decimal.then(|| Value::Int(n()));
+    }
+    match value.len() {
+        4 if value.eq_ignore_ascii_case(b"null") => Some(Value::Null),
+        4 if value.eq_ignore_ascii_case(b"true") => Some(Value::Bool(true)),
+        5 if value.eq_ignore_ascii_case(b"false") => Some(Value::Bool(false)),
+        _ => None,
+    }
+}
+
 /// Whether running the same op array again shows nowhere: a literal array is
 /// held by the op array, which php-src frees after each run
 /// (`debug_zval_dump()` shows its count).
@@ -152,18 +187,6 @@ fn shows_nothing(oa: &OpArray) -> bool {
         Kind::Array(a) => a.is_empty_handle(),
         Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_) => false,
         _ => true,
-    })
-}
-
-/// Whether there is a `use` or a `const` among `stmts`. What C refuses or warns
-/// of in them (a name in use already, reserved or without effect, a value that
-/// is no constant expression) is found where the declarations of a file are
-/// compiled ([`crate::compiler::DeclMeta`]).
-fn has_use_or_const(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|s| match &s.kind {
-        StmtKind::Use { .. } | StmtKind::GroupUse { .. } | StmtKind::Const { .. } => true,
-        StmtKind::Namespace { body: Some(b), .. } => has_use_or_const(b),
-        _ => false,
     })
 }
 
@@ -200,6 +223,9 @@ impl Vm {
             || self.eval_settings().multibyte
         {
             return None;
+        }
+        if let Some(v) = returned_literal(src.as_bytes()) {
+            return Some(Plain::Constant(v));
         }
         let (file, line) = self.current_location();
         let key = (src.hash_value() ^ file.hash_value().rotate_left(17))
@@ -396,7 +422,7 @@ impl Vm {
             0,
         );
         let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_counter);
-        crate::zend_execute::attach_unit_op_arrays(c, &name, &unit)?;
+        crate::zend_execute::attach_unit_op_arrays(&mut c, &name, &unit)?;
         self.activate_compiled_auto_globals();
         Some(Rc::new(unit))
     }
@@ -458,7 +484,7 @@ impl Vm {
             file,
             env,
             class_table,
-            alone: Rc::new(crate::zend_compile::ZendCompile::of_file(alone.into())),
+            alone: Rc::from(crate::zend_compile::ZendCompile::of_file(alone.into())),
             asked,
         }
     }
@@ -512,6 +538,9 @@ impl Vm {
         {
             return None;
         }
+        if !super::declares::names_are_in_order(program, &c.file) {
+            return None;
+        }
         // (The compiler goes with it, and its lookups in the VM's tables.)
         let name = c.file.filename.clone()?;
         let oa = crate::zend_execute::build_op_array(c, &name, &mut Vec::new())?;
@@ -528,13 +557,12 @@ impl Vm {
         line: u32,
         told: Option<evals::Told>,
     ) -> Option<(
-        crate::zend_compile::ZendCompile,
+        Box<crate::zend_compile::ZendCompile>,
         Vec<crate::compiler::CtLookup>,
     )> {
         if program.declares.names
             || !program.warnings.is_empty()
             || program.halt_compiler_offset.is_some()
-            || has_use_or_const(&program.statements)
         {
             return None;
         }
@@ -549,6 +577,7 @@ impl Vm {
             }
         };
         let mut c = crate::zend_compile::ZendCompile::of_file(of_file);
+        c.make_room();
         c.anon_base = self.anon_counter;
         c.anon_next = self.anon_counter;
         c.stack_limit = self.eval_settings().stack.limit(self);
@@ -602,40 +631,75 @@ impl Vm {
             let t = crate::zend_execute::function_symbol_table(ex);
             let takeovers = crate::zend_execute::symtab_takeovers();
             let r = crate::zend_execute::run_code_in_table(self, code, t);
-            if crate::zend_execute::symtab_takeovers() != takeovers {
-                crate::zend_execute::attach_symbol_table(&mut *t, ex);
-            }
+            crate::zend_execute::attach_symbol_table_again(&mut *t, ex, code, takeovers);
             Some(r)
         }
-    }
-
-    /// How many evals are kept as op arrays.
-    #[cfg(test)]
-    pub(crate) fn kept_plain_evals(&self) -> usize {
-        self.plain_evals.kept.len()
     }
 }
 
 /// `zend_make_compiled_string_description()`: the name eval'd code has.
 pub(super) fn eval_name(file: &ZStr, line: u32) -> ZStr {
     let mut digits = [0u8; 10];
-    let mut at = digits.len();
-    let mut n = line;
-    loop {
-        at -= 1;
-        #[allow(clippy::cast_possible_truncation)] // a digit
-        {
-            digits[at] = b'0' + (n % 10) as u8;
-        }
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    let parts: [&[u8]; 4] = [file.as_bytes(), b"(", &digits[at..], b") : eval()'d code"];
+    let line = crate::zend_compile::decimal(line, &mut digits);
+    let parts: [&[u8]; 4] = [file.as_bytes(), b"(", line, b") : eval()'d code"];
     ZStr::fill_exact(parts.iter().map(|p| p.len()).sum(), false, |w| {
         for p in parts {
             w.push(p);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::returned_literal;
+    use php_runtime::Value;
+
+    #[test]
+    fn literals_are_returned_as_they_are_written() {
+        let is = |code: &str, v: &Value| {
+            let got = returned_literal(code.as_bytes()).unwrap_or_else(|| panic!("{code}"));
+            assert!(
+                php_runtime::ops::is_identical(&got, v).unwrap_or(false),
+                "{code}"
+            );
+        };
+        is("return 7;", &Value::Int(7));
+        is("  RETURN\n0 ; ", &Value::Int(0));
+        is(
+            "return 123456789012345678;",
+            &Value::Int(123_456_789_012_345_678),
+        );
+        is("return 'a $b';", &Value::Str("a $b".into()));
+        is("return\"x\";", &Value::Str("x".into()));
+        is("return '';", &Value::Str("".into()));
+        is("return Null;", &Value::Null);
+        is("return true ;", &Value::Bool(true));
+        is("return FALSE;", &Value::Bool(false));
+        for code in [
+            "return7;",
+            "returntrue;",
+            "return 7",
+            "return 07;",
+            "return 1_000;",
+            "return 1.5;",
+            "return 1234567890123456789;",
+            "return 1; return 2;",
+            "return;",
+            "return ;",
+            "return",
+            "return 'a\\'b';",
+            "return 'a' . 'b';",
+            "return \"a $b\";",
+            "return \"{$b}\";",
+            "return ';",
+            "return 'a\";",
+            "return none;",
+            "return 1;;",
+            "return 1; //",
+            "echo 1;",
+            "",
+        ] {
+            assert!(returned_literal(code.as_bytes()).is_none(), "{code}");
+        }
+    }
 }

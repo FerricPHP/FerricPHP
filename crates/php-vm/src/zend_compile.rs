@@ -250,6 +250,68 @@ fn name_word(name: &[u8]) -> u64 {
     first ^ last.rotate_left(29) ^ (name.len() as u64).rotate_right(8)
 }
 
+/// The positions of the names of a list by a word of each ([`name_word`]).
+#[derive(Debug, Default)]
+struct Places {
+    words: Vec<u64>,
+    /// Past eight of them: a position plus one at a place their word gives or
+    /// the next free one after it; at most half of the places are taken.
+    table: Vec<u32>,
+}
+
+impl Places {
+    const FEW: usize = 8;
+
+    fn start(&self, word: u64) -> usize {
+        #[allow(clippy::cast_possible_truncation)] // some bits of it
+        let h = (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize;
+        h & (self.table.len() - 1)
+    }
+
+    /// The position of the name with that word which `is` it.
+    #[inline]
+    fn find(&self, word: u64, is: impl Fn(usize) -> bool) -> Option<usize> {
+        if self.table.is_empty() {
+            return (self.words.iter().enumerate())
+                .find(|(i, w)| **w == word && is(*i))
+                .map(|(i, _)| i);
+        }
+        let mut at = self.start(word);
+        loop {
+            let i = (self.table[at] as usize).checked_sub(1)?;
+            if self.words[i] == word && is(i) {
+                return Some(i);
+            }
+            at = (at + 1) & (self.table.len() - 1);
+        }
+    }
+
+    /// The next name of the list has this word.
+    fn add(&mut self, word: u64) {
+        self.words.push(word);
+        let n = self.words.len();
+        if n <= Self::FEW {
+            return;
+        }
+        let from = if n * 2 > self.table.len() {
+            self.table = vec![0; (n * 4).next_power_of_two()];
+            0
+        } else {
+            n - 1
+        };
+        for i in from..n {
+            let mut at = self.start(self.words[i]);
+            while self.table[at] != 0 {
+                at = (at + 1) & (self.table.len() - 1);
+            }
+            #[allow(clippy::cast_possible_truncation)] // a few thousand variables
+            {
+                self.table[at] = i as u32 + 1;
+            }
+        }
+    }
+}
+
 /// A file's [`FileEnv`], shared by the compilers of its functions. (The empty
 /// one, which a compiler starts with, is one for all.)
 #[derive(Clone)]
@@ -258,8 +320,11 @@ pub(crate) struct OfFile(std::rc::Rc<FileEnv>);
 impl Default for OfFile {
     fn default() -> Self {
         thread_local! {
-            static NONE: OfFile =
-                OfFile(php_memlimit::persistent(|| std::rc::Rc::new(FileEnv::default())));
+            // (The thread's, whatever is compiled first: a script that is kept
+            // is given up with all its memory.)
+            static NONE: OfFile = OfFile(php_memlimit::lasting(|| {
+                php_memlimit::persistent(|| std::rc::Rc::new(FileEnv::default()))
+            }));
         }
         NONE.with(Clone::clone)
     }
@@ -354,8 +419,8 @@ pub struct ZendCompile {
     pub literals: Vec<Value>,
     /// `vars`.
     pub vars: Vec<ZStr>,
-    /// A word of each of `vars`' names ([`name_word`]).
-    var_words: Vec<u64>,
+    /// Where in `vars` a name is ([`ZendCompile::lookup_cv`]).
+    var_places: Places,
     /// `T`.
     pub t: u32,
     /// `CG(zend_lineno)`.
@@ -385,7 +450,7 @@ pub struct ZendCompile {
     /// The functions declared at the top level, bound at compile time
     /// (`CG(function_table)` as `zend_compile_func_decl` fills it for a
     /// top-level declaration): each one's lower-case name and op array.
-    pub functions: Vec<(ZStr, ZendCompile)>,
+    pub functions: Vec<(ZStr, Box<ZendCompile>)>,
     /// The lower-case names and parameter counts of every function the
     /// file declares at its top level (bound before its code runs, so a
     /// call that reaches one before its compilation is done is made by
@@ -475,8 +540,6 @@ pub struct ZendCompile {
     /// array writes `$http_response_header` (or takes it as a parameter),
     /// later reads of `$http_response_header` do not raise the deprecation.
     http_response_header_assigned: bool,
-    /// The compiled variables by name ([`ZendCompile::lookup_cv`]).
-    var_index: rustc_hash::FxHashMap<Vec<u8>, u32>,
     /// `ZEND_ACC_GENERATOR`: its `RETURN`s become `ZEND_GENERATOR_RETURN`
     /// (`pass_two`).
     pub is_generator: bool,
@@ -1547,28 +1610,14 @@ impl ZendCompile {
     /// new.
     #[allow(clippy::cast_possible_truncation)] // a few thousand variables at most
     fn lookup_cv(&mut self, name: &[u8]) -> u32 {
-        // Most functions have a few variables: their names are looked
-        // through by a word of each, a map takes over past 64 of them (a
-        // large function must not take time by the square of them).
         let word = name_word(name);
-        let known = if self.vars.len() <= 64 {
-            (self.var_words.iter().zip(&self.vars))
-                .position(|(w, v)| *w == word && v.as_bytes() == name)
-        } else {
-            if self.var_index.len() != self.vars.len() {
-                self.var_index = (self.vars.iter().enumerate())
-                    .map(|(i, v)| (v.as_bytes().to_vec(), i as u32))
-                    .collect();
-            }
-            self.var_index.get(name).map(|&i| i as usize)
-        };
+        let known = self
+            .var_places
+            .find(word, |i| self.vars[i].as_bytes() == name);
         let i = known.unwrap_or_else(|| {
             let i = self.vars.len();
             self.vars.push(ZStr::from(name).into_interned());
-            self.var_words.push(word);
-            if i > 64 {
-                self.var_index.insert(name.to_vec(), i as u32);
-            }
+            self.var_places.add(word);
             i
         });
         ex_num_to_var(i as u32)
@@ -3895,7 +3944,12 @@ impl ZendCompile {
         let fcc = std::mem::take(&mut self.fcc);
         let partial = args.is_partial();
         let cc = fcc || partial;
-        let Some(info) = self.file.internal.as_ref().and_then(|f| (f.0)(lc.as_bytes())) else {
+        let Some(info) = self
+            .file
+            .internal
+            .as_ref()
+            .and_then(|f| (f.0)(lc.as_bytes()))
+        else {
             // Not known at compile time (declared at run time, by an
             // included file or `declare` of another unit): by name
             // (`ZEND_INIT_FCALL_BY_NAME`).
@@ -4001,7 +4055,10 @@ impl ZendCompile {
         }
         // `zend_try_compile_special_func_ex` (`chr()` and `ord()` only
         // for `BP_VAR_R`).
-        if !named && !cc && !self.file.no_builtins && (!fa || !matches!(lc.as_bytes(), b"chr" | b"ord"))
+        if !named
+            && !cc
+            && !self.file.no_builtins
+            && (!fa || !matches!(lc.as_bytes(), b"chr" | b"ord"))
         {
             if let Some(r) = self.try_compile_special_func(lc.as_bytes(), args) {
                 return r;
@@ -6391,7 +6448,7 @@ impl ZendCompile {
         uses: &[(Vec<u8>, bool, bool)],
         name: &ZStr,
         ast: LambdaAst<'_>,
-    ) -> R<ZendCompile> {
+    ) -> R<Box<ZendCompile>> {
         // `ZEND_BIND_REF`, `ZEND_BIND_IMPLICIT`, `ZEND_BIND_EXPLICIT`.
         const BIND_REF: u32 = 1;
         const BIND_IMPLICIT: u32 = 2;
@@ -6435,7 +6492,7 @@ impl ZendCompile {
             Some(t) => Some(ret_type_of(t).ok_or_else(|| unsup())?),
             None => None,
         };
-        let mut f = ZendCompile {
+        let mut f = Box::new(ZendCompile {
             ns: self.ns.clone(),
             file: self.file.clone(),
             ticks: self.ticks,
@@ -6460,7 +6517,8 @@ impl ZendCompile {
             class_lc: self.class_lc.clone(),
             class_name: self.class_name.clone(),
             ..ZendCompile::default()
-        };
+        });
+        f.make_room();
         f.is_generator = is_generator;
         f.returns_ref = by_ref;
         // `CG(zend_lineno) = decl->start_lineno`: the parameters' ops and
@@ -6538,14 +6596,14 @@ impl ZendCompile {
         } else {
             (
                 b"",
-                self.file.filename
+                self.file
+                    .filename
                     .as_ref()
                     .map_or(b"".as_slice(), ZStr::as_bytes),
                 false,
             )
         };
-        let line = line.to_string();
-        let mut s = Vec::with_capacity(16 + scope.len() + name.len() + line.len());
+        let mut s = Vec::with_capacity(26 + scope.len() + name.len());
         s.extend_from_slice(b"{closure:");
         if !scope.is_empty() {
             s.extend_from_slice(scope);
@@ -6556,7 +6614,7 @@ impl ZendCompile {
             s.extend_from_slice(b"()");
         }
         s.push(b':');
-        s.extend_from_slice(line.as_bytes());
+        s.extend_from_slice(decimal(line, &mut [0; 10]));
         s.push(b'}');
         ZStr::from(s)
     }
@@ -7772,7 +7830,8 @@ impl ZendCompile {
             .iter()
             .all(|a| matches!(a.kind, ArgKind::Positional(_)));
         let flf = if plain && !cc && !self.in_jmp_frameless_branch {
-            self.file.internal
+            self.file
+                .internal
                 .as_ref()
                 .and_then(|f| (f.0)(&short))
                 .and_then(|info| frameless_offset(&short, &info, args.args.len() as u32))
@@ -8022,7 +8081,7 @@ impl ZendCompile {
                 d.span.line,
             ));
         }
-        let mut f = ZendCompile {
+        let mut f = Box::new(ZendCompile {
             ns: self.ns.clone(),
             file: self.file.clone(),
             ticks: self.ticks,
@@ -8036,8 +8095,9 @@ impl ZendCompile {
             fn_idx_base: self.fn_idx_base + self.record.functions.len(),
             class_idx_base: self.class_idx_base + self.record.classes.len(),
             ..ZendCompile::default()
-        };
+        });
         // The functions declared before it are known in its body too.
+        f.make_room();
         f.functions = std::mem::take(&mut self.functions);
         f.is_generator = d.is_generator;
         f.call_notice = self.has_call_attribute(&d.attributes);
@@ -8105,25 +8165,36 @@ impl ZendCompile {
     }
 
     /// A compiler of code of the file `file` is for.
-    pub(crate) fn of_file(file: OfFile) -> ZendCompile {
-        ZendCompile {
-            file,
-            ..ZendCompile::default()
-        }
+    pub(crate) fn of_file(file: OfFile) -> Box<ZendCompile> {
+        let mut c = Box::<ZendCompile>::default();
+        c.file = file;
+        c
+    }
+
+    /// Room for the ops, literals and variables most code has, made at once
+    /// rather than as the lists grow.
+    pub(crate) fn make_room(&mut self) {
+        self.ops.reserve_exact(16);
+        self.literals.reserve_exact(8);
+        self.vars.reserve_exact(8);
+        self.var_places.words.reserve_exact(8);
     }
 
     /// Compiles a function declaration's body, merging its nested records into
     /// `self.record` and returning the compiled child without pushing it onto
     /// `self.functions` yet (lets standalone nested-function compilation assign
     /// `idx` after nested declarations take their slots).
-    pub(crate) fn compile_func_decl_body(&mut self, d: &php_parser::ast::FunctionDecl) -> R<ZendCompile> {
+    pub(crate) fn compile_func_decl_body(
+        &mut self,
+        d: &php_parser::ast::FunctionDecl,
+    ) -> R<Box<ZendCompile>> {
         let return_type = match &d.return_type {
             Some(_) if d.is_generator => None,
             Some(t) => Some(ret_type_of(t).ok_or_else(|| unsup())?),
             None => None,
         };
         let name = self.ns.prefix_with_ns(&d.name.name);
-        let mut f = ZendCompile {
+        let mut f = Box::new(ZendCompile {
             ns: self.ns.clone(),
             file: self.file.clone(),
             ticks: self.ticks,
@@ -8135,7 +8206,8 @@ impl ZendCompile {
             fn_idx_base: self.fn_idx_base + self.record.functions.len(),
             class_idx_base: self.class_idx_base + self.record.classes.len(),
             ..ZendCompile::default()
-        };
+        });
+        f.make_room();
         f.functions = std::mem::take(&mut self.functions);
         f.is_generator = d.is_generator;
         f.call_notice = self.has_call_attribute(&d.attributes);
@@ -8335,7 +8407,7 @@ impl ZendCompile {
         &self,
         class_lc: &[u8],
         m: &php_parser::ast::MethodDecl,
-    ) -> R<ZendCompile> {
+    ) -> R<Box<ZendCompile>> {
         if self.class_name.is_none() {
             return Err(unsup());
         }
@@ -8357,7 +8429,7 @@ impl ZendCompile {
             None => None,
         };
         let is_static = m.modifiers.contains(php_parser::ast::Modifiers::STATIC);
-        let mut f = ZendCompile {
+        let mut f = Box::new(ZendCompile {
             ns: self.ns.clone(),
             file: self.file.clone(),
             ticks: self.ticks,
@@ -8385,7 +8457,7 @@ impl ZendCompile {
                     .map(|i| ZStr::from(&n[..i]))
             }),
             ..ZendCompile::default()
-        };
+        });
         f.is_generator = m.is_generator;
         f.returns_ref = m.by_ref;
         if f.is_generator {
@@ -12229,7 +12301,9 @@ impl ZendCompile {
         line: u32,
     ) -> R<()> {
         let simple_cv = |e: &Expr| match &e.kind {
-            ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => Some(Box::from(&n.name[..])),
+            ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
+                Some(Box::from(&n.name[..]))
+            }
             _ => None,
         };
         // A value that is not a plain variable is fetched into a `VAR` and
@@ -12685,13 +12759,7 @@ impl ZendCompile {
         class_decl: Option<ClassDeclLookup>,
         class_const: Option<ClassConstLookup>,
     ) -> R<ZendCompile> {
-        let env = Self::env(
-            internal,
-            ct_constants,
-            filename,
-            class_decl,
-            class_const,
-        );
+        let env = Self::env(internal, ct_constants, filename, class_decl, class_const);
         Self::compile_script_env(stmts, env)
     }
 
@@ -12868,7 +12936,8 @@ impl ZendCompile {
                 let before = self.record.classes.len();
                 let r = self.compile_stmt(s);
                 self.ticks = ticks;
-                if r.is_ok() && self.file.class_decl.is_none() && self.record.classes.len() > before {
+                if r.is_ok() && self.file.class_decl.is_none() && self.record.classes.len() > before
+                {
                     // Standalone mode: top-level classes are not nested, so
                     // `hoisted_class_indices` can select every early-bindable
                     // one (`!record.nested && can_early_bind(decl)`).
@@ -13414,10 +13483,13 @@ impl NsCtx {
         );
         match kind {
             UseKind::Class => {
-                self.imports.to_mut().push((short.to_ascii_lowercase(), name));
+                self.imports
+                    .to_mut()
+                    .push((short.to_ascii_lowercase(), name));
             }
             UseKind::Function => {
-                self.imports_function.to_mut()
+                self.imports_function
+                    .to_mut()
                     .push((short.to_ascii_lowercase(), name));
             }
             UseKind::Const => {
@@ -15233,20 +15305,39 @@ enum LambdaAst<'a> {
     Arrow(&'a php_parser::ast::ArrowFn),
 }
 
+/// The digits of `n`, written into `digits`.
+pub(crate) fn decimal(mut n: u32, digits: &mut [u8; 10]) -> &[u8] {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        #[allow(clippy::cast_possible_truncation)] // a digit
+        {
+            digits[at] = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 {
+            return &digits[at..];
+        }
+    }
+}
+
 /// The key under which a closure's compiled body is kept among a
-/// compiler's functions: its declaration's index (never a function's name).
+/// compiler's functions: its declaration's index behind a NUL (never a
+/// function's name; short enough for a string without a block).
 #[must_use]
 pub fn closure_key(idx: u32) -> ZStr {
-    ZStr::from(format!("\0closure#{idx}"))
+    let [a, b, c, d] = idx.to_le_bytes();
+    ZStr::from(&[0, a, b, c, d][..])
 }
 
 /// The declaration index of a [`closure_key`], `None` for a function's
 /// name.
 #[must_use]
 pub fn closure_key_index(key: &ZStr) -> Option<u32> {
-    key.as_bytes()
-        .strip_prefix(b"\0closure#")
-        .and_then(|d| std::str::from_utf8(d).ok()?.parse().ok())
+    match *key.as_bytes() {
+        [0, a, b, c, d] => Some(u32::from_le_bytes([a, b, c, d])),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -15447,6 +15538,28 @@ mod tests {
         let p = php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default())
             .expect("parses");
         ZendCompile::compile_script(&p.statements)
+    }
+
+    #[test]
+    fn names_are_found_where_they_were_put() {
+        let names: Vec<String> = (0..300)
+            .map(|i| match i % 3 {
+                0 => format!("v{i}"),
+                1 => format!("a_long_name_{i}_that_ends_alike"),
+                _ => "x".repeat(i),
+            })
+            .collect();
+        let mut places = Places::default();
+        for (n, name) in names.iter().enumerate() {
+            let find = |places: &Places, name: &str| {
+                places.find(name_word(name.as_bytes()), |i| names[i] == name)
+            };
+            assert_eq!(find(&places, name), None);
+            places.add(name_word(name.as_bytes()));
+            for (i, name) in names[..=n].iter().enumerate().step_by(7) {
+                assert_eq!(find(&places, name), Some(i));
+            }
+        }
     }
 
     /// Compiles `src` to C's ops and runs them, returning the script's

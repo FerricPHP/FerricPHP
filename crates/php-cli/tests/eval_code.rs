@@ -55,6 +55,66 @@ fn use_and_const() {
     assert_eq!(php(&["-r", code]), line.repeat(4));
 }
 
+/// The variables around an eval: what it took over is given back, whatever
+/// ran inside it, and the rest is as it was.
+#[test]
+fn variables() {
+    as_php("variables");
+}
+
+/// A member declared twice is found, however many there are.
+#[test]
+fn a_member_declared_twice() {
+    for n in [1, 7, 8, 9, 20] {
+        for (member, again, what) in [
+            ("function m#() {}", "function M0() {}", "redeclare C::M0()"),
+            ("public $m#;", "public $m0;", "redeclare C::$m0"),
+            (
+                "const m# = 1;",
+                "const m0 = 2;",
+                "redefine class constant C::m0",
+            ),
+        ] {
+            let many: String = (0..n)
+                .map(|i| member.replace('#', &i.to_string()))
+                .collect();
+            let out = php(&["-r", &format!("eval('class C {{ {many} {again} }}');")]);
+            assert!(out.contains(&format!("Cannot {what}")), "{n}: {out}");
+            let out = php(&["-r", &format!("eval('class C {{ {many} }}'); echo 'fine';")]);
+            assert_eq!(out, "fine", "{n} {member}");
+        }
+    }
+}
+
+/// What is wrong with a `use` or a `const` statement stops the compile.
+#[test]
+fn names_that_cannot_be_used() {
+    for (code, message) in [
+        (
+            r"use A\B; use C\B;",
+            r"Cannot use C\B as B because the name is already in use",
+        ),
+        (
+            r"use A\{B, C as B};",
+            r"Cannot use A\C as B because the name is already in use",
+        ),
+        (
+            "use A as self;",
+            "Cannot use A as self because 'self' is a special class name",
+        ),
+        ("const null = 1;", "Cannot redeclare constant 'null'"),
+        (
+            r"use const X\Y; const Y = 2;",
+            "Cannot declare const Y because the name is already in use",
+        ),
+    ] {
+        let out = php(&["-r", &format!("eval(\"{code}\"); echo 'not reached';")]);
+        let message = format!("\nFatal error: {message} in ");
+        assert!(out.contains(&message), "{code}: {out}");
+        assert!(!out.contains("not reached"), "{code}: {out}");
+    }
+}
+
 /// The same code again, while its variables, its class, the functions,
 /// constants and classes it names and the settings change.
 #[test]

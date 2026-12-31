@@ -1934,7 +1934,7 @@ impl Vm {
         let display = object::display_name(&name);
         // Messages formatted with `%pS` print the whole name, including the
         // NUL-separated suffix of an anonymous class.
-        let full = name.to_string_lossy();
+        let full = php_runtime::message::text(name.as_bytes());
         let line = decl.line_start;
         // Parent.
         let parent = match &decl.parent {

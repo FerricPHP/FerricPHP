@@ -628,7 +628,7 @@ fn stack_policies() {
                 stack: StackPolicy::CurrentThread,
                 ..ParseOptions::default()
             };
-            let current = php_parser::parse(src.as_bytes(), &opts).map_err(|e| e.message);
+            let current = php_parser::parse(src.as_bytes(), &opts).map_err(|e| e.message.clone());
             let opts = ParseOptions {
                 stack: StackPolicy::Spawn(64 * 1024 * 1024),
                 ..ParseOptions::default()

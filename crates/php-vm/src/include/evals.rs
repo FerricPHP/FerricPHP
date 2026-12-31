@@ -434,12 +434,15 @@ mod tests {
         n
     }
 
-    /// Only code that declares closures and nothing else is kept, past the
-    /// request too, and it is found again.
+    /// Only code that declares closures and nothing else is kept, when it is
+    /// evaluated a second time, past the request too, and it is found again.
     #[test]
     fn what_is_kept() {
         let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
-        assert_eq!(kept_after(&mut vm, "<?php eval('return 1;');"), 0);
+        assert_eq!(
+            kept_after(&mut vm, "<?php eval('return 1;'); eval('return 1;');"),
+            0
+        );
         assert_eq!(kept_after(&mut vm, "<?php eval('function f() {}');"), 0);
         assert_eq!(
             kept_after(&mut vm, "<?php eval('class A {} return function () {};');"),
@@ -448,24 +451,24 @@ mod tests {
         assert_eq!(
             kept_after(
                 &mut vm,
-                "<?php eval('static $n = 0; return function () {};');"
+                "<?php foreach ([1, 2] as $_) eval('static $n = 0; return function () {};');"
             ),
             0
         );
         assert_eq!(
             kept_after(
                 &mut vm,
-                "<?php eval('$x = (integer) 1; return fn () => 1;');"
+                "<?php foreach ([1, 2] as $_) eval('$x = (integer) 1; return fn () => 1;');"
             ),
             0,
             "a compile warning"
         );
-        let two = "<?php foreach ([1, 2, 1] as $n) { eval(\"return fn () => $n;\"); }";
+        let two = "<?php foreach ([1, 2, 3, 2, 1] as $n) { eval(\"return fn () => $n;\"); }";
         assert_eq!(kept_after(&mut vm, two), 2);
-        assert_eq!(kept_after(&mut vm, two), 2);
+        assert_eq!(kept_after(&mut vm, two), 3, "3 seen again");
         let name = crate::ZStr::from("main.php(1) : eval()'d code");
         assert!(vm.kept_eval(b"return fn () => 1;", &name).is_some());
-        assert!(vm.kept_eval(b"return fn () => 3;", &name).is_none());
+        assert!(vm.kept_eval(b"return fn () => 4;", &name).is_none());
         // Compiled with other settings.
         let mut diag = Vec::new();
         let _ = vm.ini.ini_set("zend.assertions", b"0", &mut diag);
@@ -482,7 +485,8 @@ mod tests {
         // (The unit held, so that another one has another address.)
         let same = |a: &Option<Rc<CompiledUnit>>, b: &Option<Rc<CompiledUnit>>| matches!((a, b), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
         let run = |vm: &mut Vm, decls: &str| {
-            let src = format!("<?php {decls} $c = eval('{code}'); $c();");
+            let src =
+                format!("<?php {decls} foreach ([1, 2] as $_) {{ $c = eval('{code}'); $c(); }}");
             vm.run_script(src.as_bytes(), "main.php");
             let name = crate::ZStr::from("main.php(1) : eval()'d code");
             let found = vm.kept_eval(code.as_bytes(), &name);
@@ -533,7 +537,8 @@ mod tests {
         let key = crate::ZStr::from("SOME_INTERNAL");
         vm.constants.insert(key.clone(), php_runtime::Value::Int(1));
         let code = "return fn () => SOME_INTERNAL;";
-        assert_eq!(kept_after(&mut vm, &format!("<?php eval('{code}');")), 1);
+        let twice = format!("<?php foreach ([1, 2] as $_) eval('{code}');");
+        assert_eq!(kept_after(&mut vm, &twice), 1);
         let name = crate::ZStr::from("main.php(1) : eval()'d code");
         assert!(vm.kept_eval(code.as_bytes(), &name).is_some());
         vm.constants.insert(key.clone(), php_runtime::Value::Int(2));

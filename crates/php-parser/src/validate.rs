@@ -85,6 +85,43 @@ impl std::fmt::Display for Lossy<'_> {
     }
 }
 
+/// The names seen so far: a few are compared one by one, more are kept in a
+/// table, sized for the class's members (growing it rehashed).
+struct Seen<K> {
+    few: [Option<K>; 8],
+    len: usize,
+    many: HashSet<K>,
+    expected: usize,
+}
+
+impl<K: Copy + Eq + std::hash::Hash> Seen<K> {
+    fn new(expected: usize) -> Self {
+        Seen {
+            few: [None; 8],
+            len: 0,
+            many: HashSet::default(),
+            expected,
+        }
+    }
+
+    /// Notes `k`: whether it is new.
+    fn insert(&mut self, k: K) -> bool {
+        if let Some(free) = self.few.get_mut(self.len) {
+            *free = Some(k);
+            if self.few[..self.len].contains(&Some(k)) {
+                return false;
+            }
+            self.len += 1;
+            return true;
+        }
+        if self.many.is_empty() {
+            self.many.reserve(self.expected.max(16));
+            self.many.extend(self.few.iter().flatten());
+        }
+        self.many.insert(k)
+    }
+}
+
 /// A name hashed and compared ASCII-case-insensitively (method names).
 #[derive(Clone, Copy)]
 struct Caseless<'a>(&'a [u8]);
@@ -1044,15 +1081,11 @@ impl Validator {
     fn class_members(&mut self, c: &ClassDecl, class_name: &[u8]) -> VResult {
         // Formatted only into an error message.
         let cname = Lossy(class_name);
-        // Sized for the members up front (growing them rehashed), the
-        // method names compared without lower-cased copies.
+        // (The method names compared without lower-cased copies.)
         let n = c.members.len();
-        let mut methods: HashSet<Caseless<'_>> =
-            HashSet::with_capacity_and_hasher(n, rustc_hash::FxBuildHasher);
-        let mut props: HashSet<&[u8]> =
-            HashSet::with_capacity_and_hasher(n, rustc_hash::FxBuildHasher);
-        let mut consts: HashSet<&[u8]> =
-            HashSet::with_capacity_and_hasher(n, rustc_hash::FxBuildHasher);
+        let mut methods: Seen<Caseless<'_>> = Seen::new(n);
+        let mut props: Seen<&[u8]> = Seen::new(n);
+        let mut consts: Seen<&[u8]> = Seen::new(n);
         let in_interface = c.kind == ClassKind::Interface;
         for m in &c.members {
             let line = m.span.line;

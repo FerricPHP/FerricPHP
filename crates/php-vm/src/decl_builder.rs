@@ -378,7 +378,9 @@ fn build_fn_host_inner(
             );
         }
     }
-    let display_name = php_runtime::message::text(host_name(record)).into_owned();
+    // (Interned: calls hold the same string, `declared_name`.)
+    let name = ZStr::from(host_name(record)).into_interned();
+    let display_name = || php_runtime::message::text(host_name(record));
     // Attributes first (`zend_compile_func_decl`). The owner names closures
     // in the attributes' arguments only, and a record is never a method
     // (whose owner is `Class::m()`): a named function's owner is its own
@@ -487,7 +489,8 @@ fn build_fn_host_inner(
                 compiler.warnings.push((
                     8192,
                     format!(
-                        "{display_name}(): Implicitly marking parameter ${} as nullable is deprecated, the explicit nullable type must be used instead",
+                        "{}(): Implicitly marking parameter ${} as nullable is deprecated, the explicit nullable type must be used instead",
+                        display_name(),
                         p.name.as_str_lossy()
                     ),
                     p.span.line,
@@ -545,7 +548,8 @@ fn build_fn_host_inner(
             compiler.warnings.push((
                 8192,
                 format!(
-                    "{display_name}(): Optional parameter ${} declared before required parameter ${later} is implicitly treated as a required parameter",
+                    "{}(): Optional parameter ${} declared before required parameter ${later} is implicitly treated as a required parameter",
+                    display_name(),
                     p.name.as_str_lossy()
                 ),
                 p.span.line,
@@ -626,7 +630,8 @@ fn build_fn_host_inner(
             compiler.warnings.push((
                 8192,
                 format!(
-                    "{display_name}(): Returning by reference from a void function is deprecated"
+                    "{}(): Returning by reference from a void function is deprecated",
+                    display_name()
                 ),
                 line_start,
             ));
@@ -676,10 +681,7 @@ fn build_fn_host_inner(
     }
     // (`__FUNCTION__` and `__METHOD__` are the function's name, a
     // closure's too.)
-    let own_name = || {
-        let n = ZStr::from(host_name(record));
-        (n.clone(), n)
-    };
+    let own_name = || (name.clone(), name.clone());
     let static_vars = match node {
         FnAst::Func(f) => collect_static_vars(&f.body, compiler, own_name()),
         FnAst::Closure(c) => collect_static_vars(&c.body, compiler, own_name()),
@@ -691,8 +693,7 @@ fn build_fn_host_inner(
     let mut cv_names: Vec<ZStr> = params.iter().map(|p| p.name.clone()).collect();
     cv_names.extend(uses.iter().map(|u| u.name.clone()));
     Ok(Rc::new(UserFunction {
-        // (Interned: calls hold the same string, `declared_name`.)
-        name: ZStr::from(host_name(record)).into_interned(),
+        name,
         params: params.into(),
         required,
         return_type: return_type.map(crate::few::One::new),
@@ -1397,6 +1398,9 @@ pub(crate) fn build_decls(
         };
         compiler.warnings.push((level, w.message.clone(), w.line));
     }
+    if let Some(node) = lone_closure(program, recorder) {
+        return build_lone_closure(program, recorder, &node, compiler);
+    }
     let mut walker = DeclWalker::new(recorder, &mut compiler);
     for st in &program.statements {
         walker.visit_stmt(st);
@@ -1471,6 +1475,88 @@ pub(crate) fn build_decls(
         classes,
         warnings,
         main_num_statics,
+    })
+}
+
+/// The closure that is all a program declares, when it is what a statement
+/// of it returns or assigns and nothing says what names mean: found without a
+/// walk.
+fn lone_closure<'a>(program: &'a ast::Program, recorder: &DeclRecorder) -> Option<FnAst<'a>> {
+    let [record] = &recorder.functions[..] else {
+        return None;
+    };
+    if !(record.nested
+        && recorder.classes.is_empty()
+        && recorder.const_attributes.is_empty()
+        && recorder.warnings.is_empty()
+        && program.warnings.is_empty())
+    {
+        return None;
+    }
+    // (What names mean, and what is wrong with them, is for the walk.)
+    let names = |s: &ast::Stmt| {
+        matches!(
+            s.kind,
+            ast::StmtKind::Namespace { .. }
+                | ast::StmtKind::Use { .. }
+                | ast::StmtKind::GroupUse { .. }
+                | ast::StmtKind::Const { .. }
+        )
+    };
+    if program.statements.iter().any(names) {
+        return None;
+    }
+    program.statements.iter().find_map(|s| {
+        let e = match &s.kind {
+            ast::StmtKind::Return(Some(e)) | ast::StmtKind::Expr(e) => e,
+            _ => return None,
+        };
+        let e = match &e.kind {
+            ast::ExprKind::Assign { value, .. } => value,
+            _ => e,
+        };
+        match &e.kind {
+            ast::ExprKind::Closure(c) if c.span.start == record.start => Some(FnAst::Closure(c)),
+            ast::ExprKind::ArrowFn(a) if a.span.start == record.start => Some(FnAst::Arrow(a)),
+            _ => None,
+        }
+    })
+}
+
+/// [`build_decls`] of a program whose one declaration is the closure `node`.
+fn build_lone_closure(
+    program: &ast::Program,
+    recorder: &DeclRecorder,
+    node: &FnAst<'_>,
+    mut compiler: DeclMeta,
+) -> CResult<BuiltDecls> {
+    let own = Rc::new(DeclTable::default());
+    let class_name = compiler.current_class().map(|c| c.name.clone());
+    compiler.in_closure_op_array = true;
+    let record = &recorder.functions[0];
+    let host = build_fn_host(
+        record,
+        node,
+        own.clone(),
+        class_name.as_ref(),
+        &mut compiler,
+    )?;
+    compiler.in_closure_op_array = false;
+    let table = place_table(recorder, std::slice::from_ref(&host), &[], &[]);
+    let warnings = std::mem::take(&mut compiler.warnings);
+    let main_statics = collect_static_vars(
+        &program.statements,
+        &mut compiler,
+        (ZStr::empty(), ZStr::empty()),
+    );
+    Ok(BuiltDecls {
+        table,
+        hoisted_functions: Vec::new(),
+        hoisted_classes: Vec::new(),
+        functions: vec![BuiltFn { host, own }],
+        classes: Vec::new(),
+        warnings,
+        main_num_statics: u32::try_from(main_statics.len()).unwrap_or(u32::MAX),
     })
 }
 
