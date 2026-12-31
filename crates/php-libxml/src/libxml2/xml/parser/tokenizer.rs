@@ -420,6 +420,30 @@ impl XmlTokenizer {
         self.halted = true;
     }
 
+    /// The document's text with the byte offset, line and column the next
+    /// token starts at, when the tokenizer has nothing of its own to say
+    /// about that token: it reads the document itself, whole and as UTF-8.
+    pub(crate) fn direct_input(&self) -> Option<(&[u8], usize, usize, usize)> {
+        if self.halted
+            || self.push_back.is_some()
+            || self.split_chars_at.is_some()
+            || !self.errors.is_empty()
+            || self.input.depth() != 1
+            || self.input.is_latin1()
+        {
+            return None;
+        }
+        let input = self.input.current_ref();
+        let (line, col, pos) = input.pos();
+        Some((input.raw_range(0, input.len()), pos, line, col))
+    }
+
+    /// Goes on from byte offset `pos`, at `line` and `col`, everything before
+    /// it having been read (see [`Self::direct_input`]).
+    pub(crate) fn direct_done(&mut self, pos: usize, line: usize, col: usize) {
+        self.input.current().set_diagnostic_position(pos, line, col);
+    }
+
     /// Whether the parser was halted (see [`Self::halt_in_content`]).
     pub(crate) const fn halted(&self) -> bool {
         self.halted

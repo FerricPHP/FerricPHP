@@ -85,6 +85,8 @@ use crate::libxml2::xml::parser::input::{InputBuffer, InputStack};
 use crate::libxml2::xml::parser::tokenizer::{XmlText, XmlToken, XmlTokenizer};
 use crate::libxml2::xml::sax::dispatch::SaxDispatcher;
 use core::ptr;
+
+mod direct;
 use std::os::raw::{c_char, c_int, c_uint, c_ulong, c_void};
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -4835,6 +4837,7 @@ impl XmlParser {
             if self.element_depth_exceeded() {
                 continue;
             }
+            self.direct_content(&mut stack, &mut cur);
             // libxml2 2.9.14 decodes text only in xmlParseContent.
             self.tokenizer.set_in_content(true);
             let next = self.tokenizer.next_token_raw();
@@ -8540,8 +8543,38 @@ impl XmlParser {
                 return;
             }
         }
+        let last = |ctxt: *mut _xmlParserCtxt| unsafe {
+            (*ctxt).node.as_ref().map_or(ptr::null_mut(), |n| n.last)
+        };
+        let before = last(self.ctxt);
         self.sax_characters_parts(ch, len);
+        let made = last(self.ctxt);
+        if made != before {
+            self.place_text(made);
+        }
         self.mark_space_significant();
+    }
+
+    /// Gives the text node just made from the token just read its line, which
+    /// is not that of the token's end (see [`direct::first_part_line`]).
+    fn place_text(&self, node: *mut _xmlNode) {
+        let input = self.tokenizer.input();
+        if input.depth() != 1 {
+            return;
+        }
+        let (end_line, _, end) = input.current_pos();
+        let run = input.base_input_range(self.tokenizer.last_token_start().min(end), end);
+        let lines = run.iter().filter(|b| **b == b'\n').count();
+        if lines == 0 {
+            return;
+        }
+        let line = direct::first_part_line(run, end_line.saturating_sub(lines));
+        // SAFETY: the node was made by the callback that just returned.
+        unsafe {
+            if (*node).type_ == XML_TEXT_NODE as c_int && (*node).line != 0 && (*node).line != u16::MAX {
+                (*node).line = u16::try_from(line).unwrap_or(u16::MAX);
+            }
+        }
     }
 
     /// Upstream `xmlCharacters`'s `checkBlanks`:

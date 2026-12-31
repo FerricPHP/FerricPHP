@@ -107,14 +107,27 @@ const DICT_INIT_SIZE: usize = 64;
 struct DictEntry {
     /// Reference count. 0 means the entry is unused/freed.
     ref_count: usize,
-    /// The string data (owned, allocated via xmlMalloc).
-    /// Stored as a null-terminated byte slice.
+    /// The string, NUL-terminated, in one of the dictionary's [`Pool`]s.
     data: *mut u8,
     /// Length of the string (excluding null terminator).
     len: usize,
     /// Hash of the string.
     hash: u64,
 }
+
+/// A block of interned strings, one after the other (dict.c `xmlDictStrings`).
+#[derive(Debug)]
+struct Pool {
+    /// The block, from `xmlMalloc`.
+    start: *mut u8,
+    /// Its size.
+    size: usize,
+    /// How much of it is taken.
+    used: usize,
+}
+
+/// The size of a dictionary's first [`Pool`] (dict.c `MIN_POOL_SIZE`).
+const MIN_POOL_SIZE: usize = 1000;
 
 /// Simple FNV-1a hasher for consistent hashing across platforms.
 /// This is NOT cryptographically secure; it is for hash table performance.
@@ -154,6 +167,8 @@ pub struct Dict {
     table: DictTable,
     /// The entries array.
     entries: Vec<DictEntry>,
+    /// The strings of the entries, the block in use last.
+    pools: Vec<Pool>,
     /// Number of active (non-zero refcount) entries.
     active_count: usize,
     /// Maximum number of entries allowed (0 = no limit).
@@ -314,6 +329,7 @@ pub fn dict_create() -> *mut Dict {
     let dict = Box::new(Dict {
         table: DictTable::new(),
         entries: Vec::with_capacity(DICT_INIT_SIZE),
+        pools: Vec::new(),
         active_count: 0,
         limit: 0,
         parent: None,
@@ -401,14 +417,10 @@ pub unsafe fn dict_lookup(dict: *mut Dict, name: *const xmlChar, len: c_int) -> 
     }
 
     // Add new entry
-    let data_copy = allocator::xmlMallocImpl(s_len + 1) as *mut u8;
-    if data_copy.is_null() {
+    let Some(data_copy) = dict_ref.add_string(unsafe { core::slice::from_raw_parts(name, s_len) })
+    else {
         return ptr::null();
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(name, data_copy, s_len);
-        *data_copy.add(s_len) = 0;
-    }
+    };
 
     let entry_idx = dict_ref.entries.len();
     dict_ref.entries.push(DictEntry {
@@ -434,11 +446,9 @@ pub unsafe fn dict_lookup(dict: *mut Dict, name: *const xmlChar, len: c_int) -> 
 ///
 /// # UPSTREAM-PARITY
 ///
-/// Upstream `xmlDictOwns` checks whether `str` points inside the dict's
-/// string pool; this scans the entry data pointers, which IS the pool. The
-/// scan runs on the SHARED dict memory, so it is cross-DSO coherent
-/// (R-000177): a dict interned through libxml2.so.16 is recognized by
-/// libxslt.so.1's teardown paths, which must not free interned strings.
+/// Whether `s` points into one of the dictionary's string blocks, as
+/// upstream's `xmlDictOwns` asks. Freeing a tree asks it for every name, so
+/// it must not depend on how many names there are.
 ///
 /// # SAFETY
 ///
@@ -451,10 +461,11 @@ pub unsafe fn dict_owns(dict: *mut Dict, s: *const xmlChar) -> bool {
     let mut cur = dict;
     while !cur.is_null() {
         let d = unsafe { &*cur };
-        for e in &d.entries {
-            if std::ptr::eq(e.data, s) {
-                return true;
-            }
+        if d.pools
+            .iter()
+            .any(|p| (s as usize).wrapping_sub(p.start as usize) < p.size)
+        {
+            return true;
         }
         cur = match &d.parent {
             Some(p) => p.ptr,
@@ -492,11 +503,8 @@ pub unsafe fn dict_free(dict: *mut Dict) {
         // In a more complete implementation, we'd walk the entries and
         // decrement parent refcounts.
     } else {
-        // Free all entry data
-        for entry in dict_ref.entries.iter() {
-            if !entry.data.is_null() && entry.ref_count > 0 {
-                allocator::xmlFreeImpl(entry.data as *mut c_void);
-            }
+        for pool in &dict_ref.pools {
+            allocator::xmlFreeImpl(pool.start as *mut c_void);
         }
     }
 
@@ -534,6 +542,39 @@ pub fn dict_set_limit(dict: *mut Dict, limit: usize) -> usize {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 impl Dict {
+    /// Copies `s` into the current block with a NUL after it (dict.c
+    /// `xmlDictAddString`): a full block is followed by one four times its
+    /// size. `None` when out of memory.
+    fn add_string(&mut self, s: &[u8]) -> Option<*mut u8> {
+        let need = s.len() + 1;
+        if self.pools.last().is_none_or(|p| p.size - p.used < need) {
+            let size = self
+                .pools
+                .last()
+                .map_or(MIN_POOL_SIZE, |p| p.size.saturating_mul(4))
+                .max(need.saturating_mul(4));
+            let start = allocator::xmlMallocImpl(size).cast::<u8>();
+            if start.is_null() {
+                return None;
+            }
+            self.pools.push(Pool {
+                start,
+                size,
+                used: 0,
+            });
+        }
+        let pool = self.pools.last_mut()?;
+        // SAFETY: the block has `need` bytes left after `used`.
+        let at = unsafe {
+            let at = pool.start.add(pool.used);
+            ptr::copy_nonoverlapping(s.as_ptr(), at, s.len());
+            *at.add(s.len()) = 0;
+            at
+        };
+        pool.used += need;
+        Some(at)
+    }
+
     /// Find an entry by hash and content.
     fn find_entry(&self, hash: u64, name: *const xmlChar, len: usize) -> Option<usize> {
         // SAFETY: name must be valid for len bytes.

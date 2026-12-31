@@ -934,16 +934,11 @@ pub unsafe fn free_node(node: *mut _xmlNode) {
     // Node_isDefaultNamespace was the trigger). The only non-dict node names the
     // candidate attaches are these statics, so pointer-equality guards fully
     // close the leak/double-free.
-    if !n.name.is_null() && !crate::libxml2::abi::exports_hash::dict_owns_str(dict, n.name) {
-        let sentinels = [
-            crate::libxml2::abi::data_globals::xmlStringText.as_ptr() as *const c_void,
-            crate::libxml2::abi::data_globals::xmlStringTextNoenc.as_ptr() as *const c_void,
-            crate::libxml2::abi::data_globals::xmlStringComment.as_ptr() as *const c_void,
-        ];
-        let is_sentinel = sentinels.iter().any(|&p| p == n.name as *const c_void);
-        if !is_sentinel {
-            allocator::xmlFreeImpl(n.name as *mut c_void);
-        }
+    if !n.name.is_null()
+        && !is_static_node_name(n.name)
+        && !crate::libxml2::abi::exports_hash::dict_owns_str(dict, n.name)
+    {
+        allocator::xmlFreeImpl(n.name as *mut c_void);
     }
 
     // Free content (for text/CDATA nodes). Compact text content lives inside
@@ -1394,7 +1389,11 @@ unsafe fn copy_prop_list(prop: *const _xmlAttr) -> *mut _xmlAttr {
         }
         unsafe {
             (*new_cur).type_ = c.type_;
-            (*new_cur).name = dup_xml_str(c.name);
+            (*new_cur).name = if is_static_node_name(c.name) {
+                c.name
+            } else {
+                dup_xml_str(c.name)
+            };
             (*new_cur).ns = c.ns;
             (*new_cur).atype = c.atype;
 
@@ -1726,24 +1725,34 @@ pub unsafe fn add_sibling(cur: *mut _xmlNode, elem: *mut _xmlNode) -> *mut _xmlN
 ///
 /// - `content` must be a valid null-terminated string or NULL.
 pub unsafe fn new_text(content: *const xmlChar) -> *mut _xmlNode {
+    let content = if content.is_null() {
+        let empty = allocator::xmlMallocImpl(1) as *mut xmlChar;
+        if !empty.is_null() {
+            unsafe { *empty = 0 };
+        }
+        empty
+    } else {
+        dup_xml_str(content)
+    };
+    new_text_eat(content)
+}
+
+/// A text node with `content`, from `xmlMalloc` or NULL, as its own.
+///
+/// # SAFETY
+///
+/// - `content` must be a NUL-terminated string from `xmlMalloc`, or NULL.
+pub(crate) unsafe fn new_text_eat(content: *mut xmlChar) -> *mut _xmlNode {
     let node = allocator::xmlMallocZero(size_of::<_xmlNode>() as usize) as *mut _xmlNode;
     if node.is_null() {
+        allocator::xmlFreeImpl(content as *mut c_void);
         return ptr::null_mut();
     }
 
     unsafe {
         (*node).type_ = XML_TEXT_NODE as c_int;
-        (*node).name = dup_xml_str(b"text\0" as *const u8 as *const xmlChar);
-        (*node).content = if content.is_null() {
-            let empty = allocator::xmlMallocImpl(1) as *mut xmlChar;
-            if !empty.is_null() {
-                *empty = 0;
-            }
-            empty
-        } else {
-            dup_xml_str(content)
-        };
-        (*node).line = 0;
+        (*node).name = crate::libxml2::abi::data_globals::xmlStringText.as_ptr();
+        (*node).content = content;
     }
 
     // UPSTREAM-PARITY (tree.c): the node-registration hook fires after a
@@ -1774,7 +1783,7 @@ pub unsafe fn new_comment(content: *const xmlChar) -> *mut _xmlNode {
 
     unsafe {
         (*node).type_ = XML_COMMENT_NODE as c_int;
-        (*node).name = dup_xml_str(b"comment\0" as *const u8 as *const xmlChar);
+        (*node).name = crate::libxml2::abi::data_globals::xmlStringComment.as_ptr();
         (*node).content = dup_xml_str(content);
         (*node).line = 0;
     }

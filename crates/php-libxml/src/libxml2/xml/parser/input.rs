@@ -284,6 +284,9 @@ pub(crate) enum SourceDecoding {
 ///   parse — every mutation path (`push_bytes`, transcoding, override,
 ///   reparse) first converts to Owned, and the one-call front-ends free
 ///   their context (and therefore the buffer) before returning.
+/// - [`InputBytes::Shared`] — several buffers read the same bytes: the
+///   document a reader parses, and its spare for another parse. One that
+///   changes them takes a copy.
 ///
 /// Reads go through [`Deref`](core::ops::Deref), so `len()`/indexing/slicing
 /// behave like the former `Vec<u8>` field; only the mutation points are
@@ -293,6 +296,7 @@ enum InputBytes {
     Owned(Vec<u8>),
     /// See [`InputBytes`] docs for the lifetime contract.
     Borrowed(&'static [u8]),
+    Shared(std::rc::Rc<Vec<u8>>),
 }
 
 impl core::ops::Deref for InputBytes {
@@ -302,28 +306,36 @@ impl core::ops::Deref for InputBytes {
         match self {
             InputBytes::Owned(v) => v,
             InputBytes::Borrowed(s) => s,
+            InputBytes::Shared(v) => v,
         }
     }
 }
 
 impl InputBytes {
-    /// Total byte length (const-friendly, no Deref in const fns).
-    const fn data_len(&self) -> usize {
-        match self {
-            InputBytes::Owned(v) => v.len(),
-            InputBytes::Borrowed(s) => s.len(),
-        }
+    /// Total byte length.
+    fn data_len(&self) -> usize {
+        self.len()
+    }
+
+    /// The same bytes once more, without a copy of owned ones.
+    fn share(&mut self) -> InputBytes {
+        let shared = match self {
+            InputBytes::Shared(v) => std::rc::Rc::clone(v),
+            _ => std::rc::Rc::new(self.take_owned()),
+        };
+        *self = InputBytes::Shared(std::rc::Rc::clone(&shared));
+        InputBytes::Shared(shared)
     }
 
     /// Return the bytes as a mutable owned `Vec`, converting a Borrowed
     /// buffer by copying (§16.5.2: copy only when mutation requires it).
     fn make_owned(&mut self) -> &mut Vec<u8> {
-        if let InputBytes::Borrowed(s) = self {
-            *self = InputBytes::Owned(s.to_vec());
+        if !matches!(self, InputBytes::Owned(_)) {
+            *self = InputBytes::Owned(self.take_owned());
         }
         match self {
             InputBytes::Owned(v) => v,
-            InputBytes::Borrowed(_) => unreachable!(),
+            InputBytes::Borrowed(_) | InputBytes::Shared(_) => unreachable!(),
         }
     }
 
@@ -332,6 +344,10 @@ impl InputBytes {
         match self {
             InputBytes::Owned(v) => core::mem::take(v),
             InputBytes::Borrowed(s) => s.to_vec(),
+            InputBytes::Shared(v) => {
+                let v = core::mem::take(v);
+                std::rc::Rc::try_unwrap(v).unwrap_or_else(|v| v.to_vec())
+            }
         }
     }
 }
@@ -347,8 +363,7 @@ impl InputBytes {
 /// - Line numbers are 1-based (first line is line 1).
 /// - Column numbers are 1-based (first column is col 1).
 /// - Byte offset is 0-based from the start of the input.
-/// - Both `\n` (LF) and `\r` (CR) increment the line counter.
-/// - `\r\n` (CRLF) is treated as a single line break.
+/// - Only `\n` (LF) starts a line, after a `\r` (CR) or not, as in C.
 pub(crate) struct InputBuffer {
     /// The raw input source.
     source: InputSource,
@@ -1140,13 +1155,9 @@ impl InputBuffer {
                     i += 1;
                 }
                 b'\r' => {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                    line += 1;
-                    col = 1;
+                    // The LF of a CRLF starts the line; a lone CR does not.
+                    col += 1;
+                    i += 1;
                 }
                 b if b < 0x80 => {
                     col += 1;
@@ -1171,11 +1182,22 @@ impl InputBuffer {
     /// probe and, when the accumulated input is a complete document, a
     /// completing parse over an identical buffer).
     pub(crate) fn duplicate_for_reparse(&self) -> InputBuffer {
+        self.duplicate_with(InputBytes::Owned(self.data.to_vec()))
+    }
+
+    /// [`Self::duplicate_for_reparse`], reading the same bytes as this buffer
+    /// until one of them changes them.
+    pub(crate) fn share_for_reparse(&mut self) -> InputBuffer {
+        let data = self.data.share();
+        self.duplicate_with(data)
+    }
+
+    fn duplicate_with(&self, data: InputBytes) -> InputBuffer {
         InputBuffer {
             // A reparse duplicate always OWNS its bytes (the original may be
             // a §16.5.2 borrowed buffer whose region is call-scoped).
             source: InputSource::Memory(Vec::new()),
-            data: InputBytes::Owned(self.data.to_vec()),
+            data,
             pos: self.pos,
             line: self.line,
             col: self.col,
@@ -2003,8 +2025,8 @@ impl InputBuffer {
     ///
     /// Updates line/column tracking:
     /// - `\n` (LF) increments line, resets col.
-    /// - `\r` (CR) increments line, resets col.
-    /// - `\r\n` (CRLF) counts as one line break.
+    /// - `\r\n` (CRLF) is one character that starts a line; a lone `\r` (CR)
+    ///   is one that does not.
     /// - Tab advances col by 1 (libxml2 behavior).
     pub fn read_char(&mut self) -> Option<char> {
         let c = self.peek_char_inner()?;
@@ -2251,12 +2273,10 @@ impl InputBuffer {
             // LF: new line
             self.line += 1;
             self.col = 1;
-        } else if byte_len == 1 && self.data[old_pos] == b'\r' {
-            // CR: check for CRLF
-            if self.pos < self.data.len() && self.data[self.pos] == b'\n' {
-                // CRLF: consume the LF too and count as one line break
-                self.pos += 1;
-            }
+        } else if self.data[old_pos] == b'\r' && self.data.get(self.pos) == Some(&b'\n') {
+            // CRLF is one character. A lone CR is one too, but only an LF
+            // starts a line (parserInternals.c xmlNextChar, NEXTL).
+            self.pos += 1;
             self.line += 1;
             self.col = 1;
         } else {
@@ -2282,7 +2302,7 @@ impl InputBuffer {
     }
 
     /// Check if the input has been fully consumed.
-    pub const fn is_eof(&self) -> bool {
+    pub fn is_eof(&self) -> bool {
         self.pos >= self.data.data_len()
     }
 
@@ -2315,7 +2335,7 @@ impl InputBuffer {
     }
 
     /// Return the total length of the buffered data in bytes.
-    pub const fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.data.data_len()
     }
 

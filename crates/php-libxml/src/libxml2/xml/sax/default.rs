@@ -402,7 +402,7 @@ pub(crate) mod default_sax_handler {
     /// - `ctxt` must be a valid parser context opened by the parser (its
     ///   `nodelen`/`nodemem` must describe `node->content`); `node` must be a
     ///   live text node; `ch` a valid buffer of at least `len` bytes.
-    unsafe fn merge_into_text_node(
+    pub(crate) unsafe fn merge_into_text_node(
         ctxt: *mut _xmlParserCtxt,
         node: *mut _xmlNode,
         ch: *const xmlChar,
@@ -537,8 +537,7 @@ pub(crate) mod default_sax_handler {
                 let node = allocator::xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
                 if !node.is_null() {
                     (*node).type_ = XML_TEXT_NODE as c_int;
-                    (*node).name = allocator::xmlMemStrdupImpl(c"text".as_ptr() as *const c_char)
-                        as *mut xmlChar;
+                    (*node).name = crate::libxml2::abi::data_globals::xmlStringText.as_ptr();
                     let inline = std::ptr::addr_of_mut!((*node).properties) as *mut xmlChar;
                     ptr::copy_nonoverlapping(ch, inline, len as usize);
                     *inline.add(len as usize) = 0;
@@ -549,17 +548,13 @@ pub(crate) mod default_sax_handler {
                 }
                 node
             } else {
-                // Create a null-terminated copy of the character data.
                 let content = allocator::xmlMallocImpl((len + 1) as usize) as *mut xmlChar;
                 if content.is_null() {
                     return ptr::null_mut();
                 }
                 ptr::copy_nonoverlapping(ch, content, len as usize);
                 *content.add(len as usize) = 0;
-
-                let text = tree::new_text(content as *const xmlChar);
-                allocator::xmlFreeImpl(content as *mut c_void);
-                text
+                tree::new_text_eat(content)
             }
         }
     }
@@ -1569,6 +1564,19 @@ pub(crate) mod default_sax_handler {
                 }
             }
 
+            push_node(c, node);
+            validate_root_once(ctxt);
+        }
+    }
+
+    /// Makes `node` the current element (parser.c `nodePush`, past its depth
+    /// check).
+    ///
+    /// # Safety
+    ///
+    /// `c` must be a valid parser context.
+    pub(crate) unsafe fn push_node(c: &mut _xmlParserCtxt, node: *mut _xmlNode) {
+        unsafe {
             // Push the node onto the element stack.
             c.node = node;
             // Extend nodeTab if needed.
@@ -1586,7 +1594,6 @@ pub(crate) mod default_sax_handler {
                 *c.nodeTab.add(c.nodeNr as usize) = node;
                 c.nodeNr += 1;
             }
-            validate_root_once(ctxt);
         }
     }
 
@@ -1811,8 +1818,10 @@ pub(crate) mod default_sax_handler {
     /// ("text"), as opposed to `xmlStringTextNoenc` or the "nbktext" of an
     /// entity's shared text, which never coalesce.
     unsafe fn is_plain_text_name(name: *const xmlChar) -> bool {
-        // SAFETY: a node name is NULL or a NUL-terminated string.
-        !name.is_null() && unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == b"text"
+        ptr::eq(name, crate::libxml2::abi::data_globals::xmlStringText.as_ptr())
+            // SAFETY: a node name is NULL or a NUL-terminated string.
+            || (!name.is_null()
+                && unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == b"text")
     }
 
     /// Whether `prefix` (non-NULL, NUL-terminated) is `xml`.

@@ -608,8 +608,8 @@ impl XmlTextReader {
             return -1;
         }
         // SAFETY: the pointer was stashed by setup_parser_input via Box::into_raw.
-        let input_buf = unsafe { Box::from_raw(input_buf_ptr) };
-        let spare = input_buf.duplicate_for_reparse();
+        let mut input_buf = unsafe { Box::from_raw(input_buf_ptr) };
+        let spare = input_buf.share_for_reparse();
 
         // SAFETY: input_buf moves into the stack; its data lives inside it
         // for the duration of the parse.
