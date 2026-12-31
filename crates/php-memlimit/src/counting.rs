@@ -83,6 +83,14 @@ const RECORDING: u8 = 1;
 const PENDING: u8 = 2;
 const HANDLED: u8 = 3;
 
+/// What the counters of an allocator start from once its blocks went to the
+/// other one of its thread ([`CountingAlloc::adopt_blocks`]). Another thread
+/// that frees one of them just then takes its bytes off the counters they were
+/// in, which are put right at the end of a request only
+/// ([`CountingAlloc::settle_passed_on`]). From 0 they would be negative until
+/// then: past every limit, and the next allocation refused.
+const SLACK: usize = if usize::BITS == 64 { 1 << 40 } else { 0 };
+
 /// Sentinel for "no limit" in the `limit` and threshold atomics.
 const UNLIMITED: usize = usize::MAX;
 
@@ -432,6 +440,8 @@ pub struct CountingAlloc<A> {
     /// The highest [`peak`](Self::peak) of the request, also where the
     /// script reset it, for [`outgrown`](Self::outgrown).
     top: AtomicUsize,
+    /// [`SLACK`] once it is in the counters, else 0.
+    slack: AtomicUsize,
     /// What the largest request since the last collection took and freed,
     /// and what requests usually do (each counts for half of what the next
     /// one does, as `zend_mm_shutdown`'s `avg_chunks_count`).
@@ -523,6 +533,7 @@ impl<A> CountingAlloc<A> {
             big_base: AtomicUsize::new(0),
             forgiven_big: AtomicUsize::new(0),
             top: AtomicUsize::new(0),
+            slack: AtomicUsize::new(0),
             held: AtomicUsize::new(0),
             usual: AtomicUsize::new(0),
             hard_handler: OnceLock::new(),
@@ -548,8 +559,9 @@ impl<A> CountingAlloc<A> {
     /// Raw counter snapshot.
     pub fn stats(&self) -> Stats {
         Stats {
-            current: self.raw_usage(),
-            peak: self.peak.load(Relaxed),
+            // (Below the slack until `settle_passed_on`.)
+            current: self.raw_usage().saturating_sub(self.slack.load(Relaxed)),
+            peak: (self.peak.load(Relaxed)).saturating_sub(self.slack.load(Relaxed)),
             allocs: self.allocs.load(Relaxed),
             frees: self.frees.load(Relaxed),
             reallocs: self.reallocs.load(Relaxed),
@@ -2470,7 +2482,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         self.forgiven_big.store(0, Relaxed);
         self.force_limit(None);
         self.clear();
-        self.baseline.store(0, Relaxed);
+        self.baseline.store(self.slack.load(Relaxed), Relaxed);
         self.huge_base.store(0, Relaxed);
         self.big_base.store(0, Relaxed);
         self.reset_peak();
@@ -2544,14 +2556,36 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// only.
     pub(crate) fn adopt_blocks(&self, from: &Self) -> usize {
         debug_assert!(self.is_owner() && from.is_owner());
+        if from.slack.swap(SLACK, Relaxed) == 0 {
+            // (Usage and limits go by what is above the baseline.)
+            from.shared.fetch_add(SLACK, Relaxed);
+            for c in [&from.baseline, &from.peak] {
+                c.store(c.load(Relaxed) + SLACK, Relaxed);
+            }
+            from.update_thresholds();
+        }
         // SAFETY: the calling thread owns both. (Any mimalloc heap frees the
         // chunks of another.)
         let bytes = unsafe { self.heap.adopt(&from.heap) };
+        self.settle_passed_on(from);
         let owned = from.owned.load(Relaxed).wrapping_sub(bytes);
         from.owned.store(owned, Relaxed);
         let owned = self.owned.load(Relaxed).wrapping_add(bytes);
         self.owned.store(owned, Relaxed);
         bytes
+    }
+
+    /// Puts right what another thread counted as freed here and there while
+    /// `from`'s blocks came to this allocator ([`heap::Heap::take_passed_on`]):
+    /// the bytes were this one's by then. Between two requests only.
+    pub(crate) fn settle_passed_on(&self, from: &Self) {
+        let bytes = from.heap.take_passed_on();
+        if bytes != 0 {
+            let owned = from.owned.load(Relaxed).wrapping_add(bytes);
+            from.owned.store(owned, Relaxed);
+            let owned = self.owned.load(Relaxed).wrapping_sub(bytes);
+            self.owned.store(owned, Relaxed);
+        }
     }
 
     /// Gives back what the thread's kept heap holds beyond what is in use,

@@ -336,6 +336,7 @@ pub fn collect_at_request_end() {
     });
     let mut collect = LARGE.with(|l| l.replace(false));
     collect |= current().collect_at_request_end(collect);
+    kept::settle_passed_on();
     #[cfg(debug_assertions)]
     kept::tell_left();
     if LASTING.with(|l| l.take_over(settled, current().small_blocks())) {

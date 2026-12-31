@@ -873,6 +873,11 @@ pub(crate) struct Heap {
     near: [AtomicUsize; NEAR],
     /// Large blocks freed by other threads, as [`remote`](Self::remote).
     remote_large: AtomicPtr<u8>,
+    /// Bytes of the blocks found on the remote lists that are another heap's
+    /// by now ([`adopt`](Self::adopt)), since they were last [told
+    /// of](Self::take_passed_on): the thread that freed one took them off this
+    /// heap's count, where they no longer were. Owner only.
+    passed_on: AtomicUsize,
     /// Pages of the large blocks in use; the most since the last request
     /// ended or, in a kept heap, since it was last [trimmed](Self::trim).
     /// Owner only.
@@ -972,6 +977,7 @@ impl Heap {
             live: [const { AtomicU32::new(0) }; BINS],
             near: [const { AtomicUsize::new(0) }; NEAR],
             remote_large: AtomicPtr::new(ptr::null_mut()),
+            passed_on: AtomicUsize::new(0),
             large: AtomicUsize::new(0),
             large_top: AtomicUsize::new(0),
             roomy: AtomicPtr::new(ptr::null_mut()),
@@ -1354,12 +1360,34 @@ impl Heap {
         let mut p = self.remote_large.swap(ptr::null_mut(), Acquire);
         while !p.is_null() {
             // SAFETY: the acquire swap gave the owner the whole stack, large
-            // blocks of this heap that nobody uses.
+            // blocks in live chunks that nobody uses.
             unsafe {
                 let next = read_next(p);
-                self.release_large(p);
+                let heap = chunk_heap(p);
+                if ptr::eq(heap, self) {
+                    self.release_large(p);
+                } else {
+                    // As in `take_remote`: its chunk changed hands meanwhile.
+                    self.pass_on(large_run_of(p).2 * PAGE_SIZE);
+                    push_remote(&(*heap).remote_large, p);
+                }
                 p = next;
             }
+        }
+    }
+
+    /// `bytes` more for [`passed_on`](Self::passed_on).
+    fn pass_on(&self, bytes: usize) {
+        let was = self.passed_on.load(Relaxed);
+        self.passed_on.store(was + bytes, Relaxed);
+    }
+
+    /// The bytes of the blocks other threads freed as this heap's though they
+    /// had gone to the other heap of the thread, each told once.
+    pub(crate) fn take_passed_on(&self) -> usize {
+        match self.passed_on.load(Relaxed) {
+            0 => 0,
+            _ => self.passed_on.swap(0, Relaxed),
         }
     }
 
@@ -2007,6 +2035,7 @@ impl Heap {
                 } else {
                     // Its chunk changed hands ([`adopt`](Self::adopt)) while
                     // the other thread was freeing it.
+                    self.pass_on(usize::from(BIN_SIZE[bin]));
                     (*heap).free_remote(p, bin);
                 }
                 p = next;
@@ -2979,6 +3008,42 @@ mod tests {
         assert_eq!((lasting.live_blocks(), lasting.chunks()), (1, 1));
         give(&lasting, a, &was);
         assert_eq!(lasting.live_blocks(), 0);
+    }
+
+    /// A large block that another thread frees while its chunk goes to the
+    /// other heap lands on the list of the heap it had: it is the new one's to
+    /// free, and the first one is told of its bytes.
+    #[test]
+    fn a_large_block_freed_while_its_chunk_goes_to_another_heap() {
+        let (requests, lasting) = (Heap::new(), Heap::new());
+        // SAFETY: this thread owns both heaps, here and below; `System` serves
+        // the chunks of both.
+        let block = unsafe { requests.alloc_large(&System, 3) };
+        assert_eq!(unsafe { lasting.adopt(&requests) }, 3 * PAGE_SIZE);
+        assert_eq!((requests.live_blocks(), lasting.live_blocks()), (0, 3));
+        // The other thread took the old heap for its owner.
+        // SAFETY: a block in use, freed once.
+        unsafe { requests.free_large(&System, block, false) };
+        // SAFETY: as above.
+        unsafe { requests.gc_at_request_end(&System, false) };
+        assert_eq!((requests.live_blocks(), lasting.live_blocks()), (0, 3));
+        assert_eq!(requests.take_passed_on(), 3 * PAGE_SIZE);
+        assert_eq!(requests.take_passed_on(), 0);
+        // SAFETY: as above.
+        unsafe { lasting.gc(&System) };
+        assert_eq!(lasting.live_blocks(), 0);
+        // A small one, too.
+        let small = take(&requests, small_size_to_bin(3072), 1)[0];
+        // SAFETY: as above.
+        unsafe { lasting.adopt(&requests) };
+        // SAFETY: as above.
+        unsafe { requests.free(small, small_size_to_bin(3072), false) };
+        // SAFETY: as above.
+        unsafe { requests.gc(&System) };
+        assert_eq!(requests.take_passed_on(), 3072);
+        // SAFETY: as above.
+        unsafe { lasting.gc(&System) };
+        assert_eq!((requests.live_blocks(), lasting.live_blocks()), (0, 0));
     }
 
     /// The chunks of `heap` with memory for more than half their pages.

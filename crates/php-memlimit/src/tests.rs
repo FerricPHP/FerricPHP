@@ -2300,3 +2300,56 @@ fn charge_is_zend_size_at_the_size_the_heap_serves() {
     assert_eq!(charge(24, 16), 32);
     assert_eq!(charge(5 * M + 25, 16), 5_246_976);
 }
+
+/// A block another thread frees as the first allocator's while it goes to the
+/// second: the request after that has its usage and its limit, and nothing is
+/// refused, though the bytes were taken off counters they were not in any more.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_block_freed_while_it_goes_to_the_other_allocator_refuses_nothing() {
+    let layout = |n: usize| Layout::from_size_align(n, 8).expect("a layout");
+    let requests: &'static CountingAlloc<System> = Box::leak(Box::new(CountingAlloc::new(System)));
+    let kept: &'static CountingAlloc<System> = Box::leak(Box::new(CountingAlloc::new(System)));
+    assert!(requests.bind_to_current_thread() && kept.bind_to_current_thread());
+    let (large, small) = (layout(300_000), layout(64));
+    // SAFETY: each block is freed once with its layout, here and below; what
+    // the first allocator is told to free was its when the other thread asked.
+    let (a, b) = unsafe { (requests.alloc(large), requests.alloc(small)) };
+    let was = requests.stats().current;
+    assert!(!a.is_null() && !b.is_null());
+    assert_eq!(kept.adopt_blocks(requests), was);
+    assert_eq!((requests.stats().current, kept.stats().current), (0, was));
+    let (a, b) = (a.expose_provenance(), b.expose_provenance());
+    std::thread::spawn(move || {
+        // SAFETY: as above.
+        unsafe {
+            requests.dealloc(std::ptr::with_exposed_provenance_mut(a), large);
+            requests.dealloc(std::ptr::with_exposed_provenance_mut(b), small);
+        }
+    })
+    .join()
+    .expect("the other thread");
+
+    requests.request_start(Some(8 << 20)).expect("a limit");
+    let empty = requests.usage();
+    // SAFETY: as above.
+    let p = unsafe { requests.alloc(layout(5)) };
+    assert!(!p.is_null(), "refused");
+    assert!(requests.usage() > empty && requests.usage() < empty + 64);
+    assert!(requests.peak_usage(false) < empty + 64);
+    // SAFETY: as above.
+    unsafe {
+        let big = requests.alloc(layout(1 << 20));
+        assert!(!big.is_null());
+        requests.dealloc(big, layout(1 << 20));
+        requests.dealloc(p, layout(5));
+    }
+    assert_eq!(requests.usage(), empty);
+    assert!(requests.check().is_none());
+    requests.request_end();
+    requests.collect_at_request_end(false);
+    kept.settle_passed_on(requests);
+    kept.settle(true);
+    assert_eq!((requests.stats().current, kept.stats().current), (0, 0));
+    assert_eq!((requests.small_blocks(), kept.small_blocks()), (0, 0));
+}

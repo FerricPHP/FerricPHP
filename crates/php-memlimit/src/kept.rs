@@ -376,6 +376,17 @@ pub(crate) fn adopt_what_lasts() {
     }
 }
 
+/// The end of a request: the counts of the thread's two heaps are put right
+/// ([`CountingAlloc::settle_passed_on`]).
+pub(crate) fn settle_passed_on() {
+    let cur = current();
+    if !in_kept() && cur.is_owner() {
+        if let Some(kept) = mine() {
+            kept.settle_passed_on(cur);
+        }
+    }
+}
+
 /// [`CountingAlloc::settle`] of the kept heap, after a request that loaded no
 /// script; `loaded` if the one before did.
 pub(crate) fn settle(loaded: bool) -> bool {
