@@ -882,6 +882,7 @@ mod php_vm_tests {
     mod gc_release_roots;
     mod generator_frames;
     mod generator_release;
+    mod identical_last_handles;
     mod include_globals;
     mod include_paths;
     mod inheritance_semantics;

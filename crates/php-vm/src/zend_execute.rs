@@ -2707,6 +2707,23 @@ unsafe fn free_op_leaf<const T: u8>(p: *mut Value) {
     }
 }
 
+/// Whether the operands `p` and `q` are temporaries and the last two handles
+/// of one value: [`free_op_leaf`] may release either, not both.
+#[inline(always)]
+unsafe fn are_last_two<const T1: u8, const T2: u8>(p: *const Value, q: *const Value) -> bool {
+    if T1 & (IS_TMP_VAR | IS_VAR) == 0 || T2 & (IS_TMP_VAR | IS_VAR) == 0 {
+        return false;
+    }
+    // SAFETY: `p` and `q` are live `IS_TMP_VAR`/`IS_VAR` slots.
+    unsafe {
+        let count = ptr::read(p.cast::<*const u32>());
+        count == ptr::read(q.cast::<*const u32>())
+            && (*p).is_refcounted()
+            && (*q).is_refcounted()
+            && *count == 2
+    }
+}
+
 /// `ZEND_FETCH_DIM_R` (`M` [`DIM_R`]), `ZEND_FETCH_DIM_IS` ([`DIM_IS`]),
 /// `ZEND_FETCH_LIST_R` ([`DIM_LIST`], which keeps its container: the
 /// list's later elements read it too): an array's
@@ -19292,6 +19309,7 @@ unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool,
             && !(T2 == IS_CV && (*op2).is_undef())
             && can_free_op_leaf::<T1>(op1)
             && can_free_op_leaf::<T2>(op2)
+            && !are_last_two::<T1, T2>(op1, op2)
         {
             let a = zval_deref(op1).cast_const();
             let b = zval_deref(op2).cast_const();
