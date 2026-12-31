@@ -287,4 +287,5 @@ gaps! {
     autoincrement_in_every_database,
     vacuum_attached_ways,
     ends_of_schema_texts,
+    reindex_without_rowid,
 }
