@@ -293,4 +293,7 @@ gaps! {
     vacuum_attached_ways,
     ends_of_schema_texts,
     reindex_without_rowid,
+    subqueries_run_when_read,
+    conditions_stop_early,
+    where_terms_with_subqueries,
 }

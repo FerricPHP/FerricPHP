@@ -1,0 +1,321 @@
+SELECT 1 AND f(k) FROM t: [1]1 AND f(k) [1]1 AND f(k) [1]1 AND f(k)  calls 4
+SELECT k FROM t WHERE 1 AND f(k): [1]k [2]k [3]k  calls 4
+SELECT CASE WHEN 1 AND f(k) THEN 1 END FROM t: [1]CASE WHEN 1 AND f(k) THEN 1 END [1]CASE WHEN 1 AND f(k) THEN 1 END [1]CASE WHEN 1 AND f(k) THEN 1 END  calls 4
+SELECT f(k) AND 1 FROM t: [1]f(k) AND 1 [1]f(k) AND 1 [1]f(k) AND 1  calls 4
+SELECT k FROM t WHERE f(k) AND 1: [1]k [2]k [3]k  calls 4
+SELECT CASE WHEN f(k) AND 1 THEN 1 END FROM t: [1]CASE WHEN f(k) AND 1 THEN 1 END [1]CASE WHEN f(k) AND 1 THEN 1 END [1]CASE WHEN f(k) AND 1 THEN 1 END  calls 4
+SELECT 1 OR f(k) FROM t: [1]1 OR f(k) [1]1 OR f(k) [1]1 OR f(k)  calls 4
+SELECT k FROM t WHERE 1 OR f(k): [1]k [2]k [3]k  calls 0
+SELECT CASE WHEN 1 OR f(k) THEN 1 END FROM t: [1]CASE WHEN 1 OR f(k) THEN 1 END [1]CASE WHEN 1 OR f(k) THEN 1 END [1]CASE WHEN 1 OR f(k) THEN 1 END  calls 0
+SELECT f(k) OR 1 FROM t: [1]f(k) OR 1 [1]f(k) OR 1 [1]f(k) OR 1  calls 4
+SELECT k FROM t WHERE f(k) OR 1: [1]k [2]k [3]k  calls 0
+SELECT CASE WHEN f(k) OR 1 THEN 1 END FROM t: [1]CASE WHEN f(k) OR 1 THEN 1 END [1]CASE WHEN f(k) OR 1 THEN 1 END [1]CASE WHEN f(k) OR 1 THEN 1 END  calls 0
+SELECT 0 OR f(k) FROM t: [1]0 OR f(k) [1]0 OR f(k) [1]0 OR f(k)  calls 4
+SELECT k FROM t WHERE 0 OR f(k): [1]k [2]k [3]k  calls 4
+SELECT CASE WHEN 0 OR f(k) THEN 1 END FROM t: [1]CASE WHEN 0 OR f(k) THEN 1 END [1]CASE WHEN 0 OR f(k) THEN 1 END [1]CASE WHEN 0 OR f(k) THEN 1 END  calls 4
+SELECT f(k) OR 0 FROM t: [1]f(k) OR 0 [1]f(k) OR 0 [1]f(k) OR 0  calls 4
+SELECT k FROM t WHERE f(k) OR 0: [1]k [2]k [3]k  calls 4
+SELECT CASE WHEN f(k) OR 0 THEN 1 END FROM t: [1]CASE WHEN f(k) OR 0 THEN 1 END [1]CASE WHEN f(k) OR 0 THEN 1 END [1]CASE WHEN f(k) OR 0 THEN 1 END  calls 4
+SELECT f(v) OR 0 FROM t: [1]f(v) OR 0 [0]f(v) OR 0 [null]f(v) OR 0  calls 4
+SELECT k FROM t WHERE f(v) OR 0: [1]k  calls 4
+SELECT CASE WHEN f(v) OR 0 THEN 1 END FROM t: [1]CASE WHEN f(v) OR 0 THEN 1 END [null]CASE WHEN f(v) OR 0 THEN 1 END [null]CASE WHEN f(v) OR 0 THEN 1 END  calls 4
+SELECT false AND f(k) FROM t: [0]false AND f(k) [0]false AND f(k) [0]false AND f(k)  calls 4
+SELECT k FROM t WHERE false AND f(k):  calls 0
+SELECT CASE WHEN false AND f(k) THEN 1 END FROM t: [null]CASE WHEN false AND f(k) THEN 1 END [null]CASE WHEN false AND f(k) THEN 1 END [null]CASE WHEN false AND f(k) THEN 1 END  calls 0
+SELECT f(k) AND false FROM t: [0]f(k) AND false [0]f(k) AND false [0]f(k) AND false  calls 4
+SELECT k FROM t WHERE f(k) AND false:  calls 0
+SELECT CASE WHEN f(k) AND false THEN 1 END FROM t: [null]CASE WHEN f(k) AND false THEN 1 END [null]CASE WHEN f(k) AND false THEN 1 END [null]CASE WHEN f(k) AND false THEN 1 END  calls 0
+SELECT true OR f(k) FROM t: [1]true OR f(k) [1]true OR f(k) [1]true OR f(k)  calls 4
+SELECT k FROM t WHERE true OR f(k): [1]k [2]k [3]k  calls 0
+SELECT CASE WHEN true OR f(k) THEN 1 END FROM t: [1]CASE WHEN true OR f(k) THEN 1 END [1]CASE WHEN true OR f(k) THEN 1 END [1]CASE WHEN true OR f(k) THEN 1 END  calls 0
+SELECT f(k) OR true FROM t: [1]f(k) OR true [1]f(k) OR true [1]f(k) OR true  calls 4
+SELECT k FROM t WHERE f(k) OR true: [1]k [2]k [3]k  calls 0
+SELECT CASE WHEN f(k) OR true THEN 1 END FROM t: [1]CASE WHEN f(k) OR true THEN 1 END [1]CASE WHEN f(k) OR true THEN 1 END [1]CASE WHEN f(k) OR true THEN 1 END  calls 0
+SELECT 0.0 AND f(k) FROM t: [0]0.0 AND f(k) [0]0.0 AND f(k) [0]0.0 AND f(k)  calls 4
+SELECT k FROM t WHERE 0.0 AND f(k):  calls 0
+SELECT CASE WHEN 0.0 AND f(k) THEN 1 END FROM t: [null]CASE WHEN 0.0 AND f(k) THEN 1 END [null]CASE WHEN 0.0 AND f(k) THEN 1 END [null]CASE WHEN 0.0 AND f(k) THEN 1 END  calls 0
+SELECT '0' AND f(k) FROM t: [0]'0' AND f(k) [0]'0' AND f(k) [0]'0' AND f(k)  calls 4
+SELECT k FROM t WHERE '0' AND f(k):  calls 0
+SELECT CASE WHEN '0' AND f(k) THEN 1 END FROM t: [null]CASE WHEN '0' AND f(k) THEN 1 END [null]CASE WHEN '0' AND f(k) THEN 1 END [null]CASE WHEN '0' AND f(k) THEN 1 END  calls 0
+SELECT NULL AND f(k) FROM t: [null]NULL AND f(k) [null]NULL AND f(k) [null]NULL AND f(k)  calls 4
+SELECT k FROM t WHERE NULL AND f(k):  calls 0
+SELECT CASE WHEN NULL AND f(k) THEN 1 END FROM t: [null]CASE WHEN NULL AND f(k) THEN 1 END [null]CASE WHEN NULL AND f(k) THEN 1 END [null]CASE WHEN NULL AND f(k) THEN 1 END  calls 0
+SELECT f(k) AND NULL FROM t: [null]f(k) AND NULL [null]f(k) AND NULL [null]f(k) AND NULL  calls 4
+SELECT k FROM t WHERE f(k) AND NULL:  calls 0
+SELECT CASE WHEN f(k) AND NULL THEN 1 END FROM t: [null]CASE WHEN f(k) AND NULL THEN 1 END [null]CASE WHEN f(k) AND NULL THEN 1 END [null]CASE WHEN f(k) AND NULL THEN 1 END  calls 4
+SELECT -0 AND f(k) FROM t: [0]-0 AND f(k) [0]-0 AND f(k) [0]-0 AND f(k)  calls 4
+SELECT k FROM t WHERE -0 AND f(k):  calls 0
+SELECT CASE WHEN -0 AND f(k) THEN 1 END FROM t: [null]CASE WHEN -0 AND f(k) THEN 1 END [null]CASE WHEN -0 AND f(k) THEN 1 END [null]CASE WHEN -0 AND f(k) THEN 1 END  calls 0
+SELECT +0 AND f(k) FROM t: [0]+0 AND f(k) [0]+0 AND f(k) [0]+0 AND f(k)  calls 4
+SELECT k FROM t WHERE +0 AND f(k):  calls 0
+SELECT CASE WHEN +0 AND f(k) THEN 1 END FROM t: [null]CASE WHEN +0 AND f(k) THEN 1 END [null]CASE WHEN +0 AND f(k) THEN 1 END [null]CASE WHEN +0 AND f(k) THEN 1 END  calls 0
+SELECT 0 AND nosuch FROM t: [0]0 AND nosuch [0]0 AND nosuch [0]0 AND nosuch  calls 0
+SELECT k FROM t WHERE 0 AND nosuch:  calls 0
+SELECT CASE WHEN 0 AND nosuch THEN 1 END FROM t: [null]CASE WHEN 0 AND nosuch THEN 1 END [null]CASE WHEN 0 AND nosuch THEN 1 END [null]CASE WHEN 0 AND nosuch THEN 1 END  calls 0
+SELECT nosuch AND 0 FROM t: [0]nosuch AND 0 [0]nosuch AND 0 [0]nosuch AND 0  calls 0
+SELECT k FROM t WHERE nosuch AND 0:  calls 0
+SELECT CASE WHEN nosuch AND 0 THEN 1 END FROM t: [null]CASE WHEN nosuch AND 0 THEN 1 END [null]CASE WHEN nosuch AND 0 THEN 1 END [null]CASE WHEN nosuch AND 0 THEN 1 END  calls 0
+SELECT (0) AND nosuch FROM t: [0](0) AND nosuch [0](0) AND nosuch [0](0) AND nosuch  calls 0
+SELECT k FROM t WHERE (0) AND nosuch:  calls 0
+SELECT CASE WHEN (0) AND nosuch THEN 1 END FROM t: [null]CASE WHEN (0) AND nosuch THEN 1 END [null]CASE WHEN (0) AND nosuch THEN 1 END [null]CASE WHEN (0) AND nosuch THEN 1 END  calls 0
+SELECT ((0 AND nosuch) AND nosuch) FROM t: [0]((0 AND nosuch) AND nosuch) [0]((0 AND nosuch) AND nosuch) [0]((0 AND nosuch) AND nosuch)  calls 0
+SELECT k FROM t WHERE ((0 AND nosuch) AND nosuch):  calls 0
+SELECT CASE WHEN ((0 AND nosuch) AND nosuch) THEN 1 END FROM t: [null]CASE WHEN ((0 AND nosuch) AND nosuch) THEN 1 END [null]CASE WHEN ((0 AND nosuch) AND nosuch) THEN 1 END [null]CASE WHEN ((0 AND nosuch) AND nosuch) THEN 1 END  calls 0
+SELECT k AND 0 AND nosuch FROM t: [0]k AND 0 AND nosuch [0]k AND 0 AND nosuch [0]k AND 0 AND nosuch  calls 0
+SELECT k FROM t WHERE k AND 0 AND nosuch:  calls 0
+SELECT CASE WHEN k AND 0 AND nosuch THEN 1 END FROM t: [null]CASE WHEN k AND 0 AND nosuch THEN 1 END [null]CASE WHEN k AND 0 AND nosuch THEN 1 END [null]CASE WHEN k AND 0 AND nosuch THEN 1 END  calls 0
+SELECT NOT (0 AND nosuch) FROM t: [1]NOT (0 AND nosuch) [1]NOT (0 AND nosuch) [1]NOT (0 AND nosuch)  calls 0
+SELECT k FROM t WHERE NOT (0 AND nosuch): [1]k [2]k [3]k  calls 0
+SELECT CASE WHEN NOT (0 AND nosuch) THEN 1 END FROM t: [1]CASE WHEN NOT (0 AND nosuch) THEN 1 END [1]CASE WHEN NOT (0 AND nosuch) THEN 1 END [1]CASE WHEN NOT (0 AND nosuch) THEN 1 END  calls 0
+SELECT 00 AND nosuch FROM t: [0]00 AND nosuch [0]00 AND nosuch [0]00 AND nosuch  calls 0
+SELECT k FROM t WHERE 00 AND nosuch:  calls 0
+SELECT CASE WHEN 00 AND nosuch THEN 1 END FROM t: [null]CASE WHEN 00 AND nosuch THEN 1 END [null]CASE WHEN 00 AND nosuch THEN 1 END [null]CASE WHEN 00 AND nosuch THEN 1 END  calls 0
+SELECT 0x0 AND nosuch FROM t: [0]0x0 AND nosuch [0]0x0 AND nosuch [0]0x0 AND nosuch  calls 0
+SELECT k FROM t WHERE 0x0 AND nosuch:  calls 0
+SELECT CASE WHEN 0x0 AND nosuch THEN 1 END FROM t: [null]CASE WHEN 0x0 AND nosuch THEN 1 END [null]CASE WHEN 0x0 AND nosuch THEN 1 END [null]CASE WHEN 0x0 AND nosuch THEN 1 END  calls 0
+SELECT 0.0 AND nosuch FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT k FROM t WHERE 0.0 AND nosuch: Unable to prepare statement: no such column: nosuch calls 0
+SELECT CASE WHEN 0.0 AND nosuch THEN 1 END FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT -0 AND nosuch FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT k FROM t WHERE -0 AND nosuch: Unable to prepare statement: no such column: nosuch calls 0
+SELECT CASE WHEN -0 AND nosuch THEN 1 END FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT false AND nosuch FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT k FROM t WHERE false AND nosuch: Unable to prepare statement: no such column: nosuch calls 0
+SELECT CASE WHEN false AND nosuch THEN 1 END FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT 0 AND t.nosuch FROM t: [0]0 AND t.nosuch [0]0 AND t.nosuch [0]0 AND t.nosuch  calls 0
+SELECT k FROM t WHERE 0 AND t.nosuch:  calls 0
+SELECT CASE WHEN 0 AND t.nosuch THEN 1 END FROM t: [null]CASE WHEN 0 AND t.nosuch THEN 1 END [null]CASE WHEN 0 AND t.nosuch THEN 1 END [null]CASE WHEN 0 AND t.nosuch THEN 1 END  calls 0
+SELECT 1 OR nosuch FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT k FROM t WHERE 1 OR nosuch: Unable to prepare statement: no such column: nosuch calls 0
+SELECT CASE WHEN 1 OR nosuch THEN 1 END FROM t: Unable to prepare statement: no such column: nosuch calls 0
+SELECT 0 AND (SELECT nosuch) FROM t: [0]0 AND (SELECT nosuch) [0]0 AND (SELECT nosuch) [0]0 AND (SELECT nosuch)  calls 0
+SELECT k FROM t WHERE 0 AND (SELECT nosuch):  calls 0
+SELECT CASE WHEN 0 AND (SELECT nosuch) THEN 1 END FROM t: [null]CASE WHEN 0 AND (SELECT nosuch) THEN 1 END [null]CASE WHEN 0 AND (SELECT nosuch) THEN 1 END [null]CASE WHEN 0 AND (SELECT nosuch) THEN 1 END  calls 0
+SELECT 0 AND (SELECT count(*) FROM nosuch) FROM t: [0]0 AND (SELECT count(*) FROM nosuch) [0]0 AND (SELECT count(*) FROM nosuch) [0]0 AND (SELECT count(*) FROM nosuch)  calls 0
+SELECT k FROM t WHERE 0 AND (SELECT count(*) FROM nosuch):  calls 0
+SELECT CASE WHEN 0 AND (SELECT count(*) FROM nosuch) THEN 1 END FROM t: [null]CASE WHEN 0 AND (SELECT count(*) FROM nosuch) THEN 1 END [null]CASE WHEN 0 AND (SELECT count(*) FROM nosuch) THEN 1 END [null]CASE WHEN 0 AND (SELECT count(*) FROM nosuch) THEN 1 END  calls 0
+SELECT k BETWEEN 1 AND 0 FROM t: [0]k BETWEEN 1 AND 0 [0]k BETWEEN 1 AND 0 [0]k BETWEEN 1 AND 0  calls 0
+SELECT k FROM t WHERE k BETWEEN 1 AND 0:  calls 0
+SELECT CASE WHEN k BETWEEN 1 AND 0 THEN 1 END FROM t: [null]CASE WHEN k BETWEEN 1 AND 0 THEN 1 END [null]CASE WHEN k BETWEEN 1 AND 0 THEN 1 END [null]CASE WHEN k BETWEEN 1 AND 0 THEN 1 END  calls 0
+SELECT 0 AND ? FROM t: [0]0 AND ? [0]0 AND ? [0]0 AND ?  calls 0
+SELECT k FROM t WHERE 0 AND ?:  calls 0
+SELECT CASE WHEN 0 AND ? THEN 1 END FROM t: [null]CASE WHEN 0 AND ? THEN 1 END [null]CASE WHEN 0 AND ? THEN 1 END [null]CASE WHEN 0 AND ? THEN 1 END  calls 0
+SELECT 0 AND k COLLATE nosuch FROM t: [0]0 AND k COLLATE nosuch [0]0 AND k COLLATE nosuch [0]0 AND k COLLATE nosuch  calls 0
+SELECT k FROM t WHERE 0 AND k COLLATE nosuch:  calls 0
+SELECT CASE WHEN 0 AND k COLLATE nosuch THEN 1 END FROM t: [null]CASE WHEN 0 AND k COLLATE nosuch THEN 1 END [null]CASE WHEN 0 AND k COLLATE nosuch THEN 1 END [null]CASE WHEN 0 AND k COLLATE nosuch THEN 1 END  calls 0
+SELECT CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END FROM t: [2]CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END [2]CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END [2]CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END  calls 0
+SELECT k FROM t WHERE CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END: [1]k [2]k [3]k  calls 0
+SELECT CASE WHEN CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END THEN 1 END FROM t: [1]CASE WHEN CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END THEN 1 END [1]CASE WHEN CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END THEN 1 END [1]CASE WHEN CASE WHEN 0 AND nosuch THEN 1 ELSE 2 END THEN 1 END  calls 0
+SELECT f(k) OR (SELECT 1) FROM t: [1]f(k) OR (SELECT 1) [1]f(k) OR (SELECT 1) [1]f(k) OR (SELECT 1)  calls 4
+SELECT k FROM t WHERE f(k) OR (SELECT 1): [1]k [2]k [3]k  calls 4
+SELECT CASE WHEN f(k) OR (SELECT 1) THEN 1 END FROM t: [1]CASE WHEN f(k) OR (SELECT 1) THEN 1 END [1]CASE WHEN f(k) OR (SELECT 1) THEN 1 END [1]CASE WHEN f(k) OR (SELECT 1) THEN 1 END  calls 4
+SELECT (SELECT f(1)) AND f(k) FROM t: [1](SELECT f(1)) AND f(k) [1](SELECT f(1)) AND f(k) [1](SELECT f(1)) AND f(k)  calls 6
+SELECT k FROM t WHERE (SELECT f(1)) AND f(k): [1]k [2]k [3]k  calls 6
+SELECT CASE WHEN (SELECT f(1)) AND f(k) THEN 1 END FROM t: [1]CASE WHEN (SELECT f(1)) AND f(k) THEN 1 END [1]CASE WHEN (SELECT f(1)) AND f(k) THEN 1 END [1]CASE WHEN (SELECT f(1)) AND f(k) THEN 1 END  calls 6
+SELECT (SELECT f(1)) OR f(k) FROM t: [1](SELECT f(1)) OR f(k) [1](SELECT f(1)) OR f(k) [1](SELECT f(1)) OR f(k)  calls 6
+SELECT k FROM t WHERE (SELECT f(1)) OR f(k): [1]k [2]k [3]k  calls 2
+SELECT CASE WHEN (SELECT f(1)) OR f(k) THEN 1 END FROM t: [1]CASE WHEN (SELECT f(1)) OR f(k) THEN 1 END [1]CASE WHEN (SELECT f(1)) OR f(k) THEN 1 END [1]CASE WHEN (SELECT f(1)) OR f(k) THEN 1 END  calls 2
+SELECT (SELECT 1) AND f(k) FROM t: [1](SELECT 1) AND f(k) [1](SELECT 1) AND f(k) [1](SELECT 1) AND f(k)  calls 4
+SELECT k FROM t WHERE (SELECT 1) AND f(k): [1]k [2]k [3]k  calls 4
+SELECT CASE WHEN (SELECT 1) AND f(k) THEN 1 END FROM t: [1]CASE WHEN (SELECT 1) AND f(k) THEN 1 END [1]CASE WHEN (SELECT 1) AND f(k) THEN 1 END [1]CASE WHEN (SELECT 1) AND f(k) THEN 1 END  calls 4
+SELECT k FROM t WHERE k > 9 AND EXISTS (SELECT f(a) FROM u WHERE f(a)):  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM u WHERE f(a)) AND k > 9:  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM u WHERE f(a)) OR k > 9: [1]k [2]k [3]k  calls 2
+SELECT k FROM t WHERE k > 9 AND (EXISTS (SELECT f(a) FROM u WHERE f(a)) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND EXISTS (SELECT f(a) FROM u WHERE f(a)) AND f(k) > 1: [2]k  calls 6
+SELECT k FROM t WHERE k > 9 AND EXISTS (SELECT 1 FROM u):  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u) AND k > 9:  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u) OR k > 9: [1]k [2]k [3]k  calls 0
+SELECT k FROM t WHERE k > 9 AND (EXISTS (SELECT 1 FROM u) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND EXISTS (SELECT 1 FROM u) AND f(k) > 1: [2]k  calls 4
+SELECT k FROM t WHERE k > 9 AND NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9):  calls 0
+SELECT k FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) AND k > 9:  calls 0
+SELECT k FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) OR k > 9: [1]k [2]k [3]k  calls 4
+SELECT k FROM t WHERE k > 9 AND (NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) AND f(k) > 1: [2]k  calls 8
+SELECT k FROM t WHERE k > 9 AND (SELECT f(max(a)) FROM u):  calls 0
+SELECT k FROM t WHERE (SELECT f(max(a)) FROM u) AND k > 9:  calls 0
+SELECT k FROM t WHERE (SELECT f(max(a)) FROM u) OR k > 9: [1]k [2]k [3]k  calls 2
+SELECT k FROM t WHERE k > 9 AND ((SELECT f(max(a)) FROM u) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND (SELECT f(max(a)) FROM u) AND f(k) > 1: [2]k  calls 6
+SELECT k FROM t WHERE k > 9 AND (SELECT f(a) FROM e):  calls 0
+SELECT k FROM t WHERE (SELECT f(a) FROM e) AND k > 9:  calls 0
+SELECT k FROM t WHERE (SELECT f(a) FROM e) OR k > 9:  calls 0
+SELECT k FROM t WHERE k > 9 AND ((SELECT f(a) FROM e) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND (SELECT f(a) FROM e) AND f(k) > 1:  calls 0
+SELECT k FROM t WHERE k > 9 AND k IN (SELECT f(a) FROM u):  calls 4
+SELECT k FROM t WHERE k IN (SELECT f(a) FROM u) AND k > 9:  calls 4
+SELECT k FROM t WHERE k IN (SELECT f(a) FROM u) OR k > 9: [1]k [2]k  calls 4
+SELECT k FROM t WHERE k > 9 AND (k IN (SELECT f(a) FROM u) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND k IN (SELECT f(a) FROM u) AND f(k) > 1: [2]k  calls 8
+SELECT k FROM t WHERE k > 9 AND 3 IN (SELECT f(a) FROM u):  calls 0
+SELECT k FROM t WHERE 3 IN (SELECT f(a) FROM u) AND k > 9:  calls 0
+SELECT k FROM t WHERE 3 IN (SELECT f(a) FROM u) OR k > 9:  calls 4
+SELECT k FROM t WHERE k > 9 AND (3 IN (SELECT f(a) FROM u) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND 3 IN (SELECT f(a) FROM u) AND f(k) > 1:  calls 4
+SELECT k FROM t WHERE k > 9 AND EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)):  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) AND k > 9:  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) OR k > 9: Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE k > 9 AND (EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) AND f(k) > 1: Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE k > 9 AND (SELECT json_extract('x', '$')):  calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) AND k > 9:  calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) OR k > 9: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE k > 9 AND ((SELECT json_extract('x', '$')) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND (SELECT json_extract('x', '$')) AND f(k) > 1: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE k > 9 AND EXISTS (SELECT 1 FROM e WHERE f(a)):  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM e WHERE f(a)) AND k > 9:  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM e WHERE f(a)) OR k > 9:  calls 0
+SELECT k FROM t WHERE k > 9 AND (EXISTS (SELECT 1 FROM e WHERE f(a)) OR k > 9):  calls 0
+SELECT k FROM t WHERE k IN (1, 2) AND EXISTS (SELECT 1 FROM e WHERE f(a)) AND f(k) > 1:  calls 0
+SELECT k FROM t WHERE k > 1 AND EXISTS (SELECT f(a) FROM u WHERE f(a)): [2]k [3]k  calls 2
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM u WHERE f(a)) AND k > 1: [2]k [3]k  calls 2
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM u WHERE f(a)) OR k > 1: [1]k [2]k [3]k  calls 2
+SELECT k FROM t WHERE k > 1 AND (EXISTS (SELECT f(a) FROM u WHERE f(a)) OR k > 1): [2]k [3]k  calls 2
+SELECT k FROM t WHERE k > 1 AND EXISTS (SELECT 1 FROM u): [2]k [3]k  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u) AND k > 1: [2]k [3]k  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u) OR k > 1: [1]k [2]k [3]k  calls 0
+SELECT k FROM t WHERE k > 1 AND (EXISTS (SELECT 1 FROM u) OR k > 1): [2]k [3]k  calls 0
+SELECT k FROM t WHERE k > 1 AND NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9): [2]k [3]k  calls 4
+SELECT k FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) AND k > 1: [2]k [3]k  calls 4
+SELECT k FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) OR k > 1: [1]k [2]k [3]k  calls 4
+SELECT k FROM t WHERE k > 1 AND (NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) OR k > 1): [2]k [3]k  calls 4
+SELECT k FROM t WHERE k > 1 AND (SELECT f(max(a)) FROM u): [2]k [3]k  calls 2
+SELECT k FROM t WHERE (SELECT f(max(a)) FROM u) AND k > 1: [2]k [3]k  calls 2
+SELECT k FROM t WHERE (SELECT f(max(a)) FROM u) OR k > 1: [1]k [2]k [3]k  calls 2
+SELECT k FROM t WHERE k > 1 AND ((SELECT f(max(a)) FROM u) OR k > 1): [2]k [3]k  calls 2
+SELECT k FROM t WHERE k > 1 AND (SELECT f(a) FROM e):  calls 0
+SELECT k FROM t WHERE (SELECT f(a) FROM e) AND k > 1:  calls 0
+SELECT k FROM t WHERE (SELECT f(a) FROM e) OR k > 1: [2]k [3]k  calls 0
+SELECT k FROM t WHERE k > 1 AND ((SELECT f(a) FROM e) OR k > 1): [2]k [3]k  calls 0
+SELECT k FROM t WHERE k > 1 AND k IN (SELECT f(a) FROM u): [2]k  calls 4
+SELECT k FROM t WHERE k IN (SELECT f(a) FROM u) AND k > 1: [2]k  calls 4
+SELECT k FROM t WHERE k IN (SELECT f(a) FROM u) OR k > 1: [1]k [2]k [3]k  calls 4
+SELECT k FROM t WHERE k > 1 AND (k IN (SELECT f(a) FROM u) OR k > 1): [2]k [3]k  calls 4
+SELECT k FROM t WHERE k > 1 AND 3 IN (SELECT f(a) FROM u):  calls 4
+SELECT k FROM t WHERE 3 IN (SELECT f(a) FROM u) AND k > 1:  calls 4
+SELECT k FROM t WHERE 3 IN (SELECT f(a) FROM u) OR k > 1: [2]k [3]k  calls 4
+SELECT k FROM t WHERE k > 1 AND (3 IN (SELECT f(a) FROM u) OR k > 1): [2]k [3]k  calls 4
+SELECT k FROM t WHERE k > 1 AND EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)): Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) AND k > 1: Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) OR k > 1: Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE k > 1 AND (EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) OR k > 1): Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE k > 1 AND (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) AND k > 1: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) OR k > 1: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE k > 1 AND ((SELECT json_extract('x', '$')) OR k > 1): Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE k > 1 AND EXISTS (SELECT 1 FROM e WHERE f(a)):  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM e WHERE f(a)) AND k > 1:  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM e WHERE f(a)) OR k > 1: [2]k [3]k  calls 0
+SELECT k FROM t WHERE k > 1 AND (EXISTS (SELECT 1 FROM e WHERE f(a)) OR k > 1): [2]k [3]k  calls 0
+SELECT k FROM t WHERE v AND EXISTS (SELECT f(a) FROM u WHERE f(a)): [1]k  calls 2
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM u WHERE f(a)) AND v: [1]k  calls 2
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM u WHERE f(a)) OR v: [1]k [2]k [3]k  calls 2
+SELECT k FROM t WHERE v AND (EXISTS (SELECT f(a) FROM u WHERE f(a)) OR v): [1]k  calls 2
+SELECT k FROM t WHERE v AND EXISTS (SELECT 1 FROM u): [1]k  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u) AND v: [1]k  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u) OR v: [1]k [2]k [3]k  calls 0
+SELECT k FROM t WHERE v AND (EXISTS (SELECT 1 FROM u) OR v): [1]k  calls 0
+SELECT k FROM t WHERE v AND NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9): [1]k  calls 4
+SELECT k FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) AND v: [1]k  calls 4
+SELECT k FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) OR v: [1]k [2]k [3]k  calls 4
+SELECT k FROM t WHERE v AND (NOT EXISTS (SELECT 1 FROM u WHERE f(b) > 9) OR v): [1]k  calls 4
+SELECT k FROM t WHERE v AND (SELECT f(max(a)) FROM u): [1]k  calls 2
+SELECT k FROM t WHERE (SELECT f(max(a)) FROM u) AND v: [1]k  calls 2
+SELECT k FROM t WHERE (SELECT f(max(a)) FROM u) OR v: [1]k [2]k [3]k  calls 2
+SELECT k FROM t WHERE v AND ((SELECT f(max(a)) FROM u) OR v): [1]k  calls 2
+SELECT k FROM t WHERE v AND (SELECT f(a) FROM e):  calls 0
+SELECT k FROM t WHERE (SELECT f(a) FROM e) AND v:  calls 0
+SELECT k FROM t WHERE (SELECT f(a) FROM e) OR v: [1]k  calls 0
+SELECT k FROM t WHERE v AND ((SELECT f(a) FROM e) OR v): [1]k  calls 0
+SELECT k FROM t WHERE v AND k IN (SELECT f(a) FROM u): [1]k  calls 4
+SELECT k FROM t WHERE k IN (SELECT f(a) FROM u) AND v: [1]k  calls 4
+SELECT k FROM t WHERE k IN (SELECT f(a) FROM u) OR v: [1]k [2]k  calls 4
+SELECT k FROM t WHERE v AND (k IN (SELECT f(a) FROM u) OR v): [1]k  calls 4
+SELECT k FROM t WHERE v AND 3 IN (SELECT f(a) FROM u):  calls 4
+SELECT k FROM t WHERE 3 IN (SELECT f(a) FROM u) AND v:  calls 4
+SELECT k FROM t WHERE 3 IN (SELECT f(a) FROM u) OR v: [1]k  calls 4
+SELECT k FROM t WHERE v AND (3 IN (SELECT f(a) FROM u) OR v): [1]k  calls 4
+SELECT k FROM t WHERE v AND EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)): Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) AND v: Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) OR v: Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE v AND (EXISTS (SELECT 1 FROM u WHERE abs(-9223372036854775807 - a)) OR v): Unable to execute statement: integer overflow calls 0
+SELECT k FROM t WHERE v AND (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) AND v: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) OR v: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE v AND ((SELECT json_extract('x', '$')) OR v): Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE v AND EXISTS (SELECT 1 FROM e WHERE f(a)):  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM e WHERE f(a)) AND v:  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM e WHERE f(a)) OR v: [1]k  calls 0
+SELECT k FROM t WHERE v AND (EXISTS (SELECT 1 FROM e WHERE f(a)) OR v): [1]k  calls 0
+SELECT k FROM e, t WHERE EXISTS (SELECT 1 FROM u WHERE f(a)):  calls 0
+SELECT count(*) FROM e WHERE EXISTS (SELECT 1 FROM u WHERE f(a)): [0]count(*)  calls 0
+SELECT k, u.a FROM t, u WHERE EXISTS (SELECT 1 FROM u WHERE f(a)) AND u.a = t.k: [1,1]k [2,2]k  calls 2
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k AND EXISTS (SELECT 1 FROM u WHERE f(a)): [1,1]k [2,2]k [3,null]k  calls 2
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k WHERE EXISTS (SELECT 1 FROM u WHERE f(a)): [1,1]k [2,2]k [3,null]k  calls 2
+SELECT k, u.a FROM t JOIN u ON u.a = t.k AND EXISTS (SELECT 1 FROM u WHERE f(a)): [1,1]k [2,2]k  calls 2
+SELECT k, u.a FROM t RIGHT JOIN u ON u.a = t.k AND EXISTS (SELECT 1 FROM u WHERE f(a)): [1,1]k [2,2]k  calls 2
+SELECT k, count(*) FROM t WHERE EXISTS (SELECT 1 FROM u WHERE f(a)) GROUP BY v: [3,1]k [2,1]k [1,1]k  calls 2
+SELECT k FROM t WHERE k = 9 AND EXISTS (SELECT 1 FROM u WHERE f(a)):  calls 0
+SELECT k FROM t WHERE k BETWEEN 7 AND 9 AND EXISTS (SELECT 1 FROM u WHERE f(a)):  calls 0
+SELECT 1 WHERE EXISTS (SELECT 1 FROM u WHERE f(a)): [1]1  calls 2
+SELECT max(k) FROM t WHERE EXISTS (SELECT 1 FROM u WHERE f(a)): [3]max(k)  calls 2
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE f(a)) ORDER BY v DESC LIMIT 1: [1]k  calls 2
+SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE f(a)) LIMIT 0:  calls 0
+UPDATE t SET v = v WHERE k > 9 AND EXISTS (SELECT 1 FROM u WHERE f(a)) RETURNING k:  calls 0
+DELETE FROM e WHERE EXISTS (SELECT 1 FROM u WHERE f(a)) RETURNING a:  calls 0
+DELETE FROM t WHERE k > 9 AND EXISTS (SELECT 1 FROM u WHERE f(a)) RETURNING k:  calls 0
+SELECT k FROM e, t WHERE (SELECT f(0)):  calls 0
+SELECT count(*) FROM e WHERE (SELECT f(0)): [0]count(*)  calls 0
+SELECT k, u.a FROM t, u WHERE (SELECT f(0)) AND u.a = t.k:  calls 2
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k AND (SELECT f(0)): [1,null]k [2,null]k [3,null]k  calls 2
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k WHERE (SELECT f(0)):  calls 2
+SELECT k, u.a FROM t JOIN u ON u.a = t.k AND (SELECT f(0)):  calls 2
+SELECT k, u.a FROM t RIGHT JOIN u ON u.a = t.k AND (SELECT f(0)): [null,1]k [null,2]k  calls 2
+SELECT k, u.a FROM e RIGHT JOIN u ON u.a = e.a WHERE (SELECT f(0)):  calls 2
+SELECT k, count(*) FROM t WHERE (SELECT f(0)) GROUP BY v:  calls 2
+SELECT k FROM t WHERE k = 9 AND (SELECT f(0)):  calls 0
+SELECT k FROM t WHERE k BETWEEN 7 AND 9 AND (SELECT f(0)):  calls 0
+SELECT 1 WHERE (SELECT f(0)):  calls 2
+SELECT max(k) FROM t WHERE (SELECT f(0)): [null]max(k)  calls 2
+SELECT k FROM t WHERE (SELECT f(0)) ORDER BY v DESC LIMIT 1:  calls 2
+SELECT k FROM t WHERE (SELECT f(0)) LIMIT 0:  calls 0
+UPDATE t SET v = v WHERE k > 9 AND (SELECT f(0)) RETURNING k:  calls 0
+DELETE FROM e WHERE (SELECT f(0)) RETURNING a:  calls 0
+DELETE FROM t WHERE k > 9 AND (SELECT f(0)) RETURNING k:  calls 0
+SELECT k FROM e, t WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)):  calls 0
+SELECT count(*) FROM e WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)): [0]count(*)  calls 0
+SELECT k, u.a FROM t, u WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)) AND u.a = t.k:  calls 0
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k AND EXISTS (SELECT f(a) FROM e WHERE f(a)): [1,null]k [2,null]k [3,null]k  calls 0
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)):  calls 0
+SELECT k, u.a FROM t JOIN u ON u.a = t.k AND EXISTS (SELECT f(a) FROM e WHERE f(a)):  calls 0
+SELECT k, u.a FROM t RIGHT JOIN u ON u.a = t.k AND EXISTS (SELECT f(a) FROM e WHERE f(a)): [null,1]k [null,2]k  calls 0
+SELECT k, u.a FROM e RIGHT JOIN u ON u.a = e.a WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)):  calls 0
+SELECT k, count(*) FROM t WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)) GROUP BY v:  calls 0
+SELECT k FROM t WHERE k = 9 AND EXISTS (SELECT f(a) FROM e WHERE f(a)):  calls 0
+SELECT k FROM t WHERE k BETWEEN 7 AND 9 AND EXISTS (SELECT f(a) FROM e WHERE f(a)):  calls 0
+SELECT 1 WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)):  calls 0
+SELECT max(k) FROM t WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)): [null]max(k)  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)) ORDER BY v DESC LIMIT 1:  calls 0
+SELECT k FROM t WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)) LIMIT 0:  calls 0
+UPDATE t SET v = v WHERE k > 9 AND EXISTS (SELECT f(a) FROM e WHERE f(a)) RETURNING k:  calls 0
+DELETE FROM e WHERE EXISTS (SELECT f(a) FROM e WHERE f(a)) RETURNING a:  calls 0
+DELETE FROM t WHERE k > 9 AND EXISTS (SELECT f(a) FROM e WHERE f(a)) RETURNING k:  calls 0
+SELECT k FROM e, t WHERE (SELECT json_extract('x', '$')):  calls 0
+SELECT count(*) FROM e WHERE (SELECT json_extract('x', '$')): [0]count(*)  calls 0
+SELECT k, u.a FROM t, u WHERE (SELECT json_extract('x', '$')) AND u.a = t.k: Unable to execute statement: malformed JSON calls 0
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k AND (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k, u.a FROM t LEFT JOIN u ON u.a = t.k WHERE (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k, u.a FROM t JOIN u ON u.a = t.k AND (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k, u.a FROM t RIGHT JOIN u ON u.a = t.k AND (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k, u.a FROM e RIGHT JOIN u ON u.a = e.a WHERE (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k, count(*) FROM t WHERE (SELECT json_extract('x', '$')) GROUP BY v: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE k = 9 AND (SELECT json_extract('x', '$')):  calls 0
+SELECT k FROM t WHERE k BETWEEN 7 AND 9 AND (SELECT json_extract('x', '$')):  calls 0
+SELECT 1 WHERE (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT max(k) FROM t WHERE (SELECT json_extract('x', '$')): Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) ORDER BY v DESC LIMIT 1: Unable to execute statement: malformed JSON calls 0
+SELECT k FROM t WHERE (SELECT json_extract('x', '$')) LIMIT 0:  calls 0
+UPDATE t SET v = v WHERE k > 9 AND (SELECT json_extract('x', '$')) RETURNING k:  calls 0
+DELETE FROM e WHERE (SELECT json_extract('x', '$')) RETURNING a:  calls 0
+DELETE FROM t WHERE k > 9 AND (SELECT json_extract('x', '$')) RETURNING k:  calls 0
