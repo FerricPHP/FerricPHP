@@ -1810,6 +1810,8 @@ pub(crate) struct Connection {
     busy_ms: Cell<u64>,
     /// How many of its queries are open.
     open: Cell<u32>,
+    /// How many statements give rows that the engine has ended with.
+    showing: Rc<Cell<u32>>,
     /// Whether a transaction was open when the last statement began.
     within: Cell<bool>,
     /// Whether a malformed page was met in the open transaction, which can't
@@ -2144,7 +2146,11 @@ impl compat::Settings for Connection {
     }
 
     fn set_case_sensitive_like(&self, on: bool) {
-        // `sqlite3RegisterLikeFunctions()` puts its own in the place of others.
+        // `sqlite3RegisterLikeFunctions()` puts its own in the place of others,
+        // which isn't done while a statement runs.
+        if self.engine().is_some_and(|c| self.is_stepping(&c)) {
+            return;
+        }
         if self.rules.has_function("like") {
             for count in [2, 3] {
                 self.create_function(b"like", count, 0, None);
@@ -3250,6 +3256,7 @@ impl Connection {
             changed: Cell::new(None),
             busy_ms: Cell::new(0),
             open: Cell::new(0),
+            showing: Rc::default(),
             within: Cell::new(false),
             met_corrupt: Cell::new(false),
             programs: RefCell::default(),
@@ -7213,6 +7220,18 @@ impl Connection {
         Err(Some(msg))
     }
 
+    /// Whether a statement has more to give.
+    fn is_stepping(&self, conn: &tc::Connection) -> bool {
+        conn.has_active_root_statement() || self.showing.get() > 0
+    }
+
+    /// A statement that runs may use the function or the collation.
+    fn in_use(&self, what: &str) -> i32 {
+        let text = format!("unable to delete/modify {what} due to active statements");
+        self.set_error(SQLITE_BUSY, Some(text.into_bytes()));
+        SQLITE_BUSY
+    }
+
     /// `sqlite3_create_function_v2()`; `None` removes the function.
     pub fn create_function(
         &self,
@@ -7221,8 +7240,6 @@ impl Connection {
         flags: i64,
         func: Option<UserFunction>,
     ) -> i32 {
-        self.forget_programs();
-        self.plain.set(false);
         let Some(conn) = self.engine() else {
             return SQLITE_MISUSE;
         };
@@ -7234,6 +7251,11 @@ impl Connection {
         if name.is_empty() || name.len() > 255 || !(-1..=127).contains(&argc) {
             return SQLITE_MISUSE;
         }
+        if func.is_some() && self.is_stepping(&conn) && self.rules.finds(&name, argc) {
+            return self.in_use("user-function");
+        }
+        self.forget_programs();
+        self.plain.set(false);
         let key = name.to_ascii_lowercase();
         let mut functions = self.rules.functions.borrow_mut();
         let mut all = functions.remove(&key).map_or_else(Vec::new, |f| f.to_vec());
@@ -7291,6 +7313,9 @@ impl Connection {
         };
         let name = text_of(until_nul(name));
         let on = func.is_some();
+        if on && self.is_stepping(&conn) && self.rules.has_collation(&name) {
+            return self.in_use("collation sequence");
+        }
         self.rules.set_collation(&name, func.map(Rc::from));
         if !on {
             conn.unregister_external_collation(&name);
@@ -8183,6 +8208,25 @@ fn tail_of(sql: &[u8], consumed: usize) -> usize {
 struct BufferedRows {
     rows: Vec<Vec<tc::Value>>,
     cursor: usize,
+    /// Counts them in [`Connection::showing`].
+    count: Rc<Cell<u32>>,
+}
+
+impl BufferedRows {
+    fn new(conn: &Connection, rows: Vec<Vec<tc::Value>>) -> Self {
+        conn.showing.set(conn.showing.get() + 1);
+        Self {
+            rows,
+            cursor: 0,
+            count: Rc::clone(&conn.showing),
+        }
+    }
+}
+
+impl Drop for BufferedRows {
+    fn drop(&mut self) {
+        self.count.set(self.count.get() - 1);
+    }
 }
 
 /// A prepared statement. A NULL statement (SQL without any statement) is
@@ -8526,13 +8570,17 @@ impl RawStatement {
         // Advancing through already-buffered rows (normalized EXPLAIN or
         // SQLite-compatible custom-collation ORDER BY).
         if self.state.get() == StepState::Row {
-            if let Some(buf) = self.buffered.borrow_mut().as_mut() {
-                drop(guard);
+            let more = self.buffered.borrow_mut().as_mut().map(|buf| {
                 buf.cursor += 1;
-                if buf.cursor < buf.rows.len() {
+                buf.cursor < buf.rows.len()
+            });
+            if let Some(more) = more {
+                drop(guard);
+                if more {
                     self.conn.set_error(SQLITE_ROW, None);
                     return SQLITE_ROW;
                 }
+                *self.buffered.borrow_mut() = None;
                 self.state.set(StepState::Halted);
                 self.closes();
                 *self.result.borrow_mut() = LastError::default();
@@ -8612,10 +8660,8 @@ impl RawStatement {
                         return SQLITE_DONE;
                     }
                     Ok(n) => {
-                        *self.buffered.borrow_mut() = Some(BufferedRows {
-                            rows: vec![Vec::new(); n],
-                            cursor: 0,
-                        });
+                        let rows = vec![Vec::new(); n];
+                        *self.buffered.borrow_mut() = Some(BufferedRows::new(&self.conn, rows));
                         self.state.set(StepState::Row);
                         *self.result.borrow_mut() = LastError::default();
                         self.conn.set_error(SQLITE_ROW, None);
@@ -8786,10 +8832,8 @@ impl RawStatement {
                         *self.buffered.borrow_mut() = None;
                         Ok(false)
                     } else {
-                        *self.buffered.borrow_mut() = Some(BufferedRows {
-                            rows: final_rows,
-                            cursor: 0,
-                        });
+                        *self.buffered.borrow_mut() =
+                            Some(BufferedRows::new(&self.conn, final_rows));
                         Ok(true)
                     }
                 }
@@ -8807,7 +8851,7 @@ impl RawStatement {
                 done.map(|rows| {
                     let any = !rows.is_empty() && begun.is_none();
                     if any {
-                        *self.buffered.borrow_mut() = Some(BufferedRows { rows, cursor: 0 });
+                        *self.buffered.borrow_mut() = Some(BufferedRows::new(&self.conn, rows));
                     }
                     any
                 })
@@ -8841,10 +8885,8 @@ impl RawStatement {
                     && (matches!(err, LimboError::Corrupt(_))
                         || err.sqlite_extended_result_code() & 0xff == SQLITE_CORRUPT)
                 {
-                    *self.buffered.borrow_mut() = Some(BufferedRows {
-                        rows: vec![vec![tc::Value::build_text(err.to_string())]],
-                        cursor: 0,
-                    });
+                    let rows = vec![vec![tc::Value::build_text(err.to_string())]];
+                    *self.buffered.borrow_mut() = Some(BufferedRows::new(&self.conn, rows));
                     res = Ok(true);
                 }
             }
@@ -8855,7 +8897,7 @@ impl RawStatement {
         if let Some(rows) = self.conn.returned_since(returned) {
             // `RETURNING` of a statement on a view, which is done.
             if matches!(res, Ok(false)) {
-                *self.buffered.borrow_mut() = Some(BufferedRows { rows, cursor: 0 });
+                *self.buffered.borrow_mut() = Some(BufferedRows::new(&self.conn, rows));
                 res = Ok(true);
             }
         }
