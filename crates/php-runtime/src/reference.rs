@@ -444,6 +444,20 @@ impl Drop for PhpRef {
     }
 }
 
+impl PhpRef {
+    /// `rc_dtor_func` of the reference at `block`, whose count was taken to 0.
+    ///
+    /// # Safety
+    /// `block` is a reference's; no handle of it is left.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one call
+    #[allow(clippy::cast_ptr_alignment)] // a block's address, 8-aligned
+    pub(crate) unsafe fn free_last(block: *mut u32) {
+        // SAFETY: the caller's.
+        free_ref(unsafe { NonNull::new_unchecked(block.cast::<RefBox>()) });
+    }
+}
+
 /// The value of the reference at `block` when this is its last handle and
 /// it is bound to no typed property: moved out, the block freed ([`free_ref`]).
 /// `None` leaves everything as it is.

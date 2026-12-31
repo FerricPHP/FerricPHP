@@ -382,7 +382,8 @@ unsafe fn ref_released(p: *mut u8) {
 
 /// `rc_dtor_func`: the last holder of a counted value lets go. Out of line
 /// and cold, so that the inline release ([`drop_raw`]) stays a few
-/// instructions wherever it is used.
+/// instructions wherever it is used; and it calls nothing but in its last
+/// act: the type says which destroy function the block goes to.
 ///
 /// # Safety
 ///
@@ -390,18 +391,29 @@ unsafe fn ref_released(p: *mut u8) {
 /// 1, and is not used again.
 #[cold]
 #[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
 pub(crate) unsafe fn drop_last(p: *mut u8) {
-    // SAFETY: the caller's: the type says which handle the payload word
-    // is; it is read out once and dropped through the handle type's own
-    // release, which sees the last count.
+    // SAFETY: the caller's: the type says whose block the payload word is
+    // the address of. A handle is that address: no other is left, and this
+    // one is given up here.
     unsafe {
-        let w = p.cast::<*mut u8>().read();
+        let block = p.cast::<*mut u32>().read();
+        debug_assert_eq!(*block, 1);
         match *p.add(TYPE_OFFSET) {
-            ty::STRING => drop(std::mem::transmute::<*mut u8, ZStr>(w)),
-            ty::ARRAY => drop(std::mem::transmute::<*mut u8, ZArray>(w)),
-            ty::OBJECT => drop(std::mem::transmute::<*mut u8, Obj>(w)),
-            ty::RESOURCE => drop(std::mem::transmute::<*mut u8, Resource>(w)),
-            ty::REFERENCE => drop(std::mem::transmute::<*mut u8, PhpRef>(w)),
+            ty::STRING => crate::string::free_block(block.cast()),
+            ty::ARRAY => {
+                *block = 0;
+                ZArray::free_last(block);
+            }
+            ty::OBJECT => {
+                let o = &*p.cast::<Obj>();
+                (o.head().meta.release)(o);
+            }
+            ty::REFERENCE => {
+                *block = 0;
+                PhpRef::free_last(block);
+            }
+            ty::RESOURCE => drop(std::mem::transmute::<*mut u32, Resource>(block)),
             _ => {}
         }
     }
@@ -1684,6 +1696,20 @@ impl Value {
             }
             _ => {}
         }
+    }
+
+    /// `rc_dtor_func(Z_COUNTED_P(p))`: the release of a last handle, for who
+    /// has looked at the count already.
+    ///
+    /// # Safety
+    ///
+    /// `p` points at a valid counted value whose count is 1, and is not used
+    /// again.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one call
+    pub unsafe fn release_last(p: *mut Value) {
+        // SAFETY: the caller's.
+        unsafe { drop_last(p.cast()) }
     }
 
     /// `zval_ptr_dtor`: [`release`](Self::release) of a value that becomes a
