@@ -11586,6 +11586,19 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
     }
 }
 
+/// `i_zval_ptr_dtor` of the value at `p`, as the elements of an array being
+/// destroyed are released: a possible root when others hold it too.
+///
+/// # Safety
+///
+/// `p` is a valid value, not used again.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of a reference's destroy
+pub(crate) unsafe fn release_value(p: *mut Value) {
+    // SAFETY: the caller's.
+    unsafe { release_slot::<EngineRelease>(p.cast()) }
+}
+
 // A string is told from what can become a possible root by one compare.
 const _: () = assert!(ty::STRING < ty::ARRAY && ty::ARRAY < ty::OBJECT);
 const _: () = assert!(ty::ARRAY < ty::REFERENCE && ty::ARRAY < ty::RESOURCE);

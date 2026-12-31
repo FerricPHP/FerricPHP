@@ -485,13 +485,14 @@ pub(crate) unsafe fn into_inner(block: *mut u32) -> Option<Value> {
 #[cold]
 #[inline(never)]
 fn free_ref(p: NonNull<RefBox>) {
-    // SAFETY: the last handle is gone; the value is dropped, then the
-    // block. (Noting a root drops nothing and runs nothing: `EngineRelease`
-    // says why that is safe wherever a reference is dropped.)
+    // SAFETY: the last handle is gone; the value is released, then what is
+    // kept about typed properties, then the block. (Noting a root drops
+    // nothing and runs nothing: `EngineRelease` says why that is safe
+    // wherever a reference is dropped.)
     unsafe {
         // What others hold too becomes a possible root.
-        (*(*p.as_ptr()).value.get()).note_if_shared();
-        std::ptr::drop_in_place(p.as_ptr());
+        crate::array::release_value((*p.as_ptr()).value.get());
+        std::ptr::drop_in_place((*p.as_ptr()).sources.get());
         alloc::dealloc(p.as_ptr().cast(), Layout::new::<RefBox>());
     }
 }
