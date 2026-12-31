@@ -270,6 +270,7 @@ gaps! {
     begin_beside_others,
     main_left_alone,
     schema_of_another_process,
+    schema_version_is_written,
     sorts_beside_writer,
     delete_schema_with_keys,
     first_page,

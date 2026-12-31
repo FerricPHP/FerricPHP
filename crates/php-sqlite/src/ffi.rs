@@ -1819,8 +1819,6 @@ pub(crate) struct Connection {
     readonly_attached: RefCell<HashSet<String>>,
     /// Whether this connection was opened read-only (including read-only directory fallback).
     is_readonly: Cell<bool>,
-    /// `PRAGMA schema_version = N` override as `(engine_schema_version_at_set, override_val)`.
-    schema_version_override: Cell<Option<(u32, i64)>>,
 }
 
 /// What a statement does to the schema beside what the engine does.
@@ -2156,19 +2154,8 @@ impl compat::Settings for Connection {
         }
     }
 
-    fn schema_version_override(&self) -> Option<i64> {
-        let (base, over) = self.schema_version_override.get()?;
-        let cur = self
-            .engine()
-            .map_or(base, |c| c.with_schema(0, |s| s.schema_version));
-        Some(over + i64::from(cur.wrapping_sub(base)))
-    }
-
-    fn set_schema_version_override(&self, version: i64) {
-        let base = self
-            .engine()
-            .map_or(0, |c| c.with_schema(0, |s| s.schema_version));
-        self.schema_version_override.set(Some((base, version)));
+    fn defensive(&self) -> bool {
+        self.defensive.get()
     }
 
     fn read_schema(&self) -> bool {
@@ -3264,7 +3251,6 @@ impl Connection {
             can_keep: Cell::new(false),
             readonly_attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
-            schema_version_override: Cell::new(None),
         });
         LIVE_FILES.with(|l| {
             let mut l = l.borrow_mut();
