@@ -539,9 +539,9 @@ impl Vm {
             };
             total += pass.count;
             with_state(|s| {
-                // The re-run after destructors always finds the destructor
-                // objects buffered as roots in php-src.
-                if (pass.ran || rerun) && !pass.counted {
+                // (Not the second pass after destructors when the first freed
+                // every object that had one.)
+                if pass.ran && !pass.counted {
                     s.runs += 1;
                 }
                 s.collected += u64::try_from(pass.count).unwrap_or(0);

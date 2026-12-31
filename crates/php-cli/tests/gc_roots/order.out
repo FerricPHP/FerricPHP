@@ -1,0 +1,8 @@
+current 2 2: 9 10 11 12
+send 3 4: 12 10 11 9
+offsetGet 3 5: 11 9 10 12
+pop 2 6: 10 12 9 11
+top 2 7: 9 11 12 10
+start 0 8: 9 13 14 15
+~destructor 1 9: 15 14 13 9
+no destructor 1 10: 9 14 13 15
