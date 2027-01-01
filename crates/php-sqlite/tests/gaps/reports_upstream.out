@@ -1,0 +1,243 @@
+#14577
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA page_count
+    [3]
+  PRAGMA auto_vacuum
+    [1]
+#14387
+  PRAGMA integrity_check
+    ["ok"]
+  INSERT INTO t SELECT zeroblob(3000) FROM t
+  DELETE FROM t WHERE rowid < 3
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA page_count
+    [15]
+#14509
+  SELECT rowid FROM t WHERE a = 'bb'
+    database disk image is malformed
+  SELECT rowid FROM t WHERE a > 'aa' ORDER BY a
+    database disk image is malformed
+  SELECT * FROM t
+    ["bb"]
+  INSERT INTO t VALUES('bc')
+    not an error
+a count of 3
+#14117
+  PRAGMA page_count
+    [42]
+  CREATE TABLE u(b)
+  INSERT INTO u VALUES(hex(zeroblob(9000)))
+  DELETE FROM t WHERE rowid = 7
+  SELECT count(*), sum(length(a)) FROM t
+    [39,117000]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA page_count
+    [47]
+a count of 2
+#14117
+  PRAGMA page_count
+    [42]
+  CREATE TABLE u(b)
+  INSERT INTO u VALUES(hex(zeroblob(9000)))
+  DELETE FROM t WHERE rowid = 7
+  SELECT count(*), sum(length(a)) FROM t
+    [39,117000]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA page_count
+    [47]
+a count of 0
+#14117
+  PRAGMA page_count
+    [42]
+  CREATE TABLE u(b)
+  INSERT INTO u VALUES(hex(zeroblob(9000)))
+  DELETE FROM t WHERE rowid = 7
+  SELECT count(*), sum(length(a)) FROM t
+    [39,117000]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA page_count
+    [47]
+a count of 500
+#14117
+  PRAGMA page_count
+    [42]
+  CREATE TABLE u(b)
+  INSERT INTO u VALUES(hex(zeroblob(9000)))
+  DELETE FROM t WHERE rowid = 7
+  SELECT count(*), sum(length(a)) FROM t
+    [39,117000]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA page_count
+    [47]
+#11291
+  INSERT INTO t VALUES('a', 1)
+    UNIQUE constraint failed: t.a, t.b
+  INSERT INTO r VALUES('C2', 9)
+    UNIQUE constraint failed: r.a
+  SELECT count(*) FROM t
+    [1]
+  INSERT INTO r VALUES('c2', 9)
+  PRAGMA integrity_check
+    ["ok"]
+  SELECT b FROM r WHERE a = 'C2' COLLATE rtrim
+    [2]
+#145480
+  SELECT * FROM t
+    ["x"]
+  INSERT INTO t(a) VALUES('X')
+    not an error
+  INSERT INTO t(a) VALUES('x ')
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+    ["sqlite_autoindex_t_2","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_2",1,"u",0]
+    [1,"sqlite_autoindex_t_1",1,"u",0]
+#145481
+  SELECT * FROM t
+    ["x",null]
+  INSERT INTO t(a) VALUES('X')
+  INSERT INTO t(a) VALUES('x ')
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+    ["sqlite_autoindex_t_2","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_2",1,"u",0]
+    [1,"sqlite_autoindex_t_1",1,"u",0]
+#145482
+  SELECT * FROM t
+    ["x"]
+  INSERT INTO t(a) VALUES('X')
+    not an error
+  INSERT INTO t(a) VALUES('x ')
+    UNIQUE constraint failed: t.a
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+    ["sqlite_autoindex_t_2","t"]
+    ["sqlite_autoindex_t_3","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_3",1,"u",0]
+    [1,"sqlite_autoindex_t_2",1,"u",0]
+    [2,"sqlite_autoindex_t_1",1,"u",0]
+#145483
+  SELECT * FROM t
+    ["x"]
+  INSERT INTO t(a) VALUES('X')
+    not an error
+  INSERT INTO t(a) VALUES('x ')
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+    ["sqlite_autoindex_t_2","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_2",1,"u",0]
+    [1,"sqlite_autoindex_t_1",1,"pk",0]
+#145484
+  SELECT * FROM t
+    ["x"]
+  INSERT INTO t(a) VALUES('X')
+    not an error
+  INSERT INTO t(a) VALUES('x ')
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+    ["sqlite_autoindex_t_2","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_2",1,"pk",0]
+    [1,"sqlite_autoindex_t_1",1,"u",0]
+#145485
+  SELECT * FROM t
+    ["x"]
+  INSERT INTO t(a) VALUES('X')
+    not an error
+  INSERT INTO t(a) VALUES('x ')
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+    ["sqlite_autoindex_t_2","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_2",1,"pk",0]
+    [1,"sqlite_autoindex_t_1",1,"u",0]
+#145486
+  SELECT * FROM t
+    ["x"]
+  INSERT INTO t(a) VALUES('X')
+    not an error
+  INSERT INTO t(a) VALUES('x ')
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+    ["sqlite_autoindex_t_2","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_2",1,"pk",0]
+    [1,"sqlite_autoindex_t_1",1,"u",0]
+#145487
+  SELECT * FROM t
+    ["x"]
+  INSERT INTO t(a) VALUES('X')
+  INSERT INTO t(a) VALUES('x ')
+  SELECT name, tbl_name FROM sqlite_schema
+    ["t","t"]
+    ["sqlite_autoindex_t_1","t"]
+  PRAGMA integrity_check
+    ["ok"]
+  PRAGMA index_list(t)
+    [0,"sqlite_autoindex_t_1",1,"pk",0]
+#12728
+  ALTER TABLE Par RENAME TO q
+  ALTER TABLE "kid two" RENAME TO Kid
+  SELECT type, name, tbl_name, sql FROM sqlite_schema
+    ["table","q","q","CREATE TABLE \"q\"(a UNIQUE)"]
+    ["index","sqlite_autoindex_q_1","q",null]
+    ["table","Kid","Kid","CREATE TABLE \"Kid\"(b REFERENCES \"q\"(a))"]
+    ["index","Ix","q","CREATE INDEX Ix ON \"q\"(a)"]
+  SELECT * FROM q
+    [1]
+  DROP TABLE Kid
+  DROP TABLE q
+  SELECT count(*) FROM sqlite_schema
+    [0]
+  PRAGMA integrity_check
+    ["ok"]
+#11661
+  INSERT INTO t VALUES(1, 'now')
+    non-deterministic use of julianday() in an index
+  INSERT INTO t VALUES(2, '2024-01-01')
+  UPDATE t SET s = 'now' WHERE id = 2
+    non-deterministic use of julianday() in an index
+  UPDATE t SET s = '2024-01-02' WHERE id = 2
+  PRAGMA integrity_check
+    ["ok"]
+  CREATE TABLE c(s TEXT CHECK (date(s) > '2000-01-01'))
+  INSERT INTO c VALUES('now')
+    non-deterministic use of date() in a CHECK constraint
+  CREATE TABLE g(s TEXT, j REAL AS (julianday(s)))
+  INSERT INTO g VALUES('now')
+    non-deterministic use of julianday() in a generated column
+  SELECT j > 0 FROM g
+  CREATE INDEX p ON t(s) WHERE datetime(s, 'localtime') > ''
+    not an error
+  INSERT INTO t VALUES(3, '2024-01-01')

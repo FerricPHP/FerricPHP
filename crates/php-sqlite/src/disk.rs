@@ -1642,6 +1642,22 @@ impl FileState {
             }
         }
         Self::shown(&mut known, pos, &mut to[..n]);
+        // The size in the header is valid for the counter at 92; `SQLite` takes
+        // that of the file for any other, and for 0 (`lockBtree()`).
+        if pos == 0
+            && n >= 100
+            && to.starts_with(DB_MAGIC)
+            && (number(to, 28) == 0 || to[24..28] != to[92..96])
+        {
+            let page = match u16::from_be_bytes([to[16], to[17]]) {
+                1 => 65536,
+                size => u64::from(size),
+            };
+            let pages = self.size_of(&known)?.checked_div(page).unwrap_or(0);
+            if let Ok(pages @ 1..) = u32::try_from(pages) {
+                to[28..32].copy_from_slice(&pages.to_be_bytes());
+            }
+        }
         Ok(n)
     }
 

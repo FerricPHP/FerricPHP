@@ -1114,13 +1114,94 @@ impl Dialect for PhpDialect {
 
 /// A scalar function of this crate, by its name: [`call`] runs it.
 #[derive(Debug, Clone)]
-struct Own(Arc<str>);
+struct Own(Arc<str>, Kind);
+
+/// Those that are called for each row of ordinary queries.
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    CastText,
+    BlobToText,
+    TextToBlob,
+    Concat,
+    Other,
+}
+
+/// What the functions of these kinds make of their arguments.
+fn of_kind(kind: Kind, args: &[tc::Register]) -> Option<tc::Value> {
+    use tc::Value;
+    Some(match (kind, args) {
+        (Kind::CastText, [v]) => match v.get_value() {
+            Value::Blob(b) => Value::build_text(rawtext::encode_bytes(b).into_owned()),
+            known @ (Value::Null | Value::Text(_)) => known.clone(),
+            other => Value::build_text(other.to_string()),
+        },
+        (Kind::BlobToText, [v]) => match v.get_value() {
+            Value::Blob(b) => Value::build_text(rawtext::encode_bytes(b).into_owned()),
+            other => other.clone(),
+        },
+        (Kind::TextToBlob, [v]) => match v.get_value() {
+            Value::Text(t) if rawtext::has_sentinel_bytes(t.as_str().as_bytes()) => {
+                Value::Blob(rawtext::decode_str(t.as_str()).into_owned())
+            }
+            other => other.clone(),
+        },
+        (Kind::Concat, [a, b]) => concat(a.get_value(), b.get_value()),
+        _ => return None,
+    })
+}
+
+/// `a || b`
+fn concat(a: &tc::Value, b: &tc::Value) -> tc::Value {
+    use std::fmt::Write;
+    use tc::Value;
+    if matches!(a, Value::Null) || matches!(b, Value::Null) {
+        return Value::Null;
+    }
+    let known = |v: &Value| match v {
+        Value::Text(t) => t.as_str().len(),
+        Value::Blob(b) => b.len(),
+        _ => 20,
+    };
+    let mut out = String::with_capacity(known(a) + known(b));
+    let mut is_raw = false;
+    let mut ends = [0; 2];
+    for (v, end) in [a, b].into_iter().zip(&mut ends) {
+        match v {
+            Value::Text(t) => out.push_str(t.as_str()),
+            Value::Blob(bytes) => out.push_str(&rawtext::encode_bytes(bytes)),
+            other => {
+                let _ = write!(out, "{other}");
+            }
+        }
+        *end = out.len();
+        is_raw |= !matches!(v, Value::Numeric(_));
+    }
+    // Bytes that are no character on either side may be one together.
+    if is_raw && rawtext::has_sentinel_bytes(out.as_bytes()) {
+        let (a, b) = out.split_at(ends[0]);
+        let both = [rawtext::decode_str(a), rawtext::decode_str(b)].concat();
+        return Value::build_text(rawtext::encode_bytes(&both).into_owned());
+    }
+    Value::build_text(out)
+}
 
 impl ScalarFunction for Own {
     type Call = Self;
 
     fn create_call(&self) -> tc::Result<Self> {
         Ok(self.clone())
+    }
+
+    fn at_once(
+        &self,
+        context: &ScalarFuncContext<'_>,
+        args: &[tc::Register],
+    ) -> Option<tc::Result<tc::Value>> {
+        let known = of_kind(self.1, args).map(Ok);
+        known.or_else(|| {
+            let args: Vec<tc::Value> = args.iter().map(|r| r.get_value().clone()).collect();
+            Some(call(context.connection, &self.0, &args))
+        })
     }
 }
 
@@ -1143,13 +1224,20 @@ impl ScalarCall for Own {
 
 /// The function `name` of this crate as the engine calls it.
 pub(crate) fn own(name: &str) -> Func {
+    let kind = match name {
+        "__ferric_cast_text" => Kind::CastText,
+        "__ferric_blob_to_text" => Kind::BlobToText,
+        "__ferric_text_to_blob" => Kind::TextToBlob,
+        "__ferric_concat" => Kind::Concat,
+        _ => Kind::Other,
+    };
     Func::External(Arc::new(ExternalFunc {
         name: name.to_string(),
         func: ExtFunc::NativeScalar {
             arity: FunctionArity::Variadic,
             deterministic: true,
             return_type: None,
-            function: Arc::new(Own(Arc::from(name))),
+            function: Arc::new(Own(Arc::from(name), kind)),
         },
     }))
 }
@@ -1175,49 +1263,6 @@ fn call(conn: &tc::Connection, name: &str, args: &[tc::Value]) -> tc::Result<tc:
                 rules.returned_count.set(rules.returned_count.get() + 1);
             }
             Ok(tc::Value::Null)
-        }
-        ("__ferric_cast_text", [v]) => Ok(match v {
-            tc::Value::Null => tc::Value::Null,
-            tc::Value::Text(t) => tc::Value::Text(t.clone()),
-            tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
-            other => tc::Value::build_text(other.to_string()),
-        }),
-        ("__ferric_blob_to_text", [v]) => Ok(match v {
-            tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
-            other => other.clone(),
-        }),
-        ("__ferric_text_to_blob", [v]) => Ok(match v {
-            tc::Value::Text(t) if rawtext::has_sentinel_bytes(t.as_str().as_bytes()) => {
-                tc::Value::Blob(rawtext::decode_str(t.as_str()).into_owned())
-            }
-            other => other.clone(),
-        }),
-        ("__ferric_concat", [a, b]) => {
-            if matches!(a, tc::Value::Null) || matches!(b, tc::Value::Null) {
-                return Ok(tc::Value::Null);
-            }
-            fn to_s(v: &tc::Value) -> std::borrow::Cow<'_, str> {
-                match v {
-                    tc::Value::Text(t) => std::borrow::Cow::Borrowed(t.as_str()),
-                    tc::Value::Blob(bytes) => rawtext::encode_bytes(bytes),
-                    other => std::borrow::Cow::Owned(other.to_string()),
-                }
-            }
-            let (sa, sb) = (to_s(a), to_s(b));
-            // Bytes that are no character on either side may be one together.
-            if [&sa, &sb]
-                .iter()
-                .any(|s| rawtext::has_sentinel_bytes(s.as_bytes()))
-            {
-                let both = [rawtext::decode_str(&sa), rawtext::decode_str(&sb)].concat();
-                return Ok(tc::Value::build_text(
-                    rawtext::encode_bytes(&both).into_owned(),
-                ));
-            }
-            let mut out = String::with_capacity(sa.len() + sb.len());
-            out.push_str(&sa);
-            out.push_str(&sb);
-            Ok(tc::Value::build_text(out))
         }
         ("__ferric_fts_match", args) => Ok(vtabs::eval_fts_match(args)),
         ("__ferric_fts_snippet", args) => Ok(vtabs::eval_fts_snippet(args)),

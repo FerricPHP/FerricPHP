@@ -326,4 +326,5 @@ gaps! {
     pragmas_on_or_off,
     what_sqlite_refuses,
     writes_reused_statement,
+    reports_upstream,
 }

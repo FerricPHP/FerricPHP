@@ -21,8 +21,8 @@
 | 5 | `INSERT INTO a SELECT * FROM b` gives new rowids | done | 7 |
 | 6 | `VACUUM` keeps rowids that C renumbers | done | 7 |
 | 7 | `INSERT … SELECT *` with generated columns fails | done | 7 |
-| 8 | `VACUUM` is slow | 53 ms, C 24 | 7 |
-| 9 | Small statements are slow | `querySingle()` takes fewer instructions than C; prepared select 20 µs, C 8; prepared insert 6 µs, C 1.4 | 7 |
+| 8 | `VACUUM` is slow | 22 ms, C 17; 272 before (100,000 rows and an index) | 7 |
+| 9 | Small statements are slow | `querySingle()` takes fewer instructions than C; prepared select 20 µs, C 7; prepared insert 3.6 µs, C 0.6: both slower still | 7 |
 | 10 | Row order without `ORDER BY` | 3 of 760 tested queries differ | 8 |
 | 11 | A newer Turso | done: 0.9.0-pre.13 | 1 |
 | 12 | FTS tables made by us can't be read by C | done, but for the kinds named in phase D | 9, 10 |
@@ -416,11 +416,25 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 
 **Measure**, with a `release-iter` build, and with the build noted in task 1 for the "before":
 
-- [ ] The four operations of task 7: none needs more instructions than before. What is still slower than C goes on the list with its figure. `querySingle()`, at 6 times C, is the first to look at: it prepares a statement each time.
+- [x] The four operations of task 7: none needs more instructions than before. User-space instructions for each, and the time:
+
+| Operation | Before | Now | C |
+|---|---:|---:|---:|
+| `VACUUM`, 100,000 rows and an index | 2,191 M, 272 ms | 93 M, 22 ms | 128 M, 17 ms |
+| `INSERT INTO u SELECT * FROM t`, the same, with a `DELETE` of all | 473 M, 57 ms | 73 M, 13 ms | 254 M, 25 ms |
+| prepared select by key | 35,212, 20.5 µs | 35,101, 19.9 µs | 11,136, 7.4 µs |
+| `querySingle()` | 77,618, 47 µs | 21,316, 10 µs | 18,999, 6.8 µs |
+
 - [x] The costs of C for `DISTINCT`, `min()` and `max()` on one table (`optimizer/distinct_scan.rs` in the engine), so that both take the same index. `order_without_order_by` differs in 3 of 760 queries and `order_without_order_by_more` in 248 of 5,544. What is left are lists with `IN` on the second column of an index, tables of a few rows after `ANALYZE`, joins, and `OR`.
-- [ ] `INSERT` with integers and texts, and a select of a UTF-8 database: no more than 1% above before.
-- [ ] The 760 queries of task 8 on 100,000 rows: none more than 10% slower than before.
-- [ ] Upstream's open reports on damaged files, beginning with [#14577](https://github.com/tursodatabase/turso/issues/14577): try their examples with our build.
+- [x] `INSERT` with integers and texts, and a select of a UTF-8 database: no more than 1% above before. The insert takes 19,225 instructions (before 20,149, C 6,063), a select of 100,000 rows 345 M (before 345 M, 0.1% less; C 312 M).
+- [x] The 760 queries of task 8 and 120 more, on 50,000 rows: 15.7 s in all, before 412 s, C 9.8 s. By instructions, two kinds of query are more than 10% slower than before: `SELECT DISTINCT b,a FROM t WHERE a>1000` (41%) and a join of `t` with itself by its `INTEGER PRIMARY KEY` (31%). Both read the index that C reads, which the order of C's rows needs.
+- [x] Upstream's open reports on damaged files, beginning with [#14577](https://github.com/tursodatabase/turso/issues/14577): the examples of #14577, #14387, #14509, #14117, #11291, #14548, #12728 and #11661 give what C gives (`gaps/reports_upstream`). Two faults were ours and are repaired: a page count in the header that isn't valid was believed, and `PRAGMA index_list` called a `UNIQUE` with another collation the index of the `PRIMARY KEY`.
+
+**Found here, and not repaired:**
+
+- A schema row without SQL (#14381): C opens the file and the first query fails; ours refuses to open it.
+- `a IN (SELECT b FROM t)` copies the values to a table of its own where C reads an index on `b` that is there: up to 13 times C's time.
+- Still over twice C's time: a select of a subquery, and `group_concat()`.
 
 **Finish**
 

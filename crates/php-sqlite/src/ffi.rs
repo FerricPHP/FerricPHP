@@ -7376,7 +7376,9 @@ impl Connection {
 
     /// `sqlite3_get_autocommit()`.
     pub fn get_autocommit(&self) -> bool {
-        self.engine().is_none_or(|c| c.get_auto_commit())
+        // (Each row asks for it: no `Arc` is made for that.)
+        let conn = self.conn.borrow();
+        conn.as_ref().is_none_or(|c| c.get_auto_commit())
     }
 
     /// `sqlite3_load_extension()`. The engine cannot load `SQLite` C
