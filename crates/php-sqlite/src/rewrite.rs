@@ -80,123 +80,10 @@ pub(crate) fn parse_unnamed(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
 
 fn read(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>, usize)> {
     let mut parser = Parser::new(sql.as_bytes());
-    let mut cmd = match parser.next_cmd() {
-        Ok(cmd) => cmd,
-        Err(e) => return parse_otherwise(sql, e, rules),
-    };
-    let used = parser.offset();
-    if let Some(cmd) = &mut cmd {
-        let read = sql.as_bytes().get(..used);
-        if read.is_some_and(|s| s.contains(&b'[')) {
-            let mut elements = Elements(false);
-            visit(statement(cmd), &mut elements);
-            if let Some(named) = with_as(sql).filter(|_| elements.0) {
-                *cmd = named;
-            }
-        }
+    match parser.next_cmd() {
+        Ok(cmd) => Ok((cmd, parser.offset())),
+        Err(e) => parse_otherwise(sql, e, rules),
     }
-    Ok((cmd, used))
-}
-
-/// `x[1]`, an element of an array in the engine. For `SQLite` a name in
-/// brackets is another name of `x`.
-struct Elements(bool);
-
-impl Visit for Elements {
-    fn expr(&mut self, e: &mut Expr) {
-        if let Expr::FunctionCall { name, .. } = e {
-            self.0 |= matches!(name.as_str(), "array_element" | "array_slice");
-        }
-    }
-}
-
-/// The first statement of `sql` with the `AS` a name in brackets can go
-/// without, for the engine's parser takes it for an index.
-fn with_as(sql: &str) -> Option<Cmd> {
-    /// Words an operand doesn't end with.
-    const WORDS: [&str; 50] = [
-        "select",
-        "distinct",
-        "all",
-        "from",
-        "join",
-        "where",
-        "and",
-        "or",
-        "not",
-        "on",
-        "by",
-        "having",
-        "limit",
-        "offset",
-        "when",
-        "then",
-        "else",
-        "case",
-        "in",
-        "is",
-        "like",
-        "glob",
-        "match",
-        "regexp",
-        "escape",
-        "between",
-        "as",
-        "set",
-        "into",
-        "update",
-        "collate",
-        "union",
-        "except",
-        "intersect",
-        "exists",
-        "using",
-        "with",
-        "recursive",
-        "returning",
-        "over",
-        "window",
-        "view",
-        "trigger",
-        "of",
-        "table",
-        "replace",
-        "insert",
-        "delete",
-        "values",
-        "begin",
-    ];
-    let bytes = sql.as_bytes();
-    let all = tokens(bytes);
-    let makes = |w: &str| all.iter().take(4).any(|t| t.is(bytes, w));
-    if makes("create") && !makes("view") && !makes("trigger") || makes("alter") {
-        return None;
-    }
-    let mut out = String::with_capacity(sql.len() + 16);
-    let mut copied = 0;
-    for pair in all.windows(2) {
-        let [before, name] = pair else {
-            continue;
-        };
-        if bytes[name.start] != b'[' {
-            continue;
-        }
-        let last = bytes[before.end - 1];
-        let ends = matches!(
-            last,
-            b')' | b'"' | b'`' | b'\'' | b']' | b'_' | b'$' | 0x80..
-        ) || last.is_ascii_alphanumeric();
-        if ends && !WORDS.iter().any(|w| before.is(bytes, w)) {
-            out.push_str(sql.get(copied..name.start)?);
-            out.push_str(" AS ");
-            copied = name.start;
-        }
-    }
-    if copied == 0 {
-        return None;
-    }
-    out.push_str(sql.get(copied..all.last()?.end)?);
-    Parser::new(out.as_bytes()).next_cmd().ok()?
 }
 
 /// The columns of a view, and of the queries in it, that are neither columns
@@ -253,16 +140,7 @@ fn parse_otherwise(
         Error::ParseUnexpectedToken { token_text, .. } if limit(token_text) => {
             limited(sql, &tokens(sql.as_bytes()), rules).transpose()?
         }
-        _ => {
-            let all = tokens(sql.as_bytes());
-            let end = all.last().map_or(sql.len(), |t| t.end);
-            if all.iter().any(|t| sql.as_bytes()[t.start] == b'[') {
-                if let Some(cmd) = with_as(sql) {
-                    return Ok((Some(cmd), end));
-                }
-            }
-            None
-        }
+        _ => None,
     };
     let Some(text) = text else {
         return Err(refusal.into());
@@ -2371,23 +2249,11 @@ mod tests {
     #[test]
     fn names_in_brackets_without_as() {
         for (sql, want) in [
-            (
-                "select a [b c] from t [u]",
-                "select a as [b c] from t as [u]",
-            ),
-            ("select [a] from [t]", "select [a] from [t]"),
-            ("select u.[a] from t u", "select u.[a] from t u"),
-            ("select id[1]", "select id as [1]"),
-            (
-                "select case when a then [b] else [c] end [d]",
-                "select case when a then [b] else [c] end as [d]",
-            ),
-            (
-                "select 1 from t where [a] in ([b], 2) order by [a]",
-                "select 1 from t where [a] in ([b], 2) order by [a]",
-            ),
+            ("select a[b c] from t[u]", "SELECT a [b c] FROM t [u]"),
+            ("select id[1]", "SELECT id [1]"),
+            ("select f(a)[1]", "SELECT f (a) [1]"),
         ] {
-            assert_eq!(text(sql), text(want), "{sql}");
+            assert_eq!(text(sql), want, "{sql}");
         }
     }
 

@@ -98,9 +98,8 @@ pub(crate) fn object(all: &[Token], sql: &[u8]) -> Option<(String, Option<(Strin
 
 /// What to prepare in place of a `DROP ... IF EXISTS` in a database that isn't
 /// there, and the statement's length: `SQLite` only looks for the object, the
-/// engine (`message`) for the database too.
-pub(crate) fn nothing_to_drop(message: &str, sql: &[u8]) -> Option<(String, usize)> {
-    message.strip_prefix("no such database: ")?;
+/// engine for the database too.
+pub(crate) fn nothing_to_drop(sql: &[u8]) -> Option<(String, usize)> {
     let all = tokens(sql);
     let used = statement_end(sql, &all)?;
     let words = unexplained(&all, sql);

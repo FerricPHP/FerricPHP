@@ -3014,6 +3014,8 @@ fn copied(conn: &Arc<tc::Connection>, schema: &str, size: i64) -> Result<Vec<u8>
             std::fs::read(&copy).map_err(|e| LimboError::InternalError(format!("vacuum: {e}")))
         });
     let _ = run(conn, &format!("PRAGMA main.page_size = {had}"));
+    // (Else the next `VACUUM` of any database takes that size.)
+    conn.forget_next_page_size();
     let _ = std::fs::remove_file(&copy);
     let _ = std::fs::remove_file(sibling(&copy, "-wal"));
     made
@@ -4187,8 +4189,16 @@ impl Connection {
             return crate::rtree_sql::steps(&conn, stmt, sql, db);
         };
         let given = tbl_name.name.as_str();
+        // `rtreeDestroy()` needs all its tables, and `fts3DestroyMethod()` doesn't.
+        let mut exists = "IF EXISTS ";
         let (name, shadows) = if let Some((_, table)) = crate::rtree::named(&conn, Some(db), given)
         {
+            // (One of an older build has only the first, with other columns.)
+            let found = dialect::find(&conn, Some(db), &format!("{}_rowid", table.name));
+            let columns = found.and_then(|found| found.table);
+            if columns.is_some_and(|t| t.columns().iter().any(|c| c.name == "nodeno")) {
+                exists = "";
+            }
             let shadows = ["rowid", "node", "parent"].map(|of| format!("{}_{of}", table.name));
             (table.name, Vec::from(shadows))
         } else if let Some(meta) = self.rules.vtab_meta(Some(db), given) {
@@ -4201,9 +4211,6 @@ impl Connection {
         let (schema, prefix) = compat::schema_of(Some(db));
         let row = format!("DELETE FROM {schema} WHERE type = 'table' AND lower(name) = lower(?)");
         let mut steps = vec![(row, vec![tc::Value::build_text(name.clone())])];
-        // (`rtreeDestroy()` and `fts3DestroyMethod()`)
-        let is_rtree = self.rules.vtab_meta(Some(db), given).is_none();
-        let exists = if is_rtree { "" } else { "IF EXISTS " };
         let drop = |s: &String| format!("DROP TABLE {exists}{prefix}{}", compat::quoted(s));
         steps.extend(shadows.iter().map(|s| (drop(s), Vec::new())));
         steps.push(crate::rtree_sql::refresh(&prefix, &[name], &[]));
@@ -6529,9 +6536,7 @@ impl Connection {
             }
             Err(err) => {
                 let nothing = match &err {
-                    LimboError::ParseError(m) | LimboError::InvalidArgument(m) => {
-                        messages::nothing_to_drop(m, sql)
-                    }
+                    LimboError::UndefinedDatabase { .. } => messages::nothing_to_drop(sql),
                     _ => None,
                 };
                 let Some((nothing, used)) = nothing else {
@@ -7608,10 +7613,7 @@ impl Connection {
                 return false;
             }
             let has = |f: &Opened| f.state.page_size().map(i64::from) == Some(*size);
-            // The engine has pages of one size in all databases of a connection.
-            !has(file)
-                && files.iter().skip(1).all(has)
-                && self.engine().is_some_and(|conn| self.can_open_again(&conn))
+            !has(file) && self.engine().is_some_and(|conn| self.can_open_again(&conn))
         });
         if wanted.is_some() && compat::Settings::wal(self) {
             self.kept.borrow_mut().remove("page_size");
@@ -7660,7 +7662,8 @@ impl Connection {
         let _rowids = NewRowids::give(&conn);
         // Nobody else writes from here on.
         let done = self.take(&file, Need::Write).and_then(|()| {
-            let now = i64::from(conn.get_page_size().get());
+            let now = file.state.page_size();
+            let now = i64::from(now.unwrap_or_else(|| conn.get_page_size().get()));
             let copy = copied(&conn, &compat::quoted(schema), size.unwrap_or(now))
                 .map_err(|e| self.told(e, "VACUUM"))?;
             if let Some(name) = collations::missed() {
@@ -10345,7 +10348,7 @@ mod tests {
             ("create table t(a)", true),
             ("create temp table t(a)", false),
             ("attach ':memory:' as o", false),
-            ("create virtual table t using fts3(a)", false),
+            ("create virtual table t using fts3(a)", true),
         ] {
             let db = open();
             assert_eq!(db.exec(sql.as_bytes()), Ok(()), "{sql}");

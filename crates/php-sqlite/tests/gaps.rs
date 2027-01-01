@@ -166,6 +166,7 @@ gaps! {
     rtree_schema,
     rtree_texts,
     rtree_beside_others,
+    attached_page_sizes,
     virtual_table_definitions,
     virtual_tables_copied,
     virtual_tables_in_savepoints,

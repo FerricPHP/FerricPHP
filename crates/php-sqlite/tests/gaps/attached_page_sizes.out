@@ -1,0 +1,249 @@
+== 512 and 65536
+PRAGMA main.page_size
+  [512]
+PRAGMA o.page_size
+  [65536]
+SELECT count(*), sum(length(main.t.b)), sum(length(o.t.b)) FROM main.t JOIN o.t USING(a)
+  [900,1357200,1359000]
+SELECT x.id, y.id FROM o.t x, main.t y WHERE x.b > y.b ORDER BY x.b DESC, y.b, x.id, y.id LIMIT 3
+  [1,300]
+  [1,299]
+  [1,298]
+SELECT count(DISTINCT b), count(DISTINCT substr(b, 1, 2000)) FROM (SELECT b FROM o.t UNION ALL SELECT b FROM main.t)
+  [600,399]
+CREATE TABLE main.c(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO main.c SELECT * FROM o.t
+CREATE TABLE o.c AS SELECT * FROM main.t
+CREATE TABLE o.d(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO o.d SELECT * FROM main.t
+CREATE INDEX o.e ON c(b, a)
+BEGIN
+UPDATE o.c SET b = b || (SELECT max(b) FROM main.c WHERE c.a = a)
+SAVEPOINT s
+DELETE FROM main.c WHERE id % 3 = 0
+DELETE FROM o.w
+INSERT INTO o.w SELECT * FROM main.w
+ROLLBACK TO s
+UPDATE main.c SET b = (SELECT b FROM o.c WHERE c.id = id) WHERE id < 20
+COMMIT
+INSERT INTO main.w SELECT k || 'o', v FROM o.w
+VACUUM
+VACUUM o
+PRAGMA main.integrity_check
+  ["ok"]
+PRAGMA o.integrity_check
+  ["ok"]
+SELECT count(*), sum(length(b)) FROM main.c
+  [300,451537]
+SELECT count(*), sum(length(b)) FROM o.c
+  [300,456900]
+SELECT count(*), sum(length(b)) FROM o.d
+  [300,452400]
+SELECT count(*), sum(length(v)) FROM main.w
+  [600,905400]
+PRAGMA o.page_size
+  [65536]
+PRAGMA integrity_check
+  ["ok"]
+PRAGMA page_size
+  [65536]
+SELECT count(*), sum(length(b)) FROM c
+  [300,456900]
+== 65536 and 512
+PRAGMA main.page_size
+  [65536]
+PRAGMA o.page_size
+  [512]
+SELECT count(*), sum(length(main.t.b)), sum(length(o.t.b)) FROM main.t JOIN o.t USING(a)
+  [900,1359000,1357200]
+SELECT x.id, y.id FROM o.t x, main.t y WHERE x.b > y.b ORDER BY x.b DESC, y.b, x.id, y.id LIMIT 3
+  [1,300]
+  [1,299]
+  [1,298]
+SELECT count(DISTINCT b), count(DISTINCT substr(b, 1, 2000)) FROM (SELECT b FROM o.t UNION ALL SELECT b FROM main.t)
+  [600,399]
+CREATE TABLE main.c(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO main.c SELECT * FROM o.t
+CREATE TABLE o.c AS SELECT * FROM main.t
+CREATE TABLE o.d(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO o.d SELECT * FROM main.t
+CREATE INDEX o.e ON c(b, a)
+BEGIN
+UPDATE o.c SET b = b || (SELECT max(b) FROM main.c WHERE c.a = a)
+SAVEPOINT s
+DELETE FROM main.c WHERE id % 3 = 0
+DELETE FROM o.w
+INSERT INTO o.w SELECT * FROM main.w
+ROLLBACK TO s
+UPDATE main.c SET b = (SELECT b FROM o.c WHERE c.id = id) WHERE id < 20
+COMMIT
+INSERT INTO main.w SELECT k || 'o', v FROM o.w
+VACUUM
+VACUUM o
+PRAGMA main.integrity_check
+  ["ok"]
+PRAGMA o.integrity_check
+  ["ok"]
+SELECT count(*), sum(length(b)) FROM main.c
+  [300,450975]
+SELECT count(*), sum(length(b)) FROM o.c
+  [300,456900]
+SELECT count(*), sum(length(b)) FROM o.d
+  [300,453000]
+SELECT count(*), sum(length(v)) FROM main.w
+  [600,905400]
+PRAGMA o.page_size
+  [512]
+PRAGMA integrity_check
+  ["ok"]
+PRAGMA page_size
+  [512]
+SELECT count(*), sum(length(b)) FROM c
+  [300,456900]
+== 4096 and 512
+PRAGMA main.page_size
+  [4096]
+PRAGMA o.page_size
+  [512]
+SELECT count(*), sum(length(main.t.b)), sum(length(o.t.b)) FROM main.t JOIN o.t USING(a)
+  [900,1358100,1357200]
+SELECT x.id, y.id FROM o.t x, main.t y WHERE x.b > y.b ORDER BY x.b DESC, y.b, x.id, y.id LIMIT 3
+  [1,300]
+  [1,299]
+  [1,298]
+SELECT count(DISTINCT b), count(DISTINCT substr(b, 1, 2000)) FROM (SELECT b FROM o.t UNION ALL SELECT b FROM main.t)
+  [600,399]
+CREATE TABLE main.c(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO main.c SELECT * FROM o.t
+CREATE TABLE o.c AS SELECT * FROM main.t
+CREATE TABLE o.d(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO o.d SELECT * FROM main.t
+CREATE INDEX o.e ON c(b, a)
+BEGIN
+UPDATE o.c SET b = b || (SELECT max(b) FROM main.c WHERE c.a = a)
+SAVEPOINT s
+DELETE FROM main.c WHERE id % 3 = 0
+DELETE FROM o.w
+INSERT INTO o.w SELECT * FROM main.w
+ROLLBACK TO s
+UPDATE main.c SET b = (SELECT b FROM o.c WHERE c.id = id) WHERE id < 20
+COMMIT
+INSERT INTO main.w SELECT k || 'o', v FROM o.w
+VACUUM
+VACUUM o
+PRAGMA main.integrity_check
+  ["ok"]
+PRAGMA o.integrity_check
+  ["ok"]
+SELECT count(*), sum(length(b)) FROM main.c
+  [300,450956]
+SELECT count(*), sum(length(b)) FROM o.c
+  [300,456600]
+SELECT count(*), sum(length(b)) FROM o.d
+  [300,452700]
+SELECT count(*), sum(length(v)) FROM main.w
+  [600,905100]
+PRAGMA o.page_size
+  [512]
+PRAGMA integrity_check
+  ["ok"]
+PRAGMA page_size
+  [512]
+SELECT count(*), sum(length(b)) FROM c
+  [300,456600]
+== 0 and 512
+PRAGMA main.page_size
+  [4096]
+PRAGMA o.page_size
+  [512]
+SELECT count(*), sum(length(main.t.b)), sum(length(o.t.b)) FROM main.t JOIN o.t USING(a)
+  [3,3,5589]
+SELECT x.id, y.id FROM o.t x, main.t y WHERE x.b > y.b ORDER BY x.b DESC, y.b, x.id, y.id LIMIT 3
+SELECT count(DISTINCT b), count(DISTINCT substr(b, 1, 2000)) FROM (SELECT b FROM o.t UNION ALL SELECT b FROM main.t)
+  [301,201]
+CREATE TABLE main.c(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO main.c SELECT * FROM o.t
+CREATE TABLE o.c AS SELECT * FROM main.t
+CREATE TABLE o.d(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO o.d SELECT * FROM main.t
+CREATE INDEX o.e ON c(b, a)
+BEGIN
+UPDATE o.c SET b = b || (SELECT max(b) FROM main.c WHERE c.a = a)
+SAVEPOINT s
+DELETE FROM main.c WHERE id % 3 = 0
+DELETE FROM o.w
+INSERT INTO o.w SELECT * FROM main.w
+ROLLBACK TO s
+UPDATE main.c SET b = (SELECT b FROM o.c WHERE c.id = id) WHERE id < 20
+COMMIT
+INSERT INTO main.w SELECT k || 'o', v FROM o.w
+VACUUM
+VACUUM o
+PRAGMA main.integrity_check
+  ["ok"]
+PRAGMA o.integrity_check
+  ["ok"]
+SELECT count(*), sum(length(b)) FROM main.c
+  [300,450709]
+SELECT count(*), sum(length(b)) FROM o.c
+  [1,14]
+SELECT count(*), sum(length(b)) FROM o.d
+  [1,1]
+SELECT count(*), sum(length(v)) FROM main.w
+  [300,452400]
+PRAGMA o.page_size
+  [512]
+PRAGMA integrity_check
+  ["ok"]
+PRAGMA page_size
+  [512]
+SELECT count(*), sum(length(b)) FROM c
+  [1,14]
+== 0 and 65536
+PRAGMA main.page_size
+  [4096]
+PRAGMA o.page_size
+  [65536]
+SELECT count(*), sum(length(main.t.b)), sum(length(o.t.b)) FROM main.t JOIN o.t USING(a)
+  [3,3,5595]
+SELECT x.id, y.id FROM o.t x, main.t y WHERE x.b > y.b ORDER BY x.b DESC, y.b, x.id, y.id LIMIT 3
+SELECT count(DISTINCT b), count(DISTINCT substr(b, 1, 2000)) FROM (SELECT b FROM o.t UNION ALL SELECT b FROM main.t)
+  [301,201]
+CREATE TABLE main.c(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO main.c SELECT * FROM o.t
+CREATE TABLE o.c AS SELECT * FROM main.t
+CREATE TABLE o.d(id INTEGER PRIMARY KEY, a, b)
+INSERT INTO o.d SELECT * FROM main.t
+CREATE INDEX o.e ON c(b, a)
+BEGIN
+UPDATE o.c SET b = b || (SELECT max(b) FROM main.c WHERE c.a = a)
+SAVEPOINT s
+DELETE FROM main.c WHERE id % 3 = 0
+DELETE FROM o.w
+INSERT INTO o.w SELECT * FROM main.w
+ROLLBACK TO s
+UPDATE main.c SET b = (SELECT b FROM o.c WHERE c.id = id) WHERE id < 20
+COMMIT
+INSERT INTO main.w SELECT k || 'o', v FROM o.w
+VACUUM
+VACUUM o
+PRAGMA main.integrity_check
+  ["ok"]
+PRAGMA o.integrity_check
+  ["ok"]
+SELECT count(*), sum(length(b)) FROM main.c
+  [300,451309]
+SELECT count(*), sum(length(b)) FROM o.c
+  [1,16]
+SELECT count(*), sum(length(b)) FROM o.d
+  [1,1]
+SELECT count(*), sum(length(v)) FROM main.w
+  [300,453000]
+PRAGMA o.page_size
+  [65536]
+PRAGMA integrity_check
+  ["ok"]
+PRAGMA page_size
+  [65536]
+SELECT count(*), sum(length(b)) FROM c
+  [1,16]

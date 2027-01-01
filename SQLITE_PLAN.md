@@ -384,14 +384,18 @@ It also gets a step-by-step plan of its own when it starts.
 
 **Found on the way, to look at here:**
 
-- We take `INSERT INTO a SELECT … FROM b ON CONFLICT DO NOTHING`. C says `near "DO": syntax error`, as it reads `ON` as the condition of a join.
-- `DROP TABLE IF EXISTS nodb.no` in a transaction says "no such table: nodb.no", where C says nothing (`nothing_to_do`).
-- `ATTACH` refuses a database with pages of another size than the main one's. C takes it.
 - A `DELETE` or `UPDATE` in a damaged file can change another number of rows than C's before it stops.
+
+Done since: `INSERT … SELECT … FROM b ON CONFLICT` is a syntax error as in C, `DROP … IF EXISTS nodb.x` does nothing, and a database with pages of another size can be attached.
 
 ### Task 12: the SQLite tests pass
 
-This is the first time that any SQLite test is run. Expect many failures; faults of the upgrade and of the tasks after it come together.
+This is the first time that any SQLite test is run. **First run, 1 January:** 3 of 353 tests of `php_sqlite_tests` failed, 3 of 156 unit tests of `php-sqlite`, and none of php-src's 347 for the two extensions. Found and repaired:
+
+- An index with a collation of the application was read as one with a locale's order: the new engine reads the text of an index by another way than ours. A write would have damaged it.
+- `DROP TABLE` of an R*Tree table that a build before this format made.
+- The other two were tests that held the old engine's words.
+
 
 **Run**
 

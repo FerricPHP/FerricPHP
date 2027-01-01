@@ -904,6 +904,10 @@ impl Dialect for PhpDialect {
         Ok(read)
     }
 
+    fn parse_index_sql(&self, sql: &str) -> tc::Result<Option<Cmd>> {
+        Ok(self.parse_internal(sql)?.0)
+    }
+
     fn parse_table_sql(&self, _: &Schema, sql: &str, root_page: i64) -> tc::Result<BTreeTable> {
         reject_postgres_table_sql(sql)?;
         match collations::table(sql, root_page, self.ident_rules())? {

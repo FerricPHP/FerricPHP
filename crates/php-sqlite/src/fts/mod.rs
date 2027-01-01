@@ -1120,33 +1120,6 @@ pub(crate) fn unquoted(value: &str) -> String {
     inner.replace(&format!("{last}{last}"), &last.to_string())
 }
 
-/// The words of a text, of which each can be in quotes.
-pub(crate) fn words_of(value: &str) -> Vec<String> {
-    let mut all = Vec::new();
-    let mut rest = value.trim_start();
-    while let Some(first) = rest.chars().next() {
-        let end = match first {
-            '\'' | '"' => {
-                let mut end = 1;
-                loop {
-                    let Some(at) = rest[end..].find(first) else {
-                        break rest.len();
-                    };
-                    end += at + 1;
-                    if !rest[end..].starts_with(first) {
-                        break end;
-                    }
-                    end += 1;
-                }
-            }
-            _ => rest.find(char::is_whitespace).unwrap_or(rest.len()),
-        };
-        all.push(unquoted(&rest[..end]));
-        rest = rest[end..].trim_start();
-    }
-    all
-}
-
 /// Whether `INSERT INTO v(v)` names the table as a column.
 pub(crate) fn is_command(meta: &VTabMeta, columns: &[tc::ast::Name]) -> bool {
     let names_table = |c: &tc::ast::Name| c.as_str().eq_ignore_ascii_case(&meta.name);
