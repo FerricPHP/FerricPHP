@@ -261,11 +261,11 @@ REPLACE INTO t SELECT 3, 'zz'          -- C: 3=v3 3=zz 4=v4
 
 Remo's PHP half is there (see above). The engine half is ours to write.
 
-- [ ] **The small functions:** `raw_text::is_ascii`, `Value::exec_like_ascii` and `Value::exec_glob_ascii`. Then take `f87a4c3d9` and `3b3527db8`, with Remo as the author.
-- [ ] **Copying:** port `xferOptimization()` from `insert.c` for `INSERT INTO a SELECT * FROM b`, and use the same copy of whole trees for `VACUUM`. Add `Connection::set_vacuum_keeps_rowids`, then take the code of `977daab0f`. That covers items 5 to 8.
-- [ ] Take the `ignore` from the four tests that wait for this.
+- [x] **The small functions:** `raw_text::is_ascii`, `Value::exec_like_ascii` and `Value::exec_glob_ascii`. Then take `f87a4c3d9` and `3b3527db8`, with Remo as the author.
+- [x] **Copying:** port `xferOptimization()` from `insert.c` for `INSERT INTO a SELECT * FROM b`, and use the same copy of whole trees for `VACUUM`. Add `Connection::set_vacuum_keeps_rowids`, then take the code of `977daab0f`. That covers items 5 to 8.
+- [x] Take the `ignore` from the four tests that wait for this.
 - [ ] **Speed:** the message of `3daba5050` lists the ideas. Do them one at a time, one commit each, and keep only those that fewer instructions show to be worth it. That is item 9.
-- [ ] Read the code that copies trees page by page against tasks 2 and 4: it mustn't bring back 8-byte numbers or pass over a damaged page.
+- [x] Read the code that copies trees page by page against tasks 2 and 4: it mustn't bring back 8-byte numbers or pass over a damaged page.
 
 The four operations these branches are about, for the comparison in phase F:
 
@@ -287,7 +287,7 @@ The four operations these branches are about, for the comparison in phase F:
 3. **`a IN (…)`** with an index on `a DESC`: C goes through the values from the largest down.
 4. **A narrower index that covers the query:** C scans it in place of the table, if its estimated row is smaller (`szIdxRow < szTabRow`). This is the kind the issue describes.
 
-- [ ] Write the test: every query on every table with every index, each table with the rows `(a, b)` = (3, 2), (1, 4), (4, 1), (2, 3):
+- [x] Write the test: every query on every table with every index, each table with the rows `(a, b)` = (3, 2), (1, 4), (4, 1), (2, 3):
 
 ```php
 $tables = ['(a,b)','(a INT,b INT)','(a TEXT,b TEXT)','(a VARCHAR(10),b TEXT)','(a INTEGER PRIMARY KEY,b INT,c TEXT)','(id INTEGER PRIMARY KEY,a INT,b INT,c TEXT)','(id INTEGER PRIMARY KEY,a VARCHAR(255),b TEXT,c TEXT)','(a INT,b INT,c TEXT,d TEXT)'];
@@ -313,8 +313,10 @@ $queries = ['SELECT a FROM t',
     'SELECT a FROM t WHERE a IN (SELECT b FROM t)'];
 ```
 
-- [ ] Port the estimate: `estimateTableWidth()`, `estimateIndexWidth()` and the width part of `sqlite3AffinityType()`, as `BTreeTable::row_width() -> u32` and `Index::row_width() -> u32`.
-- [ ] Use it for kind 4 as `whereLoopAddBtree()` does, then fix kinds 1 to 3 one at a time, each in a commit of its own.
+- [x] Port the estimate: `estimateTableWidth()`, `estimateIndexWidth()` and the width part of `sqlite3AffinityType()`, as `BTreeTable::row_width() -> u32` and `Index::row_width() -> u32`.
+- [x] Use it for kind 4 as `whereLoopAddBtree()` does, then fix kinds 1 to 3 (one commit in the engine for all: they share the choice of the index).
+
+What is left: 3 of the 760 queries, and 403 of the 5,544 in `gaps/order_without_order_by_more`, a harder test that is new (two indexes, `ANALYZE`, `DISTINCT` of two columns, joins, `WITHOUT ROWID`). In all of them the engine finds another index cheaper than C does. Phase F has the step that ends this.
 
 ---
 
@@ -401,6 +403,7 @@ This is the first time that any SQLite test is run. Expect many failures; faults
 **Measure**, with a `release-iter` build, and with the build noted in task 1 for the "before":
 
 - [ ] The four operations of task 7: none needs more instructions than before. What is still slower than C goes on the list with its figure. `querySingle()`, at 6 times C, is the first to look at: it prepares a statement each time.
+- [ ] The costs of C for queries of one table, so that both take the same index (1 to 2 hours): `whereLoopAddBtreeIndex()`, `whereLoopAddOr()`, `whereSortingCost()` and `whereRangeScanEst()` without STAT4. After it, `order_without_order_by` has to match, and what is left of `order_without_order_by_more` are joins. With it: `min(b), a` and `max(b), a` take `a` from the row that an index of `b` gives first.
 - [ ] `INSERT` with integers and texts, and a select of a UTF-8 database: no more than 1% above before.
 - [ ] The 760 queries of task 8 on 100,000 rows: none more than 10% slower than before.
 - [ ] Upstream's open reports on damaged files, beginning with [#14577](https://github.com/tursodatabase/turso/issues/14577): try their examples with our build.

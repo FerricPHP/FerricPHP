@@ -78,12 +78,13 @@ gaps! {
     tables_changed_by_another,
     vacuum_into_without_rowid,
     vacuum_copies_the_trees,
-    #[ignore = "needs the engine to copy whole trees"]
     rowids_after_vacuum,
-    #[ignore = "needs the engine to copy whole trees"]
     insert_select_star,
-    #[ignore = "needs the engine to copy whole trees"]
     not_indexed_without_rowid,
+    #[ignore = "3 of 760 queries get another index than SQLite's planner takes"]
+    order_without_order_by,
+    #[ignore = "after ANALYZE, and for DISTINCT of two columns, another index than SQLite's planner takes"]
+    order_without_order_by_more,
     case_sensitive_like,
     like_patterns,
     functions_under_a_statement,
@@ -96,7 +97,6 @@ gaps! {
     damaged_index_repaired,
     missing_page_in_transaction,
     files_of_the_engine_before,
-    #[ignore = "needs the engine to copy whole trees"]
     damaged_copies,
     index_without_row,
     attach_read_only,

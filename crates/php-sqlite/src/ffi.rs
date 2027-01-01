@@ -2981,6 +2981,23 @@ fn engine_vacuums() -> bool {
     !cfg!(target_family = "wasm")
 }
 
+/// As long as it lives, a `VACUUM INTO` of the connection gives the rows of tables without a key
+/// and an index new rowids, as `SQLite` does for a `VACUUM`.
+struct NewRowids(Arc<tc::Connection>);
+
+impl NewRowids {
+    fn give(conn: &Arc<tc::Connection>) -> Self {
+        conn.set_vacuum_keeps_rowids(Some(false));
+        Self(Arc::clone(conn))
+    }
+}
+
+impl Drop for NewRowids {
+    fn drop(&mut self) {
+        self.0.set_vacuum_keeps_rowids(None);
+    }
+}
+
 /// The database `schema` (in quotes) of `conn` as `VACUUM INTO` writes it, in
 /// pages of `size` bytes.
 fn copied(conn: &Arc<tc::Connection>, schema: &str, size: i64) -> Result<Vec<u8>, LimboError> {
@@ -7502,6 +7519,7 @@ impl Connection {
         // prepared statement runs this.
         let _preparing = dialect::preparing(&conn);
         let _copying = views::Copying::new(&self.rules, schema);
+        let _rowids = NewRowids::give(&conn);
         // Nobody else writes from here on.
         let done = self.take(&file, Need::Write).and_then(|()| {
             let now = i64::from(conn.get_page_size().get());
