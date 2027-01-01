@@ -1,0 +1,2070 @@
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 9/ABC 7/Abc1 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 9/ABC 7/Abc1 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 9/ABC 7/Abc1 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 9/ABC 7/Abc1 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 9/ABC 7/Abc1 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 9/ABC 7/Abc1 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 9/ABC 1/abc 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 9/ABC 1/abc 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 9/ABC 1/abc 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 9/ABC 5/ABD 7/Abc1 16/aBcE 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 9/ABC 5/ABD 7/Abc1 16/aBcE 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 9/ABC 5/ABD 7/Abc1 16/aBcE 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 31/%a 28/1a 19/A 11/a 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 31/%a 28/1a 11/a 19/A 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 31/%a 28/1a 19/A 11/a 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 31/%a 28/1a 11/a 19/A 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 31/%a 28/1a 19/A 11/a 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 19/A 9/ABC 5/ABD 7/Abc1 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 19/A 9/ABC 5/ABD 7/Abc1 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 19/A 9/ABC 5/ABD 7/Abc1 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 12/7 14/7.5 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 30/-1 27/12 28/1a 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 19/A 9/ABC 5/ABD 7/Abc1 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 19/A 9/ABC 5/ABD 7/Abc1 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 19/A 9/ABC 5/ABD 7/Abc1 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 16/aBcE 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 19/A 9/ABC 5/ABD 7/Abc1 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 20/[1 19/A 9/ABC 7/Abc1 5/ABD 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 12/7 14/7.5 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 30/-1 27/12 28/1a 17/@x 18/@y 19/A 9/ABC 5/ABD 7/Abc1 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 20/[1 19/A 9/ABC 7/Abc1 5/ABD 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 19/A 9/ABC 5/ABD 7/Abc1 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%': 5/ABD 6/abcd 9/ABC 11/a 15/abd 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 5/ABD 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%': 5/ABD 6/abcd 9/ABC 11/a 15/abd 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 5/ABD 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%': 5/ABD 6/abcd 9/ABC 11/a 15/abd 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%': 19/A 9/ABC 5/ABD 7/Abc1 11/a 35/a%b 16/aBcE 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 5/ABD 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 5/ABD 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%': 9/ABC 7/Abc1 16/aBcE 39/ab\c 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 9/ABC 1/abc 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%': 9/ABC 7/Abc1 16/aBcE 39/ab\c 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 9/ABC 1/abc 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%': 9/ABC 7/Abc1 16/aBcE 39/ab\c 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 39/ab\c 1/abc 9/ABC 7/Abc1 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 39/ab\c 1/abc 9/ABC 7/Abc1 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT a.id, b.id FROM t0 a JOIN t0 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/7 10/16 10/10 10/1 39/9 39/39 39/6 39/15 1/7 1/16 1/10 1/1 38/5 38/38 6/9 6/39 6/6 6/15 15/9 15/39 15/6 15/15 
+SELECT a.id, b.id FROM t0 a LEFT JOIN t0 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t1 a JOIN t1 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/10 1/10 39/39 6/39 15/39 10/1 1/1 39/9 6/9 15/9 38/38 10/7 1/7 39/6 6/6 15/6 10/16 1/16 38/5 39/15 6/15 15/15 
+SELECT a.id, b.id FROM t1 a LEFT JOIN t1 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t2 a JOIN t2 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/7 10/16 10/10 10/1 39/9 39/39 39/6 39/15 1/7 1/16 1/10 1/1 38/5 38/38 6/9 6/39 6/6 6/15 15/9 15/39 15/6 15/15 
+SELECT a.id, b.id FROM t2 a LEFT JOIN t2 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t3 a JOIN t3 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/10 1/10 39/39 6/39 15/39 10/1 1/1 39/9 6/9 15/9 38/38 10/7 1/7 39/6 6/6 15/6 10/16 1/16 38/5 39/15 6/15 15/15 
+SELECT a.id, b.id FROM t3 a LEFT JOIN t3 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t4 a JOIN t4 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/7 10/16 10/10 10/1 39/9 39/39 39/6 39/15 1/7 1/16 1/10 1/1 38/5 38/38 6/9 6/39 6/6 6/15 15/9 15/39 15/6 15/15 
+SELECT a.id, b.id FROM t4 a LEFT JOIN t4 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 31/%a 28/1a 11/a 19/A 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 31/%a 28/1a 11/a 19/A 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 31/%a 28/1a 11/a 19/A 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 31/%a 28/1a 11/a 19/A 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 31/%a 28/1a 11/a 19/A 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 12/7 14/7.5 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 30/-1 27/12 28/1a 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 20/[1 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 39/ab\c 1/abc 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 31/%a 28/1a 11/a 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 35/a%b 36/a_b 10/ab 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 1/abc 38/abc% 6/abcd 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 19/A 9/ABC 7/Abc1 5/ABD 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 1/abc 38/abc% 6/abcd 16/aBcE 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 27/12 22/14 24/14.5 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 20/[1 19/A 9/ABC 7/Abc1 5/ABD 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 37/ 31/%a 29/- 30/-1 2/0 4/0.5 27/12 22/14 24/14.5 28/1a 32/21 34/21.5 12/7 14/7.5 17/@x 18/@y 20/[1 19/A 9/ABC 7/Abc1 5/ABD 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 12/7 14/7.5 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 30/-1 27/12 28/1a 17/@x 18/@y 20/[1 19/A 9/ABC 7/Abc1 5/ABD 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 20/[1 19/A 9/ABC 7/Abc1 5/ABD 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 30/-1 2/0 4/0.5 12/7 14/7.5 27/12 22/14 24/14.5 32/21 34/21.5 37/ 31/%a 29/- 28/1a 17/@x 18/@y 20/[1 19/A 9/ABC 7/Abc1 5/ABD 8/b 21/z 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 11/a 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 38/abc% 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 5/ABD 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 5/ABD 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 5/ABD 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 5/ABD 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc': 38/abc% 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 9/ABC 1/abc 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 9/ABC 1/abc 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%': 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 39/ab\c 1/abc 9/ABC 7/Abc1 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 39/ab\c 1/abc 9/ABC 7/Abc1 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 39/ab\c 1/abc 9/ABC 7/Abc1 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 39/ab\c 1/abc 9/ABC 7/Abc1 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 39/ab\c 1/abc 9/ABC 7/Abc1 6/abcd 16/aBcE 15/abd 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT a.id, b.id FROM t0 a JOIN t0 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/10 1/10 39/39 6/39 15/39 10/1 1/1 39/9 6/9 15/9 38/38 10/7 1/7 39/6 6/6 15/6 10/16 1/16 38/5 39/15 6/15 15/15 
+SELECT a.id, b.id FROM t0 a LEFT JOIN t0 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t1 a JOIN t1 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/10 1/10 39/39 6/39 15/39 10/1 1/1 39/9 6/9 15/9 38/38 10/7 1/7 39/6 6/6 15/6 10/16 1/16 38/5 39/15 6/15 15/15 
+SELECT a.id, b.id FROM t1 a LEFT JOIN t1 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t2 a JOIN t2 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/10 1/10 39/39 6/39 15/39 10/1 1/1 39/9 6/9 15/9 38/38 10/7 1/7 39/6 6/6 15/6 10/16 1/16 38/5 39/15 6/15 15/15 
+SELECT a.id, b.id FROM t2 a LEFT JOIN t2 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t3 a JOIN t3 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/10 1/10 39/39 6/39 15/39 10/1 1/1 39/9 6/9 15/9 38/38 10/7 1/7 39/6 6/6 15/6 10/16 1/16 38/5 39/15 6/15 15/15 
+SELECT a.id, b.id FROM t3 a LEFT JOIN t3 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t4 a JOIN t4 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/10 1/10 39/39 6/39 15/39 10/1 1/1 39/9 6/9 15/9 38/38 10/7 1/7 39/6 6/6 15/6 10/16 1/16 38/5 39/15 6/15 15/15 
+SELECT a.id, b.id FROM t4 a LEFT JOIN t4 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 28/1a 27/12 24/14.5 22/14 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 26/éa 11/a 19/A 28/1a 31/%a 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 26/éa 11/a 19/A 28/1a 31/%a 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 26/éa 11/a 19/A 28/1a 31/%a 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 26/éa 11/a 19/A 28/1a 31/%a 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 26/éa 11/a 19/A 28/1a 31/%a 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 28/1a 27/12 24/14.5 22/14 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 20/[1 18/@y 17/@x 14/7.5 12/7 34/21.5 32/21 28/1a 24/14.5 22/14 27/12 4/0.5 2/0 30/-1 29/- 31/%a 37/ 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 20/[1 18/@y 17/@x 14/7.5 12/7 34/21.5 32/21 28/1a 24/14.5 22/14 27/12 4/0.5 2/0 30/-1 29/- 31/%a 37/ 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 20/[1 18/@y 17/@x 28/1a 27/12 30/-1 29/- 31/%a 37/ 34/21.5 32/21 24/14.5 22/14 14/7.5 12/7 4/0.5 2/0 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 20/[1 18/@y 17/@x 28/1a 29/- 31/%a 37/ 34/21.5 32/21 24/14.5 22/14 27/12 14/7.5 12/7 4/0.5 2/0 30/-1 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 20/[1 18/@y 17/@x 28/1a 29/- 31/%a 37/ 34/21.5 32/21 24/14.5 22/14 27/12 14/7.5 12/7 4/0.5 2/0 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 28/1a 27/12 24/14.5 22/14 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 26/éa 11/a 28/1a 31/%a 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 26/éa 11/a 28/1a 31/%a 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 26/éa 11/a 28/1a 31/%a 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 26/éa 11/a 28/1a 31/%a 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 26/éa 11/a 28/1a 31/%a 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 16/aBcE 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 28/1a 27/12 24/14.5 22/14 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 5/ABD 7/Abc1 9/ABC 19/A 20/[1 18/@y 17/@x 14/7.5 12/7 34/21.5 32/21 28/1a 24/14.5 22/14 27/12 4/0.5 2/0 30/-1 29/- 31/%a 37/ 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 5/ABD 7/Abc1 9/ABC 19/A 20/[1 18/@y 17/@x 14/7.5 12/7 34/21.5 32/21 28/1a 24/14.5 22/14 27/12 4/0.5 2/0 30/-1 29/- 31/%a 37/ 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 5/ABD 7/Abc1 9/ABC 19/A 20/[1 18/@y 17/@x 28/1a 27/12 30/-1 29/- 31/%a 37/ 34/21.5 32/21 24/14.5 22/14 14/7.5 12/7 4/0.5 2/0 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 5/ABD 7/Abc1 9/ABC 19/A 20/[1 18/@y 17/@x 28/1a 29/- 31/%a 37/ 34/21.5 32/21 24/14.5 22/14 27/12 14/7.5 12/7 4/0.5 2/0 30/-1 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 26/éa 25/é 21/z 8/b 5/ABD 7/Abc1 9/ABC 19/A 20/[1 18/@y 17/@x 28/1a 29/- 31/%a 37/ 34/21.5 32/21 24/14.5 22/14 27/12 14/7.5 12/7 4/0.5 2/0 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 15/abd 16/aBcE 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%': 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%': 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%': 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%': 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%': 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%': 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%': 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%': 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%': 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%': 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 26/éa 25/é 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 26/éa 25/é 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 26/éa 25/é 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 26/éa 25/é 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 26/éa 25/é 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc': 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc': 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc': 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%': 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%': 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%': 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%': 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%': 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT a.id, b.id FROM t0 a JOIN t0 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 38/5 39/15 6/15 15/15 10/16 1/16 39/6 6/6 15/6 10/7 1/7 38/38 10/1 1/1 39/9 6/9 15/9 39/39 6/39 15/39 10/10 1/10 
+SELECT a.id, b.id FROM t0 a LEFT JOIN t0 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t1 a JOIN t1 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 38/5 39/15 6/15 15/15 10/16 1/16 39/6 6/6 15/6 10/7 1/7 38/38 10/1 1/1 39/9 6/9 15/9 39/39 6/39 15/39 10/10 1/10 
+SELECT a.id, b.id FROM t1 a LEFT JOIN t1 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t2 a JOIN t2 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 38/5 39/15 6/15 15/15 10/16 1/16 39/6 6/6 15/6 10/7 1/7 38/38 10/1 1/1 39/9 6/9 15/9 39/39 6/39 15/39 10/10 1/10 
+SELECT a.id, b.id FROM t2 a LEFT JOIN t2 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t3 a JOIN t3 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 38/5 39/15 6/15 15/15 10/16 1/16 39/6 6/6 15/6 10/7 1/7 38/38 10/1 1/1 39/9 6/9 15/9 39/39 6/39 15/39 10/10 1/10 
+SELECT a.id, b.id FROM t3 a LEFT JOIN t3 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t4 a JOIN t4 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 38/5 39/15 6/15 15/15 10/16 1/16 39/6 6/6 15/6 10/7 1/7 38/38 10/1 1/1 39/9 6/9 15/9 39/39 6/39 15/39 10/10 1/10 
+SELECT a.id, b.id FROM t4 a LEFT JOIN t4 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 36/a_b 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 36/a_b 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 36/a_b 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 36/a_b 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 36/a_b 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 6/abcd 7/Abc1 15/abd 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 6/abcd 7/Abc1 15/abd 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 1/abc 7/Abc1 16/aBcE 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 1/abc 7/Abc1 16/aBcE 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 1/abc 7/Abc1 16/aBcE 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 1/abc 7/Abc1 16/aBcE 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 1/abc 7/Abc1 16/aBcE 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT a.id, b.id FROM t0 a JOIN t0 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/10 1/1 1/7 1/16 6/39 6/9 6/6 6/15 10/10 10/1 10/7 10/16 15/39 15/9 15/6 15/15 38/38 38/5 39/39 39/9 39/6 39/15 
+SELECT a.id, b.id FROM t0 a LEFT JOIN t0 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/10 1/1 1/7 1/16 2/38 2/5 3/39 3/9 3/6 3/15 4/10 4/1 4/7 4/16 5/38 5/5 6/39 6/9 6/6 6/15 7/10 7/1 7/7 7/16 8/38 8/5 
+SELECT a.id, b.id FROM t1 a JOIN t1 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/10 1/1 1/7 1/16 6/39 6/9 6/6 6/15 10/10 10/1 10/7 10/16 15/39 15/9 15/6 15/15 38/38 38/5 39/39 39/9 39/6 39/15 
+SELECT a.id, b.id FROM t1 a LEFT JOIN t1 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/10 1/1 1/7 1/16 2/38 2/5 3/39 3/9 3/6 3/15 4/10 4/1 4/7 4/16 5/38 5/5 6/39 6/9 6/6 6/15 7/10 7/1 7/7 7/16 8/38 8/5 
+SELECT a.id, b.id FROM t2 a JOIN t2 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/10 1/1 1/7 1/16 6/39 6/9 6/6 6/15 10/10 10/1 10/7 10/16 15/39 15/9 15/6 15/15 38/38 38/5 39/39 39/9 39/6 39/15 
+SELECT a.id, b.id FROM t2 a LEFT JOIN t2 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/10 1/1 1/7 1/16 2/38 2/5 3/39 3/9 3/6 3/15 4/10 4/1 4/7 4/16 5/38 5/5 6/39 6/9 6/6 6/15 7/10 7/1 7/7 7/16 8/38 8/5 
+SELECT a.id, b.id FROM t3 a JOIN t3 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/10 1/1 1/7 1/16 6/39 6/9 6/6 6/15 10/10 10/1 10/7 10/16 15/39 15/9 15/6 15/15 38/38 38/5 39/39 39/9 39/6 39/15 
+SELECT a.id, b.id FROM t3 a LEFT JOIN t3 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/10 1/1 1/7 1/16 2/38 2/5 3/39 3/9 3/6 3/15 4/10 4/1 4/7 4/16 5/38 5/5 6/39 6/9 6/6 6/15 7/10 7/1 7/7 7/16 8/38 8/5 
+SELECT a.id, b.id FROM t4 a JOIN t4 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/10 1/1 1/7 1/16 6/39 6/9 6/6 6/15 10/10 10/1 10/7 10/16 15/39 15/9 15/6 15/15 38/38 38/5 39/39 39/9 39/6 39/15 
+SELECT a.id, b.id FROM t4 a LEFT JOIN t4 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/10 1/1 1/7 1/16 2/38 2/5 3/39 3/9 3/6 3/15 4/10 4/1 4/7 4/16 5/38 5/5 6/39 6/9 6/6 6/15 7/10 7/1 7/7 7/16 8/38 8/5 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 19/A 11/a 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 19/A 11/a 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 18/@y 17/@x 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 30/-1 29/- 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 10/ab 36/a_b 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 26/éa 25/é 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 6/abcd 38/abc% 1/abc 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 6/abcd 38/abc% 1/abc 16/aBcE 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 6/abcd 38/abc% 1/abc 16/aBcE 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 6/abcd 38/abc% 1/abc 16/aBcE 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 28/1a 24/14.5 22/14 27/12 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%': 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%': 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*': 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*': 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*': 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%': 5/ABD 6/abcd 9/ABC 11/a 15/abd 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%': 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%': 5/ABD 6/abcd 9/ABC 11/a 15/abd 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%': 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%': 5/ABD 6/abcd 9/ABC 11/a 15/abd 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 19/A 11/a 26/éa 25/é 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 19/A 11/a 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 19/A 11/a 26/éa 25/é 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 19/A 11/a 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc': 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc': 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc': 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%': 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%': 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%': 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT a.id, b.id FROM t0 a JOIN t0 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 15/9 15/39 15/6 15/15 6/9 6/39 6/6 6/15 38/5 38/38 1/7 1/16 1/10 1/1 39/9 39/39 39/6 39/15 10/7 10/16 10/10 10/1 
+SELECT a.id, b.id FROM t0 a LEFT JOIN t0 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t1 a JOIN t1 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 38/5 39/15 6/15 15/15 10/16 1/16 39/6 6/6 15/6 10/7 1/7 38/38 10/1 1/1 39/9 6/9 15/9 39/39 6/39 15/39 10/10 1/10 
+SELECT a.id, b.id FROM t1 a LEFT JOIN t1 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t2 a JOIN t2 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 15/9 15/39 15/6 15/15 6/9 6/39 6/6 6/15 38/5 38/38 1/7 1/16 1/10 1/1 39/9 39/39 39/6 39/15 10/7 10/16 10/10 10/1 
+SELECT a.id, b.id FROM t2 a LEFT JOIN t2 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t3 a JOIN t3 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 38/5 39/15 6/15 15/15 10/16 1/16 39/6 6/6 15/6 10/7 1/7 38/38 10/1 1/1 39/9 6/9 15/9 39/39 6/39 15/39 10/10 1/10 
+SELECT a.id, b.id FROM t3 a LEFT JOIN t3 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t4 a JOIN t4 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 15/9 15/39 15/6 15/15 6/9 6/39 6/6 6/15 38/5 38/38 1/7 1/16 1/10 1/1 39/9 39/39 39/6 39/15 10/7 10/16 10/10 10/1 
+SELECT a.id, b.id FROM t4 a LEFT JOIN t4 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 5/ABD 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 5/ABD 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 36/a_b 39/ab\c 9/ABC 38/abc% 6/abcd 5/ABD 15/abd 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 6/abcd 7/Abc1 15/abd 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 6/abcd 7/Abc1 15/abd 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 1/abc 9/ABC 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%': 1/abc 6/abcd 7/Abc1 9/ABC 10/ab 15/abd 16/aBcE 39/ab\c 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT a.id, b.id FROM t0 a JOIN t0 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/7 1/16 1/10 1/1 6/9 6/39 6/6 6/15 10/7 10/16 10/10 10/1 15/9 15/39 15/6 15/15 38/5 38/38 39/9 39/39 39/6 39/15 
+SELECT a.id, b.id FROM t0 a LEFT JOIN t0 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t1 a JOIN t1 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/7 1/16 1/10 1/1 6/9 6/39 6/6 6/15 10/7 10/16 10/10 10/1 15/9 15/39 15/6 15/15 38/5 38/38 39/9 39/39 39/6 39/15 
+SELECT a.id, b.id FROM t1 a LEFT JOIN t1 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t2 a JOIN t2 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/7 1/16 1/10 1/1 6/9 6/39 6/6 6/15 10/7 10/16 10/10 10/1 15/9 15/39 15/6 15/15 38/5 38/38 39/9 39/39 39/6 39/15 
+SELECT a.id, b.id FROM t2 a LEFT JOIN t2 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t3 a JOIN t3 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/7 1/16 1/10 1/1 6/9 6/39 6/6 6/15 10/7 10/16 10/10 10/1 15/9 15/39 15/6 15/15 38/5 38/38 39/9 39/39 39/6 39/15 
+SELECT a.id, b.id FROM t3 a LEFT JOIN t3 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t4 a JOIN t4 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/7 1/16 1/10 1/1 6/9 6/39 6/6 6/15 10/7 10/16 10/10 10/1 15/9 15/39 15/6 15/15 38/5 38/38 39/9 39/39 39/6 39/15 
+SELECT a.id, b.id FROM t4 a LEFT JOIN t4 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'ABC%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t2 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t4 WHERE x LIKE 'abc': 1/abc 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'ab_%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 15/abd 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t1 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t2 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t3 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t4 WHERE x LIKE '@%': 17/@x 18/@y 
+SELECT id, x FROM t0 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t1 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t2 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x LIKE '1%': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t1 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t2 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t3 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t4 WHERE x LIKE '12': 27/12 
+SELECT id, x FROM t0 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t1 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t2 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t3 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t4 WHERE x LIKE '-%': 29/- 30/-1 
+SELECT id, x FROM t0 WHERE x LIKE '/%': 
+SELECT id, x FROM t1 WHERE x LIKE '/%': 
+SELECT id, x FROM t2 WHERE x LIKE '/%': 
+SELECT id, x FROM t3 WHERE x LIKE '/%': 
+SELECT id, x FROM t4 WHERE x LIKE '/%': 
+SELECT id, x FROM t0 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t1 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t2 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t3 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t4 WHERE x LIKE '%a': 11/a 19/A 26/éa 28/1a 31/%a 
+SELECT id, x FROM t0 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a%b': 10/ab 35/a%b 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t1 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t2 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t3 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t4 WHERE x LIKE 'é%': 25/é 26/éa 
+SELECT id, x FROM t0 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\%%' ESCAPE '\': 35/a%b 
+SELECT id, x FROM t0 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t1 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t2 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t3 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t4 WHERE x LIKE 'a\_%' ESCAPE '\': 36/a_b 
+SELECT id, x FROM t0 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t1 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t2 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t3 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t4 WHERE x LIKE '\' ESCAPE '\': 
+SELECT id, x FROM t0 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t1 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t2 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t3 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t4 WHERE x LIKE 'abc%' ESCAPE '%': 
+SELECT id, x FROM t0 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'abc*': 1/abc 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t2 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t4 WHERE x GLOB 'A*': 5/ABD 7/Abc1 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t2 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t4 WHERE x GLOB 'a?c*': 1/abc 6/abcd 16/aBcE 38/abc% 
+SELECT id, x FROM t0 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x GLOB '[a]*': 1/abc 6/abcd 10/ab 11/a 15/abd 16/aBcE 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t1 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t2 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t3 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t4 WHERE x GLOB 'z': 21/z 
+SELECT id, x FROM t0 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t1 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t2 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t3 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t4 WHERE x GLOB '1*': 22/14 24/14.5 27/12 28/1a 
+SELECT id, x FROM t0 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t1 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t2 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t3 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t4 WHERE x NOT LIKE 'a%': 2/0 4/0.5 8/b 12/7 14/7.5 17/@x 18/@y 20/[1 21/z 22/14 24/14.5 25/é 26/éa 27/12 28/1a 29/- 30/-1 31/%a 32/21 34/21.5 37/ 
+SELECT id, x FROM t0 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t1 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t2 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t3 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t4 WHERE x LIKE '': 37/ 
+SELECT id, x FROM t0 WHERE x LIKE NULL: 
+SELECT id, x FROM t1 WHERE x LIKE NULL: 
+SELECT id, x FROM t2 WHERE x LIKE NULL: 
+SELECT id, x FROM t3 WHERE x LIKE NULL: 
+SELECT id, x FROM t4 WHERE x LIKE NULL: 
+SELECT id, x FROM t0 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a' || '%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t1 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t2 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t3 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t4 WHERE x LIKE 'Z%': 21/z 
+SELECT id, x FROM t0 WHERE x LIKE '9%': 
+SELECT id, x FROM t1 WHERE x LIKE '9%': 
+SELECT id, x FROM t2 WHERE x LIKE '9%': 
+SELECT id, x FROM t3 WHERE x LIKE '9%': 
+SELECT id, x FROM t4 WHERE x LIKE '9%': 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t1 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 
+SELECT id, x FROM t3 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x LIKE 'a%' ORDER BY x DESC: 38/abc% 35/a%b 11/a 5/ABD 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t0 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t1 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t2 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t3 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*': 11/a 35/a%b 38/abc% 
+SELECT id, x FROM t4 WHERE y = 1 AND x GLOB 'a*' ORDER BY x DESC: 38/abc% 35/a%b 11/a 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 9/ABC 36/a_b 39/ab\c 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 36/a_b 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 9/ABC 36/a_b 39/ab\c 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%': 11/a 35/a%b 38/abc% 5/ABD 36/a_b 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 5/ABD 15/abd 6/abcd 38/abc% 9/ABC 39/ab\c 36/a_b 35/a%b 11/a 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%': 5/ABD 11/a 35/a%b 38/abc% 9/ABC 36/a_b 39/ab\c 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE y > 0 AND x LIKE 'a%' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 39/ab\c 36/a_b 35/a%b 11/a 5/ABD 9/ABC 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 10/ab 36/a_b 35/a%b 11/a 19/A 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%': 1/abc 5/ABD 6/abcd 7/Abc1 9/ABC 10/ab 11/a 15/abd 16/aBcE 19/A 25/é 26/éa 35/a%b 36/a_b 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' OR x LIKE 'é%' ORDER BY x DESC: 26/éa 25/é 15/abd 6/abcd 38/abc% 1/abc 39/ab\c 10/ab 36/a_b 16/aBcE 35/a%b 11/a 7/Abc1 5/ABD 9/ABC 19/A 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 6/abcd 7/Abc1 15/abd 16/aBcE 38/abc% 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc': 5/ABD 6/abcd 7/Abc1 15/abd 16/aBcE 38/abc% 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 5/ABD 15/abd 16/aBcE 6/abcd 7/Abc1 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc': 6/abcd 15/abd 38/abc% 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x > 'abc' ORDER BY x DESC: 15/abd 6/abcd 38/abc% 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t0 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t1 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t2 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t3 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 16/aBcE 6/abcd 7/Abc1 38/abc% 1/abc 9/ABC 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%': 1/abc 6/abcd 7/Abc1 9/ABC 16/aBcE 38/abc% 39/ab\c 
+SELECT id, x FROM t4 WHERE x LIKE 'a%' AND x LIKE '%c%' ORDER BY x DESC: 6/abcd 38/abc% 1/abc 39/ab\c 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%': 7/Abc1 16/aBcE 10/ab 1/abc 9/ABC 39/ab\c 6/abcd 15/abd 
+SELECT id, x FROM t0 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 1/abc 7/Abc1 16/aBcE 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t1 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%': 7/Abc1 16/aBcE 10/ab 1/abc 9/ABC 39/ab\c 6/abcd 15/abd 
+SELECT id, x FROM t2 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%': 10/ab 1/abc 7/Abc1 16/aBcE 39/ab\c 9/ABC 6/abcd 15/abd 
+SELECT id, x FROM t3 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 16/aBcE 6/abcd 7/Abc1 9/ABC 1/abc 39/ab\c 10/ab 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%': 7/Abc1 16/aBcE 10/ab 1/abc 9/ABC 39/ab\c 6/abcd 15/abd 
+SELECT id, x FROM t4 WHERE y IN (0, 2) AND x LIKE 'ab%' ORDER BY x DESC: 15/abd 6/abcd 1/abc 39/ab\c 10/ab 16/aBcE 7/Abc1 9/ABC 
+SELECT a.id, b.id FROM t0 a JOIN t0 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/1 1/1 38/5 39/6 6/6 15/6 10/7 1/7 39/9 6/9 15/9 10/10 1/10 39/15 6/15 15/15 10/16 1/16 38/38 39/39 6/39 15/39 
+SELECT a.id, b.id FROM t0 a LEFT JOIN t0 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t1 a JOIN t1 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/10 1/1 1/7 1/16 6/39 6/9 6/6 6/15 10/10 10/1 10/7 10/16 15/39 15/9 15/6 15/15 38/38 38/5 39/39 39/9 39/6 39/15 
+SELECT a.id, b.id FROM t1 a LEFT JOIN t1 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/10 1/1 1/7 1/16 2/38 2/5 3/39 3/9 3/6 3/15 4/10 4/1 4/7 4/16 5/38 5/5 6/39 6/9 6/6 6/15 7/10 7/1 7/7 7/16 8/38 8/5 
+SELECT a.id, b.id FROM t2 a JOIN t2 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/1 1/1 38/5 39/6 6/6 15/6 10/7 1/7 39/9 6/9 15/9 10/10 1/10 39/15 6/15 15/15 10/16 1/16 38/38 39/39 6/39 15/39 
+SELECT a.id, b.id FROM t2 a LEFT JOIN t2 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+SELECT a.id, b.id FROM t3 a JOIN t3 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 1/10 1/1 1/7 1/16 6/39 6/9 6/6 6/15 10/10 10/1 10/7 10/16 15/39 15/9 15/6 15/15 38/38 38/5 39/39 39/9 39/6 39/15 
+SELECT a.id, b.id FROM t3 a LEFT JOIN t3 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/10 1/1 1/7 1/16 2/38 2/5 3/39 3/9 3/6 3/15 4/10 4/1 4/7 4/16 5/38 5/5 6/39 6/9 6/6 6/15 7/10 7/1 7/7 7/16 8/38 8/5 
+SELECT a.id, b.id FROM t4 a JOIN t4 b ON b.x LIKE 'ab%' WHERE a.x GLOB 'ab*' AND a.y = b.y: 10/1 1/1 38/5 39/6 6/6 15/6 10/7 1/7 39/9 6/9 15/9 10/10 1/10 39/15 6/15 15/15 10/16 1/16 38/38 39/39 6/39 15/39 
+SELECT a.id, b.id FROM t4 a LEFT JOIN t4 b ON b.x LIKE 'ab%' AND a.y = b.y WHERE a.id < 9: 1/7 1/16 1/10 1/1 2/5 2/38 3/9 3/39 3/6 3/15 4/7 4/16 4/10 4/1 5/5 5/38 6/9 6/39 6/6 6/15 7/7 7/16 7/10 7/1 8/5 8/38 
+an application's function
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 11/a 19/A 35/a%b 36/a_b 10/ab 39/ab\c 1/abc 9/ABC 38/abc% 7/Abc1 6/abcd 16/aBcE 5/ABD 15/abd 
+SELECT id, x FROM t1 WHERE x LIKE 'a%': 8/b 
+COLLATE in a condition
+SELECT id, x FROM c0 WHERE x COLLATE NOCASE = 'a': 2/A 3/a 6/a 
+SELECT x, id FROM c0 WHERE x COLLATE NOCASE = 'a' ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c0 WHERE x COLLATE BINARY = 'a': 3/a 6/a 
+SELECT x, id FROM c0 WHERE x COLLATE BINARY = 'a' ORDER BY x: a/3 a/6 
+SELECT id, x FROM c0 WHERE x = 'a' COLLATE NOCASE: 2/A 3/a 6/a 
+SELECT x, id FROM c0 WHERE x = 'a' COLLATE NOCASE ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c0 WHERE x = 'a' COLLATE BINARY: 3/a 6/a 
+SELECT x, id FROM c0 WHERE x = 'a' COLLATE BINARY ORDER BY x: a/3 a/6 
+SELECT id, x FROM c0 WHERE x COLLATE NOCASE > 'a': 1/b 4/B 5/c 7/Z 9/z 8/z  
+SELECT x, id FROM c0 WHERE x COLLATE NOCASE > 'a' ORDER BY x: B/4 Z/7 b/1 c/5 z/9 z /8 
+SELECT id, x FROM c0 WHERE x COLLATE BINARY > 'a': 8/z  9/z 5/c 1/b 
+SELECT x, id FROM c0 WHERE x COLLATE BINARY > 'a' ORDER BY x: b/1 c/5 z/9 z /8 
+SELECT id, x FROM c0 WHERE x COLLATE NOCASE IN ('a', 'Z'): 2/A 3/a 6/a 7/Z 9/z 
+SELECT x, id FROM c0 WHERE x COLLATE NOCASE IN ('a', 'Z') ORDER BY x: A/2 Z/7 a/3 a/6 z/9 
+SELECT id, x FROM c0 WHERE x COLLATE BINARY IN ('a', 'Z'): 3/a 6/a 7/Z 
+SELECT x, id FROM c0 WHERE x COLLATE BINARY IN ('a', 'Z') ORDER BY x: Z/7 a/6 a/3 
+SELECT id, x FROM c0 WHERE x COLLATE RTRIM = 'z': 8/z  9/z 
+SELECT x, id FROM c0 WHERE x COLLATE RTRIM = 'z' ORDER BY x: z/9 z /8 
+SELECT id, x FROM c0 WHERE 'a' = x COLLATE NOCASE: 2/A 3/a 6/a 
+SELECT x, id FROM c0 WHERE 'a' = x COLLATE NOCASE ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c0 WHERE (x COLLATE NOCASE) BETWEEN 'a' AND 'b': 2/A 3/a 6/a 1/b 4/B 
+SELECT x, id FROM c0 WHERE (x COLLATE NOCASE) BETWEEN 'a' AND 'b' ORDER BY x: A/2 B/4 a/3 a/6 b/1 
+SELECT id, x FROM c0 WHERE x COLLATE NOCASE = 'a' AND y > 1: 3/a 6/a 
+SELECT x, id FROM c0 WHERE x COLLATE NOCASE = 'a' AND y > 1 ORDER BY x: a/3 a/6 
+SELECT id, x FROM c0 WHERE x COLLATE NOCASE IS 'A': 2/A 3/a 6/a 
+SELECT x, id FROM c0 WHERE x COLLATE NOCASE IS 'A' ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c0 WHERE x COLLATE NOCASE = 'a' OR x COLLATE BINARY > 'Z': 2/A 3/a 6/a 8/z  9/z 5/c 1/b 
+SELECT x, id FROM c0 WHERE x COLLATE NOCASE = 'a' OR x COLLATE BINARY > 'Z' ORDER BY x: A/2 a/6 a/3 b/1 c/5 z/9 z /8 
+SELECT id, x FROM c1 WHERE x COLLATE NOCASE = 'a': 2/A 3/a 6/a 
+SELECT x, id FROM c1 WHERE x COLLATE NOCASE = 'a' ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c1 WHERE x COLLATE BINARY = 'a': 3/a 6/a 
+SELECT x, id FROM c1 WHERE x COLLATE BINARY = 'a' ORDER BY x: a/3 a/6 
+SELECT id, x FROM c1 WHERE x = 'a' COLLATE NOCASE: 2/A 3/a 6/a 
+SELECT x, id FROM c1 WHERE x = 'a' COLLATE NOCASE ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c1 WHERE x = 'a' COLLATE BINARY: 3/a 6/a 
+SELECT x, id FROM c1 WHERE x = 'a' COLLATE BINARY ORDER BY x: a/3 a/6 
+SELECT id, x FROM c1 WHERE x COLLATE NOCASE > 'a': 1/b 4/B 5/c 7/Z 9/z 8/z  
+SELECT x, id FROM c1 WHERE x COLLATE NOCASE > 'a' ORDER BY x: b/1 B/4 c/5 Z/7 z/9 z /8 
+SELECT id, x FROM c1 WHERE x COLLATE BINARY > 'a': 8/z  9/z 5/c 1/b 
+SELECT x, id FROM c1 WHERE x COLLATE BINARY > 'a' ORDER BY x: b/1 c/5 z/9 z /8 
+SELECT id, x FROM c1 WHERE x COLLATE NOCASE IN ('a', 'Z'): 2/A 3/a 6/a 7/Z 9/z 
+SELECT x, id FROM c1 WHERE x COLLATE NOCASE IN ('a', 'Z') ORDER BY x: A/2 a/3 a/6 Z/7 z/9 
+SELECT id, x FROM c1 WHERE x COLLATE BINARY IN ('a', 'Z'): 3/a 6/a 7/Z 
+SELECT x, id FROM c1 WHERE x COLLATE BINARY IN ('a', 'Z') ORDER BY x: a/3 a/6 Z/7 
+SELECT id, x FROM c1 WHERE x COLLATE RTRIM = 'z': 8/z  9/z 
+SELECT x, id FROM c1 WHERE x COLLATE RTRIM = 'z' ORDER BY x: z/9 z /8 
+SELECT id, x FROM c1 WHERE 'a' = x COLLATE NOCASE: 2/A 3/a 6/a 
+SELECT x, id FROM c1 WHERE 'a' = x COLLATE NOCASE ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c1 WHERE (x COLLATE NOCASE) BETWEEN 'a' AND 'b': 2/A 3/a 6/a 1/b 4/B 
+SELECT x, id FROM c1 WHERE (x COLLATE NOCASE) BETWEEN 'a' AND 'b' ORDER BY x: A/2 a/3 a/6 b/1 B/4 
+SELECT id, x FROM c1 WHERE x COLLATE NOCASE = 'a' AND y > 1: 3/a 6/a 
+SELECT x, id FROM c1 WHERE x COLLATE NOCASE = 'a' AND y > 1 ORDER BY x: a/3 a/6 
+SELECT id, x FROM c1 WHERE x COLLATE NOCASE IS 'A': 2/A 3/a 6/a 
+SELECT x, id FROM c1 WHERE x COLLATE NOCASE IS 'A' ORDER BY x: A/2 a/3 a/6 
+SELECT id, x FROM c1 WHERE x COLLATE NOCASE = 'a' OR x COLLATE BINARY > 'Z': 2/A 3/a 6/a 8/z  9/z 5/c 1/b 
+SELECT x, id FROM c1 WHERE x COLLATE NOCASE = 'a' OR x COLLATE BINARY > 'Z' ORDER BY x: A/2 a/3 a/6 b/1 c/5 z/9 z /8 

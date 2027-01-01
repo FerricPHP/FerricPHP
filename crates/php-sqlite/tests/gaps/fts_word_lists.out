@@ -1,0 +1,257 @@
+== fts5(a, b)
+  CREATE VIRTUAL TABLE t0 USING fts5(a, b): 
+  INSERT INTO t0(rowid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO t0(rowid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO t0(rowid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO t0(rowid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM t0 WHERE rowid=4: 
+  INSERT INTO t0(rowid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE v0row USING fts5vocab(t0, row): 
+  SELECT rowid, * FROM v0row: [1,"ete",1,1] [2,"four",1,1] [3,"on",1,1] [4,"one",2,3] [5,"running",1,1] [6,"runs",1,1] [7,"two",2,3] 
+  SELECT * FROM v0row WHERE term='one': ["one",2,3] 
+  SELECT * FROM v0row WHERE term>='one' AND term<'two': ["one",2,3] ["running",1,1] ["runs",1,1] 
+  SELECT * FROM v0row WHERE term<='one' ORDER BY term DESC: ["one",2,3] ["on",1,1] ["four",1,1] ["ete",1,1] 
+  SELECT count(*) FROM v0row: [7] 
+  SELECT term FROM v0row WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v0col USING fts5vocab(t0, col): 
+  SELECT rowid, * FROM v0col: [1,"ete","b",1,1] [2,"four","a",1,1] [3,"on","b",1,1] [4,"one","a",1,2] [5,"one","b",1,1] [6,"running","a",1,1] [7,"runs","b",1,1] [8,"two","a",1,1] [9,"two","b",2,2] 
+  SELECT * FROM v0col WHERE term='one': ["one","a",1,2] ["one","b",1,1] 
+  SELECT * FROM v0col WHERE term>='one' AND term<'two': ["one","a",1,2] ["one","b",1,1] ["running","a",1,1] ["runs","b",1,1] 
+  SELECT * FROM v0col WHERE term<='one' ORDER BY term DESC: ["one","a",1,2] ["one","b",1,1] ["on","b",1,1] ["four","a",1,1] ["ete","b",1,1] 
+  SELECT count(*) FROM v0col: [9] 
+  SELECT term FROM v0col WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v0instance USING fts5vocab(t0, instance): 
+  SELECT rowid, * FROM v0instance: [1,"ete",9,"b",0] [2,"four",4,"a",0] [3,"on",12,"b",1] [4,"one",1,"a",0] [5,"one",1,"a",2] [6,"one",4,"b",0] [7,"running",12,"a",0] [8,"runs",12,"b",0] [9,"two",1,"a",1] [10,"two",1,"b",0] [11,"two",9,"b",1] 
+  SELECT * FROM v0instance WHERE term='one': ["one",1,"a",0] ["one",1,"a",2] ["one",4,"b",0] 
+  SELECT * FROM v0instance WHERE term>='one' AND term<'two': ["one",1,"a",0] ["one",1,"a",2] ["one",4,"b",0] ["running",12,"a",0] ["runs",12,"b",0] 
+  SELECT * FROM v0instance WHERE term<='one' ORDER BY term DESC: ["one",1,"a",0] ["one",1,"a",2] ["one",4,"b",0] ["on",12,"b",1] ["four",4,"a",0] ["ete",9,"b",0] 
+  SELECT count(*) FROM v0instance: [11] 
+  SELECT term FROM v0instance WHERE term IS NULL OR term=5: 
+== fts5(a, b, detail=none)
+  CREATE VIRTUAL TABLE t1 USING fts5(a, b, detail=none): 
+  INSERT INTO t1(rowid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO t1(rowid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO t1(rowid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO t1(rowid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM t1 WHERE rowid=4: 
+  INSERT INTO t1(rowid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE v1row USING fts5vocab(t1, row): 
+  SELECT rowid, * FROM v1row: [1,"ete",1,null] [2,"four",1,null] [3,"on",1,null] [4,"one",2,null] [5,"running",1,null] [6,"runs",1,null] [7,"two",2,null] 
+  SELECT * FROM v1row WHERE term='one': ["one",2,null] 
+  SELECT * FROM v1row WHERE term>='one' AND term<'two': ["one",2,null] ["running",1,null] ["runs",1,null] 
+  SELECT * FROM v1row WHERE term<='one' ORDER BY term DESC: ["one",2,null] ["on",1,null] ["four",1,null] ["ete",1,null] 
+  SELECT count(*) FROM v1row: [7] 
+  SELECT term FROM v1row WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v1col USING fts5vocab(t1, col): 
+  SELECT rowid, * FROM v1col: [1,"ete",null,1,null] [2,"four",null,1,null] [3,"on",null,1,null] [4,"one",null,2,null] [5,"running",null,1,null] [6,"runs",null,1,null] [7,"two",null,2,null] 
+  SELECT * FROM v1col WHERE term='one': ["one",null,2,null] 
+  SELECT * FROM v1col WHERE term>='one' AND term<'two': ["one",null,2,null] ["running",null,1,null] ["runs",null,1,null] 
+  SELECT * FROM v1col WHERE term<='one' ORDER BY term DESC: ["one",null,2,null] ["on",null,1,null] ["four",null,1,null] ["ete",null,1,null] 
+  SELECT count(*) FROM v1col: [7] 
+  SELECT term FROM v1col WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v1instance USING fts5vocab(t1, instance): 
+  SELECT rowid, * FROM v1instance: [0,"ete",9,null,null] [1,"four",4,null,null] [2,"on",12,null,null] [3,"one",1,null,null] [4,"one",4,null,null] [5,"running",12,null,null] [6,"runs",12,null,null] [7,"two",1,null,null] [8,"two",9,null,null] 
+  SELECT * FROM v1instance WHERE term='one': ["one",1,null,null] ["one",4,null,null] 
+  SELECT * FROM v1instance WHERE term>='one' AND term<'two': ["one",1,null,null] ["one",4,null,null] ["running",12,null,null] ["runs",12,null,null] 
+  SELECT * FROM v1instance WHERE term<='one' ORDER BY term DESC: ["one",1,null,null] ["one",4,null,null] ["on",12,null,null] ["four",4,null,null] ["ete",9,null,null] 
+  SELECT count(*) FROM v1instance: [9] 
+  SELECT term FROM v1instance WHERE term IS NULL OR term=5: 
+== fts5(a, b, detail=col)
+  CREATE VIRTUAL TABLE t2 USING fts5(a, b, detail=col): 
+  INSERT INTO t2(rowid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO t2(rowid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO t2(rowid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO t2(rowid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM t2 WHERE rowid=4: 
+  INSERT INTO t2(rowid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE v2row USING fts5vocab(t2, row): 
+  SELECT rowid, * FROM v2row: [1,"ete",1,null] [2,"four",1,null] [3,"on",1,null] [4,"one",2,null] [5,"running",1,null] [6,"runs",1,null] [7,"two",2,null] 
+  SELECT * FROM v2row WHERE term='one': ["one",2,null] 
+  SELECT * FROM v2row WHERE term>='one' AND term<'two': ["one",2,null] ["running",1,null] ["runs",1,null] 
+  SELECT * FROM v2row WHERE term<='one' ORDER BY term DESC: ["one",2,null] ["on",1,null] ["four",1,null] ["ete",1,null] 
+  SELECT count(*) FROM v2row: [7] 
+  SELECT term FROM v2row WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v2col USING fts5vocab(t2, col): 
+  SELECT rowid, * FROM v2col: [1,"ete","b",1,null] [2,"four","a",1,null] [3,"on","b",1,null] [4,"one","a",1,null] [5,"one","b",1,null] [6,"running","a",1,null] [7,"runs","b",1,null] [8,"two","a",1,null] [9,"two","b",2,null] 
+  SELECT * FROM v2col WHERE term='one': ["one","a",1,null] ["one","b",1,null] 
+  SELECT * FROM v2col WHERE term>='one' AND term<'two': ["one","a",1,null] ["one","b",1,null] ["running","a",1,null] ["runs","b",1,null] 
+  SELECT * FROM v2col WHERE term<='one' ORDER BY term DESC: ["one","a",1,null] ["one","b",1,null] ["on","b",1,null] ["four","a",1,null] ["ete","b",1,null] 
+  SELECT count(*) FROM v2col: [9] 
+  SELECT term FROM v2col WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v2instance USING fts5vocab(t2, instance): 
+  SELECT rowid, * FROM v2instance: [1,"ete",9,"b",null] [2,"four",4,"a",null] [3,"on",12,"b",null] [4,"one",1,"a",null] [5,"one",4,"b",null] [6,"running",12,"a",null] [7,"runs",12,"b",null] [8,"two",1,"a",null] [9,"two",1,"b",null] [10,"two",9,"b",null] 
+  SELECT * FROM v2instance WHERE term='one': ["one",1,"a",null] ["one",4,"b",null] 
+  SELECT * FROM v2instance WHERE term>='one' AND term<'two': ["one",1,"a",null] ["one",4,"b",null] ["running",12,"a",null] ["runs",12,"b",null] 
+  SELECT * FROM v2instance WHERE term<='one' ORDER BY term DESC: ["one",1,"a",null] ["one",4,"b",null] ["on",12,"b",null] ["four",4,"a",null] ["ete",9,"b",null] 
+  SELECT count(*) FROM v2instance: [10] 
+  SELECT term FROM v2instance WHERE term IS NULL OR term=5: 
+== fts5(a, b, content='', contentless_delete=1)
+  CREATE VIRTUAL TABLE t3 USING fts5(a, b, content='', contentless_delete=1): 
+  INSERT INTO t3(rowid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO t3(rowid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO t3(rowid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO t3(rowid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM t3 WHERE rowid=4: 
+  INSERT INTO t3(rowid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE v3row USING fts5vocab(t3, row): 
+  SELECT rowid, * FROM v3row: [1,"ete",1,1] [2,"four",1,1] [3,"on",1,1] [4,"one",2,3] [5,"running",1,1] [6,"runs",1,1] [7,"two",2,3] 
+  SELECT * FROM v3row WHERE term='one': ["one",2,3] 
+  SELECT * FROM v3row WHERE term>='one' AND term<'two': ["one",2,3] ["running",1,1] ["runs",1,1] 
+  SELECT * FROM v3row WHERE term<='one' ORDER BY term DESC: ["one",2,3] ["on",1,1] ["four",1,1] ["ete",1,1] 
+  SELECT count(*) FROM v3row: [7] 
+  SELECT term FROM v3row WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v3col USING fts5vocab(t3, col): 
+  SELECT rowid, * FROM v3col: [1,"ete","b",1,1] [2,"four","a",1,1] [3,"on","b",1,1] [4,"one","a",1,2] [5,"one","b",1,1] [6,"running","a",1,1] [7,"runs","b",1,1] [8,"two","a",1,1] [9,"two","b",2,2] 
+  SELECT * FROM v3col WHERE term='one': ["one","a",1,2] ["one","b",1,1] 
+  SELECT * FROM v3col WHERE term>='one' AND term<'two': ["one","a",1,2] ["one","b",1,1] ["running","a",1,1] ["runs","b",1,1] 
+  SELECT * FROM v3col WHERE term<='one' ORDER BY term DESC: ["one","a",1,2] ["one","b",1,1] ["on","b",1,1] ["four","a",1,1] ["ete","b",1,1] 
+  SELECT count(*) FROM v3col: [9] 
+  SELECT term FROM v3col WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v3instance USING fts5vocab(t3, instance): 
+  SELECT rowid, * FROM v3instance: [1,"ete",9,"b",0] [2,"four",4,"a",0] [3,"on",12,"b",1] [4,"one",1,"a",0] [5,"one",1,"a",2] [6,"one",4,"b",0] [7,"running",12,"a",0] [8,"runs",12,"b",0] [9,"two",1,"a",1] [10,"two",1,"b",0] [11,"two",9,"b",1] 
+  SELECT * FROM v3instance WHERE term='one': ["one",1,"a",0] ["one",1,"a",2] ["one",4,"b",0] 
+  SELECT * FROM v3instance WHERE term>='one' AND term<'two': ["one",1,"a",0] ["one",1,"a",2] ["one",4,"b",0] ["running",12,"a",0] ["runs",12,"b",0] 
+  SELECT * FROM v3instance WHERE term<='one' ORDER BY term DESC: ["one",1,"a",0] ["one",1,"a",2] ["one",4,"b",0] ["on",12,"b",1] ["four",4,"a",0] ["ete",9,"b",0] 
+  SELECT count(*) FROM v3instance: [11] 
+  SELECT term FROM v3instance WHERE term IS NULL OR term=5: 
+== fts5(a, b, prefix='1 2', tokenize=porter)
+  CREATE VIRTUAL TABLE t4 USING fts5(a, b, prefix='1 2', tokenize=porter): 
+  INSERT INTO t4(rowid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO t4(rowid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO t4(rowid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO t4(rowid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM t4 WHERE rowid=4: 
+  INSERT INTO t4(rowid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE v4row USING fts5vocab(t4, row): 
+  SELECT rowid, * FROM v4row: [1,"et",1,1] [2,"four",1,1] [3,"on",3,4] [4,"run",1,2] [5,"two",2,3] 
+  SELECT * FROM v4row WHERE term='one': 
+  SELECT * FROM v4row WHERE term>='one' AND term<'two': ["run",1,2] 
+  SELECT * FROM v4row WHERE term<='one' ORDER BY term DESC: ["on",3,4] ["four",1,1] ["et",1,1] 
+  SELECT count(*) FROM v4row: [5] 
+  SELECT term FROM v4row WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v4col USING fts5vocab(t4, col): 
+  SELECT rowid, * FROM v4col: [1,"et","b",1,1] [2,"four","a",1,1] [3,"on","a",1,2] [4,"on","b",2,2] [5,"run","a",1,1] [6,"run","b",1,1] [7,"two","a",1,1] [8,"two","b",2,2] 
+  SELECT * FROM v4col WHERE term='one': 
+  SELECT * FROM v4col WHERE term>='one' AND term<'two': ["run","a",1,1] ["run","b",1,1] 
+  SELECT * FROM v4col WHERE term<='one' ORDER BY term DESC: ["on","a",1,2] ["on","b",2,2] ["four","a",1,1] ["et","b",1,1] 
+  SELECT count(*) FROM v4col: [8] 
+  SELECT term FROM v4col WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE v4instance USING fts5vocab(t4, instance): 
+  SELECT rowid, * FROM v4instance: [1,"et",9,"b",0] [2,"four",4,"a",0] [3,"on",1,"a",0] [4,"on",1,"a",2] [5,"on",4,"b",0] [6,"on",12,"b",1] [7,"run",12,"a",0] [8,"run",12,"b",0] [9,"two",1,"a",1] [10,"two",1,"b",0] [11,"two",9,"b",1] 
+  SELECT * FROM v4instance WHERE term='one': 
+  SELECT * FROM v4instance WHERE term>='one' AND term<'two': ["run",12,"a",0] ["run",12,"b",0] 
+  SELECT * FROM v4instance WHERE term<='one' ORDER BY term DESC: ["on",1,"a",0] ["on",1,"a",2] ["on",4,"b",0] ["on",12,"b",1] ["four",4,"a",0] ["et",9,"b",0] 
+  SELECT count(*) FROM v4instance: [11] 
+  SELECT term FROM v4instance WHERE term IS NULL OR term=5: 
+  CREATE VIRTUAL TABLE x1 USING fts5vocab(t0): ! 1 wrong number of vtable arguments
+  CREATE VIRTUAL TABLE x2 USING fts5vocab(t0, 'bad'): ! 1 fts5vocab: unknown table type: 'bad'
+  CREATE VIRTUAL TABLE x3 USING fts5vocab('nix', "ROW"): 
+  SELECT * FROM x3: ! 1 no such fts5 table: main.nix
+  CREATE VIRTUAL TABLE temp.x4 USING fts5vocab(main, t0, row): 
+  SELECT * FROM x4: ["ete",1,1] ["four",1,1] ["on",1,1] ["one",2,3] ["running",1,1] ["runs",1,1] ["two",2,3] 
+  CREATE VIRTUAL TABLE x5 USING fts5vocab(main, t0, row): ! 1 wrong number of vtable arguments
+  SELECT sql FROM sqlite_schema WHERE name LIKE 'v0%': ["CREATE VIRTUAL TABLE v0row USING fts5vocab(t0, row)"] ["CREATE VIRTUAL TABLE v0col USING fts5vocab(t0, col)"] ["CREATE VIRTUAL TABLE v0instance USING fts5vocab(t0, instance)"] 
+  INSERT INTO v0row VALUES(1,2,3): ! 1 table v0row may not be modified
+  DROP TABLE v0row: 
+  SELECT * FROM v0row: ! 1 no such table: v0row
+  DROP TABLE t0: 
+  SELECT * FROM v0col: ! 1 no such fts5 table: main.t0
+  ALTER TABLE v1row RENAME TO v9: 
+  SELECT * FROM v9: ["ete",1,null] ["four",1,null] ["on",1,null] ["one",2,null] ["running",1,null] ["runs",1,null] ["two",2,null] 
+== fts3(a, b)
+  CREATE VIRTUAL TABLE o0 USING fts3(a, b): 
+  INSERT INTO o0(docid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO o0(docid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO o0(docid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO o0(docid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM o0 WHERE docid=4: 
+  INSERT INTO o0(docid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE a0 USING fts4aux(o0): 
+  SELECT rowid, * FROM a0: [1,"four","*",1,1] [2,"four",0,1,1] [3,"on","*",1,1] [4,"on",1,1,1] [5,"one","*",2,3] [6,"one",0,1,2] [7,"one",1,1,1] [8,"running","*",1,1] [9,"running",0,1,1] [10,"runs","*",1,1] [11,"runs",1,1,1] [12,"two","*",2,3] [13,"two",0,1,1] [14,"two",1,2,2] [15,"été","*",1,1] [16,"été",1,1,1] 
+  SELECT *, languageid FROM a0 WHERE term='one': ["one","*",2,3,0] ["one",0,1,2,0] ["one",1,1,1,0] 
+  SELECT * FROM a0 WHERE term>'one' AND term<='two': ["running","*",1,1] ["running",0,1,1] ["runs","*",1,1] ["runs",1,1,1] ["two","*",2,3] ["two",0,1,1] ["two",1,2,2] 
+  SELECT * FROM a0 WHERE languageid=5: 
+  SELECT * FROM a0 WHERE languageid=-1: 
+  SELECT term, documents FROM a0 WHERE col='*' ORDER BY term: ["four",1] ["on",1] ["one",2] ["running",1] ["runs",1] ["two",2] ["été",1] 
+== fts4(a, b, tokenize=porter)
+  CREATE VIRTUAL TABLE o1 USING fts4(a, b, tokenize=porter): 
+  INSERT INTO o1(docid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO o1(docid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO o1(docid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO o1(docid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM o1 WHERE docid=4: 
+  INSERT INTO o1(docid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE a1 USING fts4aux(o1): 
+  SELECT rowid, * FROM a1: [1,"four","*",1,1] [2,"four",0,1,1] [3,"on","*",3,4] [4,"on",0,1,2] [5,"on",1,2,2] [6,"run","*",1,2] [7,"run",0,1,1] [8,"run",1,1,1] [9,"two","*",2,3] [10,"two",0,1,1] [11,"two",1,2,2] [12,"été","*",1,1] [13,"été",1,1,1] 
+  SELECT *, languageid FROM a1 WHERE term='one': 
+  SELECT * FROM a1 WHERE term>'one' AND term<='two': ["run","*",1,2] ["run",0,1,1] ["run",1,1,1] ["two","*",2,3] ["two",0,1,1] ["two",1,2,2] 
+  SELECT * FROM a1 WHERE languageid=5: 
+  SELECT * FROM a1 WHERE languageid=-1: 
+  SELECT term, documents FROM a1 WHERE col='*' ORDER BY term: ["four",1] ["on",3] ["run",1] ["two",2] ["été",1] 
+== fts4(a, b, order=desc, prefix=2)
+  CREATE VIRTUAL TABLE o2 USING fts4(a, b, order=desc, prefix=2): 
+  INSERT INTO o2(docid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO o2(docid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO o2(docid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO o2(docid, a, b) VALUES(12, 'running', 'runs on'): 
+  DELETE FROM o2 WHERE docid=4: 
+  INSERT INTO o2(docid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE a2 USING fts4aux(o2): 
+  SELECT rowid, * FROM a2: [1,"four","*",1,1] [2,"four",0,1,1] [3,"on","*",1,1] [4,"on",1,1,1] [5,"one","*",2,3] [6,"one",0,1,2] [7,"one",1,1,1] [8,"running","*",1,1] [9,"running",0,1,1] [10,"runs","*",1,1] [11,"runs",1,1,1] [12,"two","*",2,3] [13,"two",0,1,1] [14,"two",1,2,2] [15,"été","*",1,1] [16,"été",1,1,1] 
+  SELECT *, languageid FROM a2 WHERE term='one': ["one","*",2,3,0] ["one",0,1,2,0] ["one",1,1,1,0] 
+  SELECT * FROM a2 WHERE term>'one' AND term<='two': ["running","*",1,1] ["running",0,1,1] ["runs","*",1,1] ["runs",1,1,1] ["two","*",2,3] ["two",0,1,1] ["two",1,2,2] 
+  SELECT * FROM a2 WHERE languageid=5: 
+  SELECT * FROM a2 WHERE languageid=-1: 
+  SELECT term, documents FROM a2 WHERE col='*' ORDER BY term: ["four",1] ["on",1] ["one",2] ["running",1] ["runs",1] ["two",2] ["été",1] 
+== fts4(a, b, languageid=l)
+  CREATE VIRTUAL TABLE o3 USING fts4(a, b, languageid=l): 
+  INSERT INTO o3(docid, a, b) VALUES(1, 'one two one', 'two'): 
+  INSERT INTO o3(docid, a, b) VALUES(4, 'three', 'one'): 
+  INSERT INTO o3(docid, a, b) VALUES(9, NULL, 'été two'): 
+  INSERT INTO o3(docid, a, b) VALUES(12, 'running', 'runs on'): 
+  INSERT INTO o3(docid, a, l) VALUES(20, 'nine one', 5): 
+  DELETE FROM o3 WHERE docid=4: 
+  INSERT INTO o3(docid, a, b) VALUES(4, 'four', 'one'): 
+  CREATE VIRTUAL TABLE a3 USING fts4aux(o3): 
+  SELECT rowid, * FROM a3: [1,"four","*",1,1] [2,"four",0,1,1] [3,"on","*",1,1] [4,"on",1,1,1] [5,"one","*",2,3] [6,"one",0,1,2] [7,"one",1,1,1] [8,"running","*",1,1] [9,"running",0,1,1] [10,"runs","*",1,1] [11,"runs",1,1,1] [12,"two","*",2,3] [13,"two",0,1,1] [14,"two",1,2,2] [15,"été","*",1,1] [16,"été",1,1,1] 
+  SELECT *, languageid FROM a3 WHERE term='one': ["one","*",2,3,0] ["one",0,1,2,0] ["one",1,1,1,0] 
+  SELECT * FROM a3 WHERE term>'one' AND term<='two': ["running","*",1,1] ["running",0,1,1] ["runs","*",1,1] ["runs",1,1,1] ["two","*",2,3] ["two",0,1,1] ["two",1,2,2] 
+  SELECT * FROM a3 WHERE languageid=5: ["nine","*",1,1] ["nine",0,1,1] ["one","*",1,1] ["one",0,1,1] 
+  SELECT * FROM a3 WHERE languageid=-1: 
+  SELECT term, documents FROM a3 WHERE col='*' ORDER BY term: ["four",1] ["on",1] ["one",2] ["running",1] ["runs",1] ["two",2] ["été",1] 
+  CREATE VIRTUAL TABLE z1 USING fts4aux(nix): 
+  SELECT * FROM z1: ! 1 SQL logic error
+  CREATE VIRTUAL TABLE z2 USING fts4aux: ! 1 invalid arguments to fts4aux constructor
+  CREATE VIRTUAL TABLE z3 USING fts4aux(main, o0): ! 1 invalid arguments to fts4aux constructor
+  CREATE VIRTUAL TABLE temp.z4 USING fts4aux(main, o0): 
+  SELECT * FROM z4: ["four","*",1,1] ["four",0,1,1] ["on","*",1,1] ["on",1,1,1] ["one","*",2,3] ["one",0,1,2] ["one",1,1,1] ["running","*",1,1] ["running",0,1,1] ["runs","*",1,1] ["runs",1,1,1] ["two","*",2,3] ["two",0,1,1] ["two",1,2,2] ["été","*",1,1] ["été",1,1,1] 
+  CREATE VIRTUAL TABLE k0 USING fts3tokenize: 
+  SELECT rowid, * FROM k0 WHERE input='One éTé running, xX-9 a"b': [1,"One éTé running, xX-9 a\"b","one",0,3,0] [2,"One éTé running, xX-9 a\"b","été",4,9,1] [3,"One éTé running, xX-9 a\"b","running",10,17,2] [4,"One éTé running, xX-9 a\"b","xx",19,21,3] [5,"One éTé running, xX-9 a\"b","9",22,23,4] [6,"One éTé running, xX-9 a\"b","a",24,25,5] [7,"One éTé running, xX-9 a\"b","b",26,27,6] 
+  SELECT token, start, end, position FROM k0 WHERE input='two runs' AND position > 0: ["runs",4,8,1] 
+  SELECT * FROM k0: ! 1 SQL logic error
+  SELECT token FROM k0 WHERE input IS NULL: ! 1 SQL logic error
+  SELECT token FROM k0 WHERE input='': 
+  CREATE VIRTUAL TABLE k1 USING fts3tokenize(porter): 
+  SELECT rowid, * FROM k1 WHERE input='One éTé running, xX-9 a"b': [1,"One éTé running, xX-9 a\"b","on",0,3,0] [2,"One éTé running, xX-9 a\"b","été",4,9,1] [3,"One éTé running, xX-9 a\"b","run",10,17,2] [4,"One éTé running, xX-9 a\"b","xx",19,21,3] [5,"One éTé running, xX-9 a\"b","9",22,23,4] [6,"One éTé running, xX-9 a\"b","a",24,25,5] [7,"One éTé running, xX-9 a\"b","b",26,27,6] 
+  SELECT token, start, end, position FROM k1 WHERE input='two runs' AND position > 0: ["run",4,8,1] 
+  SELECT * FROM k1: ! 1 SQL logic error
+  SELECT token FROM k1 WHERE input IS NULL: ! 1 SQL logic error
+  SELECT token FROM k1 WHERE input='': 
+  CREATE VIRTUAL TABLE k2 USING fts3tokenize('simple', '', 'x'): 
+  SELECT rowid, * FROM k2 WHERE input='One éTé running, xX-9 a"b': [1,"One éTé running, xX-9 a\"b","one été running, ",0,19,0] [2,"One éTé running, xX-9 a\"b","x-9 a\"b",20,27,1] 
+  SELECT token, start, end, position FROM k2 WHERE input='two runs' AND position > 0: 
+  SELECT * FROM k2: ! 1 SQL logic error
+  SELECT token FROM k2 WHERE input IS NULL: ! 1 SQL logic error
+  SELECT token FROM k2 WHERE input='': 
+  CREATE VIRTUAL TABLE k3 USING fts3tokenize(unicode61, 'remove_diacritics=0'): 
+  SELECT rowid, * FROM k3 WHERE input='One éTé running, xX-9 a"b': [1,"One éTé running, xX-9 a\"b","one",0,3,0] [2,"One éTé running, xX-9 a\"b","été",4,9,1] [3,"One éTé running, xX-9 a\"b","running",10,17,2] [4,"One éTé running, xX-9 a\"b","xx",19,21,3] [5,"One éTé running, xX-9 a\"b","9",22,23,4] [6,"One éTé running, xX-9 a\"b","a",24,25,5] [7,"One éTé running, xX-9 a\"b","b",26,27,6] 
+  SELECT token, start, end, position FROM k3 WHERE input='two runs' AND position > 0: ["runs",4,8,1] 
+  SELECT * FROM k3: ! 1 SQL logic error
+  SELECT token FROM k3 WHERE input IS NULL: ! 1 SQL logic error
+  SELECT token FROM k3 WHERE input='': 
+  CREATE VIRTUAL TABLE k4 USING fts3tokenize(nix): ! 1 unknown tokenizer: nix
+  SELECT rowid, * FROM k4 WHERE input='One éTé running, xX-9 a"b': ! 1 no such table: k4
+  SELECT token, start, end, position FROM k4 WHERE input='two runs' AND position > 0: ! 1 no such table: k4
+  SELECT * FROM k4: ! 1 no such table: k4
+  SELECT token FROM k4 WHERE input IS NULL: ! 1 no such table: k4
+  SELECT token FROM k4 WHERE input='': ! 1 no such table: k4

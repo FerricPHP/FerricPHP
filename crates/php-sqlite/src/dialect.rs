@@ -21,7 +21,8 @@ use std::sync::{Arc, Weak};
 use turso_core as tc;
 use turso_core::ast::{Cmd, CreateTableBody, QualifiedName, Stmt};
 use turso_core::dialect::{
-    reject_postgres_table_sql, Dialect, DialectFacts, ScalarFuncContext, SchemaFacts, SQLITE_FACTS,
+    reject_postgres_table_sql, Dialect, DialectFacts, NameFacts, ScalarFuncContext, SchemaFacts,
+    SQLITE_FACTS,
 };
 use turso_core::function::{ExtFunc, ExternalFunc};
 use turso_core::native_ext::{FunctionArity, ScalarCall, ScalarFunction};
@@ -128,6 +129,9 @@ pub(crate) struct Rules {
     pending_vtab_drops: RefCell<Vec<(Option<String>, vtabs::VTabMeta)>>,
     /// `PRAGMA case_sensitive_like`.
     case_sensitive_like: Cell<bool>,
+    /// Whether that was set, on or off: then `like()` with two and three arguments is a function
+    /// of the connection, and comes before one of the application that takes any number.
+    has_own_like: Cell<bool>,
     /// `PRAGMA encoding`. This pretends to support UTF-16, but isn't fully
     /// functional yet: see [`rawtext::DbEncoding`].
     encoding: Cell<rawtext::DbEncoding>,
@@ -269,11 +273,25 @@ impl Rules {
             .any(|meta| meta.name.eq_ignore_ascii_case(name))
     }
 
+    /// Whether a full-text table has the function `name` for `compress=` or `uncompress=`.
+    pub fn packs_with(&self, name: &str) -> bool {
+        let all = self.vtabs.borrow();
+        let mut packs = all.values().filter_map(|meta| meta.packs.as_ref());
+        packs.any(|(pack, unpack)| {
+            [pack, unpack]
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(name))
+        })
+    }
+
     /// Looks up FTS3/FTS4/FTS5 virtual table metadata, lazily
     /// inspecting `sqlite_schema` (read-only) if the table was created on an
     /// earlier connection.
     pub fn vtab_meta(&self, database: Option<&str>, name: &str) -> Option<vtabs::VTabMeta> {
         let key = name.to_ascii_lowercase();
+        if let Some(known) = vtabs::known(&key) {
+            return known;
+        }
         let place = (
             database.unwrap_or_default().to_ascii_lowercase(),
             key.clone(),
@@ -366,12 +384,18 @@ impl Rules {
 
     /// The database of the table `name` of a statement that doesn't say it.
     pub fn database_of(&self, name: &str) -> Option<String> {
+        if vtabs::is_reading() {
+            return None;
+        }
         let conn = self.connection()?;
         find(&conn, None, name).map(|found| found.database)
     }
 
     /// The number of the database of the table `name`.
     pub fn database_id_of(&self, database: Option<&str>, name: &str) -> Option<usize> {
+        if vtabs::is_reading() {
+            return None;
+        }
         let conn = self.connection()?;
         let database = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
         find(&conn, database.as_deref(), name).map(|found| found.id)
@@ -490,11 +514,19 @@ impl Rules {
         } else {
             functions.get(&name.to_ascii_lowercase())
         }?;
+        let is_own = self.has_own_like.get()
+            && name.eq_ignore_ascii_case("like")
+            && matches!(count, 2 | 3)
+            && !all.iter().any(|(n, _)| usize::try_from(*n) == Ok(count));
+        if is_own {
+            return None;
+        }
         crate::ffi::overload(all, count).map(|_| Rc::clone(all))
     }
 
     pub fn set_case_sensitive_like(&self, on: bool) {
         self.case_sensitive_like.set(on);
+        self.has_own_like.set(true);
         self.count_like();
     }
 
@@ -504,6 +536,21 @@ impl Rules {
 
     pub fn set_encoding(&self, enc: rawtext::DbEncoding) {
         self.encoding.set(enc);
+    }
+
+    /// What the engine may take LIKE and GLOB for.
+    pub fn like_rules(&self) -> tc::LikeRules {
+        let all = [("like", 2), ("like", 3), ("glob", 2)];
+        if all
+            .iter()
+            .any(|(name, count)| self.function(name, *count).is_some())
+        {
+            tc::LikeRules::Unknown
+        } else if self.case_sensitive_like.get() {
+            tc::LikeRules::ExactCase
+        } else {
+            tc::LikeRules::AnyCase
+        }
     }
 
     /// Counts this connection in [`OTHER_LIKE`], or no longer.
@@ -743,7 +790,7 @@ impl Drop for Handle {
     }
 }
 
-fn rules_of(address: usize) -> Option<Rc<Rules>> {
+pub(crate) fn rules_of(address: usize) -> Option<Rc<Rules>> {
     CONNECTIONS.with(|c| {
         let c = c.try_borrow().ok()?;
         // The address of a connection that is closed may be in use again.
@@ -885,9 +932,17 @@ impl Dialect for PhpDialect {
 
     fn facts(&self) -> &DialectFacts {
         const FACTS: DialectFacts = DialectFacts {
+            names: NameFacts {
+                // As the SQLite that C's extensions have on most systems.
+                views_have_a_row_id: true,
+                row_id_of_two_tables_is_missing: true,
+                ..SQLITE_FACTS.names
+            },
             schema: SchemaFacts {
                 // Only the engine's MVCC mode reads that table, and no database is in it.
                 autoincrement_has_backing_table: false,
+                // What needs a malformed schema is refused (ffi.rs).
+                keeps_unsound_schemas: true,
                 ..SQLITE_FACTS.schema
             },
             ..SQLITE_FACTS
@@ -956,9 +1011,6 @@ impl Dialect for PhpDialect {
     }
 
     fn resolve_function(&self, name: &str, arg_count: usize) -> tc::Result<Option<Func>> {
-        if name.starts_with(collations::UNKEPT) {
-            return Ok(Some(own(name)));
-        }
         let rules = current();
         if rules
             .as_ref()
@@ -969,30 +1021,25 @@ impl Dialect for PhpDialect {
         if let Some(name) = crate::rtree::resolve(name, arg_count) {
             return Ok(Some(own(name)));
         }
-        if name.eq_ignore_ascii_case("__ferric_fts_match") && arg_count >= 4 {
-            return Ok(Some(own("__ferric_fts_match")));
-        }
-        if name.eq_ignore_ascii_case("__ferric_fts_snippet") && arg_count >= 8 {
-            return Ok(Some(own("__ferric_fts_snippet")));
-        }
-        if name.eq_ignore_ascii_case("__ferric_fts_highlight") && arg_count >= 6 {
-            return Ok(Some(own("__ferric_fts_highlight")));
-        }
-        if name.eq_ignore_ascii_case(vtabs::WRONG_ARGS) && arg_count == 1 {
-            return Ok(Some(own(vtabs::WRONG_ARGS)));
-        }
-        for known in [fts::NOTE, fts::COMMAND, fts::ROW] {
+        for known in fts::FUNCTIONS {
             if name.eq_ignore_ascii_case(known) {
                 return Ok(Some(own(known)));
             }
-        }
-        if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
-            return Ok(Some(own("__ferric_fts_bm25")));
         }
         if name.eq_ignore_ascii_case(views::KEEP)
             && current().is_some_and(|r| r.has_installed.get())
         {
             return Ok(Some(own(views::KEEP)));
+        }
+        // (`sqlite3_overload_function()`)
+        let is_of_search = match name.to_ascii_lowercase().as_str() {
+            "offsets" | "optimize" => arg_count == 1,
+            "matchinfo" => matches!(arg_count, 1 | 2),
+            "snippet" | "highlight" | "bm25" => true,
+            _ => false,
+        };
+        if is_of_search && rules.as_ref().is_none_or(|r| !r.has_function(name)) {
+            return Ok(Some(own(&format!("{}{}", fts::OUTSIDE, name))));
         }
         let of_ours = match arg_count {
             1 => [
@@ -1235,7 +1282,8 @@ pub(crate) fn own(name: &str) -> Func {
         name: name.to_string(),
         func: ExtFunc::NativeScalar {
             arity: FunctionArity::Variadic,
-            deterministic: true,
+            // (Those of R*Tree tables write, so none may run twice for a row.)
+            deterministic: !name.contains("rtree"),
             return_type: None,
             function: Arc::new(Own(Arc::from(name), kind)),
         },
@@ -1250,7 +1298,7 @@ fn call(conn: &tc::Connection, name: &str, args: &[tc::Value]) -> tc::Result<tc:
             return done;
         }
     }
-    if name == fts::NOTE || name == fts::COMMAND || name == fts::ROW {
+    if fts::FUNCTIONS.contains(&name) {
         let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.connection());
         if let Some(done) = own.and_then(|conn| fts::call(&conn, name, args)) {
             return done;
@@ -1264,12 +1312,9 @@ fn call(conn: &tc::Connection, name: &str, args: &[tc::Value]) -> tc::Result<tc:
             }
             Ok(tc::Value::Null)
         }
-        ("__ferric_fts_match", args) => Ok(vtabs::eval_fts_match(args)),
-        ("__ferric_fts_snippet", args) => Ok(vtabs::eval_fts_snippet(args)),
-        ("__ferric_fts_highlight", args) => Ok(vtabs::eval_fts_highlight(args)),
-        ("__ferric_fts_bm25", args) => Ok(vtabs::eval_fts_bm25(args)),
-        (vtabs::WRONG_ARGS, [name]) => Err(LimboError::SqlError(format!(
-            "wrong number of arguments to function {name}()"
+        (name, _) if name.starts_with(fts::OUTSIDE) => Err(LimboError::SqlError(format!(
+            "unable to use function {} in the requested context",
+            &name[fts::OUTSIDE.len()..]
         ))),
         ("match", _) => Err(LimboError::SqlError(
             "unable to use function MATCH in the requested context".to_string(),
@@ -1300,13 +1345,7 @@ fn call(conn: &tc::Connection, name: &str, args: &[tc::Value]) -> tc::Result<tc:
             .ok()
             .and_then(|n| COMPILE_OPTIONS.get(n))
             .map_or(tc::Value::Null, |o| tc::Value::build_text((*o).to_string()))),
-        // A statement prepared again; others are refused before they run.
-        _ => match name.strip_prefix(collations::UNKEPT) {
-            Some(why) => Err(LimboError::ParseError(
-                why.trim_start_matches('\u{1}').to_string(),
-            )),
-            None => Err(LimboError::ParseError(format!("no such function: {name}"))),
-        },
+        _ => Err(LimboError::ParseError(format!("no such function: {name}"))),
     }
 }
 

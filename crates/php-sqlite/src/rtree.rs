@@ -37,7 +37,9 @@ use turso_core::native_ext::{
 };
 use turso_core::schema::Table;
 use turso_core::types::{IOResult, IOResultOr};
-use turso_core::{Connection, LimboError, LoadQuery, LoadStep, NamespaceId, SchemaLoad, Value};
+use turso_core::{
+    Connection, ErrorAction, LimboError, LoadQuery, LoadStep, NamespaceId, SchemaLoad, Value,
+};
 use turso_ext::{ConstraintOp, ResultCode};
 
 /// The hidden column that has the number of the table, which is in its type
@@ -169,6 +171,7 @@ pub(crate) fn stored(stmt: &mut Stmt) {
         }
         Stmt::CreateTrigger {
             commands,
+            when_clause,
             temporary,
             ..
         } => READS.with_borrow(|reads| {
@@ -178,6 +181,13 @@ pub(crate) fn stored(stmt: &mut Stmt) {
                 Reads::ToRename(all) => (crate::rtree_sql::stand_in, all),
             };
             let writable = &writable[usize::from(*temporary)];
+            let of_fts = writable
+                .iter()
+                .filter_map(|(name, target)| Some((name.clone(), target.fts.as_ref()?.clone())));
+            let reading = crate::vtabs::Reading::begin(of_fts.collect());
+            if matches!(reads, Reads::ToRun(_)) {
+                reading.change_reads(commands, when_clause.as_deref_mut());
+            }
             for command in commands {
                 let target = crate::rtree_sql::written(command);
                 let target = target.and_then(|name| writable.get(&name).cloned());
@@ -205,22 +215,39 @@ impl LoadStep for Triggers {
         let is_ours = |name: &str| {
             name.ends_with("_rowid") || name.ends_with("_content") || targets.contains_key(name)
         };
+        let of_fts = targets
+            .iter()
+            .filter_map(|(name, target)| Some((name.clone(), target.fts.as_ref()?.clone())));
+        let of_fts: HashMap<_, _> = of_fts.collect();
+        let fts: Vec<String> = of_fts.keys().cloned().collect();
+        let names_fts = |sql: &str| {
+            let sql = sql.to_ascii_lowercase();
+            fts.iter().any(|name| sql.contains(name.as_str()))
+        };
+        let reading = crate::vtabs::Reading::begin(of_fts);
         for trigger in load.schema_mut()?.triggers_mut(NamespaceId::ROOT) {
             let mut written = trigger
                 .commands
                 .iter()
                 .filter_map(crate::rtree_sql::written);
-            if !written.any(|name| is_ours(&name)) {
+            if !written.any(|name| is_ours(&name)) && !names_fts(&trigger.sql) {
                 continue;
             }
             let read = turso_parser::parser::Parser::new(trigger.sql.as_bytes()).next();
-            if let Some(Ok(Cmd::Stmt(Stmt::CreateTrigger { mut commands, .. }))) = read {
+            if let Some(Ok(Cmd::Stmt(Stmt::CreateTrigger {
+                mut commands,
+                mut when_clause,
+                ..
+            }))) = read
+            {
+                reading.change_reads(&mut commands, when_clause.as_deref_mut());
                 for command in &mut commands {
                     let target = crate::rtree_sql::written(command);
                     let target = target.and_then(|name| targets.get(&name).cloned());
                     crate::rtree_sql::command(command, target);
                 }
-                Arc::make_mut(trigger).commands = commands;
+                let trigger = Arc::make_mut(trigger);
+                (trigger.commands, trigger.when_clause) = (commands, when_clause.map(|w| *w));
             }
         }
         Ok(None)
@@ -1155,6 +1182,20 @@ enum Conflict {
     Abort,
     Ignore,
     Replace,
+    Fail,
+    Rollback,
+}
+
+impl Conflict {
+    /// The error that ends the statement, or the transaction, or neither.
+    fn error(self, message: String) -> LimboError {
+        let error = LimboError::Constraint(message);
+        match self {
+            Self::Fail => LimboError::Raise(ErrorAction::Fail, Box::new(error)),
+            Self::Rollback => LimboError::Raise(ErrorAction::Rollback, Box::new(error)),
+            Self::Abort | Self::Ignore | Self::Replace => error,
+        }
+    }
 }
 
 thread_local! {
@@ -1245,6 +1286,7 @@ fn store(
 ) -> tc::Result<Option<(i64, i64)>> {
     let mut cell = match cell_of(&shadow.place, row) {
         Err(LimboError::Constraint(_)) if conflict == Conflict::Ignore => return Ok(None),
+        Err(LimboError::Constraint(message)) => return Err(conflict.error(message)),
         cell => cell?,
     };
     let given = row
@@ -1259,9 +1301,9 @@ fn store(
             match conflict {
                 Conflict::Ignore => return Ok(None),
                 Conflict::Replace => take(shadow, id, true)?,
-                Conflict::Abort => {
+                Conflict::Abort | Conflict::Fail | Conflict::Rollback => {
                     let target = &shadow.place.target;
-                    return Err(LimboError::Constraint(format!(
+                    return Err(conflict.error(format!(
                         "UNIQUE constraint failed: {}.{}",
                         target.name, target.columns[0]
                     )));
@@ -1315,12 +1357,14 @@ fn take(shadow: &Shadow, id: i64, with_row: bool) -> tc::Result<()> {
 }
 
 /// What is added to the number of the conflict clause in a trigger.
-pub(crate) const IN_TRIGGER: i64 = 4;
+pub(crate) const IN_TRIGGER: i64 = 8;
 
 fn conflict_of(value: &Value) -> Conflict {
     OUTER.get().unwrap_or(match int_of(value) % IN_TRIGGER {
         1 => Conflict::Ignore,
         2 => Conflict::Replace,
+        3 => Conflict::Fail,
+        4 => Conflict::Rollback,
         _ => Conflict::Abort,
     })
 }
@@ -1335,6 +1379,8 @@ impl Running {
         let or = or.map(|or| match or.to_ascii_lowercase().as_slice() {
             b"ignore" => Conflict::Ignore,
             b"replace" => Conflict::Replace,
+            b"fail" => Conflict::Fail,
+            b"rollback" => Conflict::Rollback,
             _ => Conflict::Abort,
         });
         Running(OUTER.replace(or), MOVED.replace(0))

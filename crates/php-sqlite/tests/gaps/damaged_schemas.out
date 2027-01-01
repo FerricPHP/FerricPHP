@@ -1,0 +1,1470 @@
+t sql = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - orphan index
+  SELECT * FROM v: 11 malformed database schema (t) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (t) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (t) - orphan index
+  DROP TABLE t: 11 malformed database schema (t) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - orphan index
+  SELECT * FROM v: 11 malformed database schema (i) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (i) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (i) - orphan index
+  DROP TABLE t: 11 malformed database schema (i) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - orphan index
+  SELECT * FROM v: 11 malformed database schema (v) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (v) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (v) - orphan index
+  DROP TABLE t: 11 malformed database schema (v) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - orphan index
+  SELECT * FROM v: 11 malformed database schema (g) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (g) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (g) - orphan index
+  DROP TABLE t: 11 malformed database schema (g) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+t sql = 'CREATE TABLE t(a'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - incomplete input
+  SELECT * FROM v: 11 malformed database schema (t) - incomplete input
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - incomplete input
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - incomplete input
+  CREATE TABLE n(x): 11 malformed database schema (t) - incomplete input
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - incomplete input
+  PRAGMA integrity_check: 11 malformed database schema (t) - incomplete input
+  DROP TABLE t: 11 malformed database schema (t) - incomplete input
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = 'CREATE TABLE t(a'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = 'CREATE TABLE t(a'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = 'CREATE TABLE t(a'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = 'CREATE TABLE t(a'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1)
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1)
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1)
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t sql = 'nonsense'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = 'nonsense'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = 'nonsense'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = 'nonsense'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = 'nonsense'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1)
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1)
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1)
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t rootpage = 99
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (t) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (t) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (t) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (t) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 11 database disk image is malformed
+i rootpage = 99
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (i) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (i) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (i) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (i) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v rootpage = 99
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (v) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (v) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (v) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (v) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g rootpage = 99
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (g) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (g) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (g) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (g) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 rootpage = 99
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t rootpage = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i rootpage = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v rootpage = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g rootpage = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 rootpage = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1)
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1)
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1)
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t rootpage = 'x'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (t) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (t) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (t) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (t) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 11 database disk image is malformed
+i rootpage = 'x'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (i) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (i) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (i) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (i) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v rootpage = 'x'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (v) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (v) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (v) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (v) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g rootpage = 'x'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (g) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (g) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (g) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (g) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 rootpage = 'x'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t rootpage = 0
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 0 not an error
+  SELECT b FROM t WHERE a = 1: 11 database disk image is malformed
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",0,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["*** in database main ***\nPage 2: never used"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i rootpage = 0
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 0 not an error
+  SELECT b FROM t WHERE a = 1: 11 database disk image is malformed
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",0,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["*** in database main ***\nPage 5: never used"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+v rootpage = 0
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+g rootpage = 0
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+sqlite_autoindex_q_1 rootpage = 0
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t type = 'foo'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 1 no such table: vacuum_db.t
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+i type = 'foo'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v type = 'foo'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g type = 'foo'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 type = 'foo'
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["foo","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CREAT
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+t type = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 1 no such table: vacuum_db.t
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+i type = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v type = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g type = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 type = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] [null,"sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CREATE
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+t name = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (?)
+  SELECT * FROM v: 11 malformed database schema (?)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (?)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (?)
+  CREATE TABLE n(x): 11 malformed database schema (?)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (?)
+  PRAGMA integrity_check: 11 malformed database schema (?)
+  DROP TABLE t: 11 malformed database schema (?)
+  VACUUM: 1 no such table: vacuum_db.t
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+i name = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (?)
+  SELECT * FROM v: 11 malformed database schema (?)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (?)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (?)
+  CREATE TABLE n(x): 11 malformed database schema (?)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (?)
+  PRAGMA integrity_check: 11 malformed database schema (?)
+  DROP TABLE t: 11 malformed database schema (?)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v name = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (?)
+  SELECT * FROM v: 11 malformed database schema (?)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (?)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (?)
+  CREATE TABLE n(x): 11 malformed database schema (?)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (?)
+  PRAGMA integrity_check: 11 malformed database schema (?)
+  DROP TABLE t: 11 malformed database schema (?)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g name = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (?)
+  SELECT * FROM v: 11 malformed database schema (?)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (?)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (?)
+  CREATE TABLE n(x): 11 malformed database schema (?)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (?)
+  PRAGMA integrity_check: 11 malformed database schema (?)
+  DROP TABLE t: 11 malformed database schema (?)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 name = NULL
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (?)
+  SELECT * FROM v: 11 malformed database schema (?)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (?)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (?)
+  CREATE TABLE n(x): 11 malformed database schema (?)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (?)
+  PRAGMA integrity_check: 11 malformed database schema (?)
+  DROP TABLE t: 11 malformed database schema (?)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t tbl_name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+i tbl_name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v tbl_name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g tbl_name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 tbl_name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+t name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (zz)
+  SELECT * FROM v: 11 malformed database schema (zz)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (zz)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (zz)
+  CREATE TABLE n(x): 11 malformed database schema (zz)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (zz)
+  PRAGMA integrity_check: 11 malformed database schema (zz)
+  DROP TABLE t: 11 malformed database schema (zz)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+i name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (zz)
+  SELECT * FROM v: 11 malformed database schema (zz)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (zz)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (zz)
+  CREATE TABLE n(x): 11 malformed database schema (zz)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (zz)
+  PRAGMA integrity_check: 11 malformed database schema (zz)
+  DROP TABLE t: 11 malformed database schema (zz)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (zz)
+  SELECT * FROM v: 11 malformed database schema (zz)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (zz)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (zz)
+  CREATE TABLE n(x): 11 malformed database schema (zz)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (zz)
+  PRAGMA integrity_check: 11 malformed database schema (zz)
+  DROP TABLE t: 11 malformed database schema (zz)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (zz)
+  SELECT * FROM v: 11 malformed database schema (zz)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (zz)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (zz)
+  CREATE TABLE n(x): 11 malformed database schema (zz)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (zz)
+  PRAGMA integrity_check: 11 malformed database schema (zz)
+  DROP TABLE t: 11 malformed database schema (zz)
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 name = 'zz'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (zz) - orphan index
+  SELECT * FROM v: 11 malformed database schema (zz) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (zz) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (zz) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (zz) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (zz) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (zz) - orphan index
+  DROP TABLE t: 11 malformed database schema (zz) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t sql = ''
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - orphan index
+  SELECT * FROM v: 11 malformed database schema (t) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (t) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (t) - orphan index
+  DROP TABLE t: 11 malformed database schema (t) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = ''
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - orphan index
+  SELECT * FROM v: 11 malformed database schema (i) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (i) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (i) - orphan index
+  DROP TABLE t: 11 malformed database schema (i) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = ''
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - orphan index
+  SELECT * FROM v: 11 malformed database schema (v) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (v) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (v) - orphan index
+  DROP TABLE t: 11 malformed database schema (v) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = ''
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - orphan index
+  SELECT * FROM v: 11 malformed database schema (g) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (g) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (g) - orphan index
+  DROP TABLE t: 11 malformed database schema (g) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = ''
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,""] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CREAT
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+t sql = 'CREATE INDEX t ON u(a)'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - no such table: main.u
+  SELECT * FROM v: 11 malformed database schema (t) - no such table: main.u
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - no such table: main.u
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - no such table: main.u
+  CREATE TABLE n(x): 11 malformed database schema (t) - no such table: main.u
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - no such table: main.u
+  PRAGMA integrity_check: 11 malformed database schema (t) - no such table: main.u
+  DROP TABLE t: 11 malformed database schema (t) - no such table: main.u
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = 'CREATE INDEX t ON u(a)'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - no such table: main.u
+  SELECT * FROM v: 11 malformed database schema (i) - no such table: main.u
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - no such table: main.u
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - no such table: main.u
+  CREATE TABLE n(x): 11 malformed database schema (i) - no such table: main.u
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - no such table: main.u
+  PRAGMA integrity_check: 11 malformed database schema (i) - no such table: main.u
+  DROP TABLE t: 11 malformed database schema (i) - no such table: main.u
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = 'CREATE INDEX t ON u(a)'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - no such table: main.u
+  SELECT * FROM v: 11 malformed database schema (v) - no such table: main.u
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - no such table: main.u
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - no such table: main.u
+  CREATE TABLE n(x): 11 malformed database schema (v) - no such table: main.u
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - no such table: main.u
+  PRAGMA integrity_check: 11 malformed database schema (v) - no such table: main.u
+  DROP TABLE t: 11 malformed database schema (v) - no such table: main.u
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = 'CREATE INDEX t ON u(a)'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - no such table: main.u
+  SELECT * FROM v: 11 malformed database schema (g) - no such table: main.u
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - no such table: main.u
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - no such table: main.u
+  CREATE TABLE n(x): 11 malformed database schema (g) - no such table: main.u
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - no such table: main.u
+  PRAGMA integrity_check: 11 malformed database schema (g) - no such table: main.u
+  DROP TABLE t: 11 malformed database schema (g) - no such table: main.u
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = 'CREATE INDEX t ON u(a)'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1) - no such table: main.u
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t sql = 'SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = 'SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = 'SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = 'SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = 'SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1)
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1)
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1)
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t sql = 7
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = 7
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = 7
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = 7
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = 7
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1)
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1)
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1)
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t sql = x'00'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - orphan index
+  SELECT * FROM v: 11 malformed database schema (t) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (t) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (t) - orphan index
+  DROP TABLE t: 11 malformed database schema (t) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = x'00'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - orphan index
+  SELECT * FROM v: 11 malformed database schema (i) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (i) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (i) - orphan index
+  DROP TABLE t: 11 malformed database schema (i) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = x'00'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - orphan index
+  SELECT * FROM v: 11 malformed database schema (v) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (v) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (v) - orphan index
+  DROP TABLE t: 11 malformed database schema (v) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = x'00'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - orphan index
+  SELECT * FROM v: 11 malformed database schema (g) - orphan index
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - orphan index
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - orphan index
+  CREATE TABLE n(x): 11 malformed database schema (g) - orphan index
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - orphan index
+  PRAGMA integrity_check: 11 malformed database schema (g) - orphan index
+  DROP TABLE t: 11 malformed database schema (g) - orphan index
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = x'00'
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,"\u0000"] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+t sql = 'CREATE VIEW t AS SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t)
+  SELECT * FROM v: 11 malformed database schema (t)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t)
+  CREATE TABLE n(x): 11 malformed database schema (t)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t)
+  PRAGMA integrity_check: 11 malformed database schema (t)
+  DROP TABLE t: 11 malformed database schema (t)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i sql = 'CREATE VIEW t AS SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i)
+  SELECT * FROM v: 11 malformed database schema (i)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i)
+  CREATE TABLE n(x): 11 malformed database schema (i)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i)
+  PRAGMA integrity_check: 11 malformed database schema (i)
+  DROP TABLE t: 11 malformed database schema (i)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v sql = 'CREATE VIEW t AS SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g sql = 'CREATE VIEW t AS SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g)
+  SELECT * FROM v: 11 malformed database schema (g)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g)
+  CREATE TABLE n(x): 11 malformed database schema (g)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g)
+  PRAGMA integrity_check: 11 malformed database schema (g)
+  DROP TABLE t: 11 malformed database schema (g)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 sql = 'CREATE VIEW t AS SELECT 1'
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1)
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1)
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1)
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t rootpage = -1
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (t) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (t) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (t) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (t) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 11 database disk image is malformed
+i rootpage = -1
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (i) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (i) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (i) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (i) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v rootpage = -1
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (v) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (v) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (v) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (v) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g rootpage = -1
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (g) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (g) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (g) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (g) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 rootpage = -1
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t rootpage = 2.5
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (t) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (t) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (t) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (t) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (t) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (t) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (t) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (t) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 11 database disk image is malformed
+i rootpage = 2.5
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (i) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (i) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (i) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (i) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (i) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (i) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (i) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (i) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+v rootpage = 2.5
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (v) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (v) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (v) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (v) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g rootpage = 2.5
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (g) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (g) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (g) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (g) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (g) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (g) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (g) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (g) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+sqlite_autoindex_q_1 rootpage = 2.5
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT * FROM v: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  CREATE TABLE n(x): 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  PRAGMA integrity_check: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  DROP TABLE t: 11 malformed database schema (sqlite_autoindex_q_1) - invalid rootpage
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+t rootpage = 3
+  SELECT 1: [1] 
+  SELECT * FROM t: [5,null] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [null] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",3,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["*** in database main ***\n2nd reference to page 3\nPage 2: never used"] ["row 2 missing from index sqlite_autoindex_q_1"] ["wrong # of entries in index sqlite_autoindex_q_1"] ["row 1 missing from index i"] 
+  DROP TABLE t: 
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+i rootpage = 3
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 0 not an error
+  SELECT b FROM t WHERE a = 1: 11 database disk image is malformed
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",3,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["*** in database main ***\n2nd reference to page 3\nPage 5: never used"] 
+  DROP TABLE t: 
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+v rootpage = 3
+  SELECT 1: [1] 
+  SELECT * FROM t: 0 not an error
+  SELECT * FROM q: 11 malformed database schema (v)
+  SELECT * FROM v: 11 malformed database schema (v)
+  INSERT INTO t VALUES(3, 4): 11 malformed database schema (v)
+  SELECT b FROM t WHERE a = 1: 11 malformed database schema (v)
+  CREATE TABLE n(x): 11 malformed database schema (v)
+  SELECT type, name, rootpage, sql FROM sqlite_schema: 11 malformed database schema (v)
+  PRAGMA integrity_check: 11 malformed database schema (v)
+  DROP TABLE t: 11 malformed database schema (v)
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: [1,2] 
+g rootpage = 3
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",3,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["ok"] 
+  DROP TABLE t: 
+  VACUUM: 
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t
+sqlite_autoindex_q_1 rootpage = 3
+  SELECT 1: [1] 
+  SELECT * FROM t: [1,2] 
+  SELECT * FROM q: [5] 
+  SELECT * FROM v: [7] 
+  INSERT INTO t VALUES(3, 4): 
+  SELECT b FROM t WHERE a = 1: [2] 
+  CREATE TABLE n(x): 
+  SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",2,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",3,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
+  PRAGMA integrity_check: ["*** in database main ***\n2nd reference to page 3\nPage 4: never used"] 
+  DROP TABLE t: 
+  VACUUM: 11 database disk image is malformed
+  PRAGMA writable_schema = 1: 
+  SELECT * FROM t: 1 no such table: t

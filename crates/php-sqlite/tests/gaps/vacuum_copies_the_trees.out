@@ -136,10 +136,10 @@ an index with another collation, before VACUUM: 1 row 2 missing from index i
 an index with another collation, before REINDEX: 1 ok
   rows: text 'a' integer 31, text 'B' integer 32, text 'c' integer 33
   REINDEX: done
-an entry too many, before VACUUM: 1 ok
+an entry too many, before VACUUM: 1 wrong # of entries in index i
   rows: integer 1 integer 31, integer 2 integer 32, integer 3 integer 33
   VACUUM: done
-an entry too many, before REINDEX: 1 ok
+an entry too many, before REINDEX: 1 wrong # of entries in index i
   rows: integer 1 integer 31, integer 2 integer 32, integer 3 integer 33
   REINDEX: done
 WITHOUT ROWID in the wrong order, before VACUUM: 1 row not in PRIMARY KEY order for t

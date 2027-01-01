@@ -88,9 +88,7 @@ gaps! {
     star_of_full_text_tables,
     fts_of_sqlite_written,
     not_indexed_without_rowid,
-    #[ignore = "3 of 760 queries get another index than SQLite's planner takes"]
     order_without_order_by,
-    #[ignore = "after ANALYZE, and for DISTINCT of two columns, another index than SQLite's planner takes"]
     order_without_order_by_more,
     case_sensitive_like,
     like_patterns,
@@ -173,14 +171,12 @@ gaps! {
     virtual_tables_in_savepoints,
     virtual_tables_wait,
     rtree_rename_in_triggers,
-    #[ignore = "OR FAIL and OR ROLLBACK are OR ABORT for an R*Tree table"]
     rtree_or_fail,
     prepared_again,
     prepared_again_beside_process,
     prepared_by_another_connection,
     text_of_another_process,
     dbstat,
-    #[ignore = "an index with a COLLATE of its own that names one of the application can't be made"]
     collation_in_schema,
     collation_in_columns,
     collation_in_indexes,
@@ -327,4 +323,21 @@ gaps! {
     what_sqlite_refuses,
     writes_reused_statement,
     reports_upstream,
+    in_operator_reads_index,
+    rowid_of_several_tables,
+    order_of_schema_objects,
+    #[ignore = "VACUUM differs in 2 cases: task 14 of SQLITE_PLAN.md"]
+    damaged_schemas,
+    #[ignore = "91 of 3,532 lines differ: task 14 of SQLITE_PLAN.md"]
+    damaged_files,
+    fts_searches,
+    fts_statements,
+    fts_options,
+    fts_languages,
+    fts_word_lists,
+    like_reads_index,
+    order_of_random_queries,
+    order_of_subqueries,
+    merged_subqueries,
+    fts_in_triggers,
 }

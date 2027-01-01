@@ -12,10 +12,8 @@
 //!
 //! A `UNIQUE` or `PRIMARY KEY` can name another collation than its column's:
 //! the engine gets the name of a locale there ([`stand_in`]), which the table
-//! has in place of ours for a moment. An index with a `COLLATE` can't be given
-//! one from outside. It is known by an expression that can't be computed
-//! ([`UNKEPT`]), so no query uses it, and no statement that would have to
-//! change it can be prepared.
+//! has in place of ours for a moment. For the `COLLATE` of an index the engine
+//! asks by itself ([`find`]).
 
 use crate::beside::apart;
 use crate::dialect::{self, Rules};
@@ -32,7 +30,7 @@ use turso_core::ast::{
 };
 use turso_core::function::ExternalCollation;
 use turso_core::schema::{ident::IdentRules, BTreeTable, ColumnTyping};
-use turso_core::{CollationSeq, CursorType, LimboError, UsageRole};
+use turso_core::{CollationSeq, CursorType, LimboError, TextCollation, UsageRole};
 
 type All = BTreeMap<String, Arc<ExternalCollation>>;
 
@@ -43,12 +41,6 @@ static ANY: AtomicBool = AtomicBool::new(false);
 
 /// Names of the schema and of statements the engine could take for a locale.
 static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// Why there is a function [`UNKEPT`], for each.
-static REASONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// The start of the name of a function that fails with the rest of its name.
-pub(crate) const UNKEPT: &str = "\u{1}unkept ";
 
 thread_local! {
     /// A collation that was asked for without a callback.
@@ -78,11 +70,14 @@ pub(crate) fn seen(name: &str) {
     }
 }
 
+/// How those names begin.
+const STAND_IN: &str = "en-x-c";
+
 /// The name of a locale that stands for the collation `name`.
 fn stand_in(name: &str) -> String {
     let number: String = format!("{:?}", of(name).collation);
     let digits = number.chars().filter(char::is_ascii_digit);
-    format!("en-x-c{}", digits.collect::<String>())
+    format!("{STAND_IN}{}", digits.collect::<String>())
 }
 
 /// The engine's collation for the application's `name`.
@@ -95,6 +90,11 @@ pub(crate) fn of(name: &str) -> Arc<ExternalCollation> {
         ExternalCollation::new(name.clone(), context, compare, None)
     });
     Arc::clone(one)
+}
+
+/// What the engine takes a name for that isn't one of `SQLite`'s.
+pub(crate) fn find(name: &str) -> Option<TextCollation> {
+    (!name.starts_with(STAND_IN)).then(|| of(name).collation)
 }
 
 /// Compares by the callback of the connection that is running.
@@ -357,8 +357,7 @@ pub(crate) fn created(stmt: &mut Stmt, sql: &str, rules: &Rules) -> tc::Result<(
     }
 }
 
-/// Reads an object of the schema: notes its collations, and makes an index
-/// with one of an application [`UNKEPT`].
+/// Reads an object of the schema: notes its collations.
 pub(crate) fn stored(sql: &str, stmt: &mut Stmt) {
     struct Names;
     impl Visit for Names {
@@ -372,69 +371,11 @@ pub(crate) fn stored(sql: &str, stmt: &mut Stmt) {
         return;
     }
     rewrite::visit(stmt, &mut Names);
-    if let Stmt::CreateIndex {
-        idx_name,
-        tbl_name,
-        columns,
-        ..
-    } = stmt
-    {
-        for key in columns {
-            let mut e = &mut *key.expr;
-            while let Expr::Parenthesized(one) = e {
-                let [one] = &mut one[..] else { return };
-                e = one;
-            }
-            let Expr::Collate(inner, name) = e else {
-                continue;
-            };
-            if is_own(name.as_str()) {
-                continue;
-            }
-            let why = format!(
-                "table {} can only be read: its index {} is sorted by {}, a collation of the application",
-                tbl_name.as_str(),
-                idx_name.name.as_str(),
-                name.as_str()
-            );
-            *e = rewrite::function_call(&format!("{UNKEPT}{why}"), vec![std::mem::take(inner)]);
-            let mut unkept = REASONS.lock().unwrap_or_else(PoisonError::into_inner);
-            if !unkept.contains(&why) {
-                unkept.push(why);
-            }
-        }
-    }
 }
 
 /// Why `stmt` can't be run, for a collation.
 pub(crate) fn refuses(stmt: &tc::Statement, rules: &Rules) -> Option<LimboError> {
-    lacking(stmt, rules)
-        .map(|name| unknown(&name))
-        .or_else(|| changes_unkept(stmt))
-}
-
-/// Why `stmt` can't be run, if it changes an index that is [`UNKEPT`].
-fn changes_unkept(stmt: &tc::Statement) -> Option<LimboError> {
-    if !any() {
-        return None;
-    }
-    let reasons = REASONS.lock().unwrap_or_else(PoisonError::into_inner);
-    if reasons.is_empty() {
-        return None;
-    }
-    let written = |why: &String| format!("{why:?}").trim_matches('"').to_string();
-    let written: Vec<String> = reasons.iter().map(written).collect();
-    let insns = &stmt.get_program().insns;
-    let mut called = insns.iter().filter_map(|insn| {
-        let insn = format!("{insn:?}");
-        if insn.starts_with("DropIndex") {
-            return None;
-        }
-        written.iter().position(|why| insn.contains(why.as_str()))
-    });
-    called
-        .next()
-        .map(|i| LimboError::ParseError(reasons[i].clone()))
+    lacking(stmt, rules).map(|name| unknown(&name))
 }
 
 /// The keys of the `CREATE INDEX` `sql`: the column, and the collation given
@@ -470,26 +411,6 @@ pub(crate) fn of_columns(sql: &str) -> Vec<Option<String>> {
         names.next().map(str::to_string)
     };
     columns.iter().map(named).collect()
-}
-
-/// Why a schema with `sql`, which makes `name`, can't be changed by the engine:
-/// it would write what stands for a key it doesn't know, or leave that index
-/// empty.
-pub(crate) fn changes_text(statement: &str, name: &str, sql: &str) -> Option<LimboError> {
-    let is = |key: &SortedColumn| matches!(&*key.expr, Expr::FunctionCall { name, .. } if name.as_str().starts_with(UNKEPT));
-    if !names_one(sql) {
-        return None;
-    }
-    let (Some(Cmd::Stmt(stmt)), _) = rewrite::parse_stored(sql).ok()? else {
-        return None;
-    };
-    let what = match stmt {
-        Stmt::CreateIndex { columns, .. } if columns.iter().any(is) => "index",
-        _ => return None,
-    };
-    Some(LimboError::ParseError(format!(
-        "{statement} is not possible in this database: the {what} {name} has a collation of its own"
-    )))
 }
 
 fn names_one(sql: &str) -> bool {
@@ -577,7 +498,8 @@ fn missing(rules: &Rules) -> Numbers {
         Ok(CollationSeq::Text(c)) => Some((format!("{c:?}"), name.clone())),
         _ => None,
     };
-    missing.extend(seen.iter().filter_map(of_locale));
+    let seen = seen.iter().filter(|name| !rules.has_collation(name));
+    missing.extend(seen.filter_map(of_locale));
     missing
 }
 

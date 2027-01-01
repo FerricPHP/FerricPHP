@@ -1,0 +1,276 @@
+== fts5
+t MATCH 'one' OR t MATCH 'five' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":5,"rowid":5} 
+t MATCH 'one' OR t MATCH 'five' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"[one] two","highlight(t,0,'[',']')":"[one] two","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"two three","highlight(t,0,'[',']')":"two three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":5,"rowid":5,"1":-0.8472978603872037,"rank":-0.8472978603872037,"2":"four","highlight(t,0,'[',']')":"four","3":-0.8472978603872037,"bm25(t)":-0.8472978603872037} 
+t MATCH 'one' OR rowid=4 | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+t MATCH 'one' OR rowid=4 | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"[one] two","highlight(t,0,'[',']')":"[one] two","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"two three","highlight(t,0,'[',']')":"two three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":null,"rank":null,"2":"x","highlight(t,0,'[',']')":"x","3":-0,"bm25(t)":-0} 
+NOT (t MATCH 'one') | rowid: not an error
+NOT (t MATCH 'one') | rowid, rank, highlight(t,0,'[',']'), bm25(t): unable to use function MATCH in the requested context
+t NOT MATCH 'one' | rowid: unable to use function MATCH in the requested context
+t NOT MATCH 'one' | rowid, rank, highlight(t,0,'[',']'), bm25(t): unable to use function MATCH in the requested context
+(t MATCH 'one')=1 | rowid: unable to use function MATCH in the requested context
+(t MATCH 'one')=1 | rowid, rank, highlight(t,0,'[',']'), bm25(t): unable to use function MATCH in the requested context
+t MATCH 'two' AND t MATCH 'one' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} 
+t MATCH 'two' AND t MATCH 'one' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-2.0e-6,"rank":-2.0e-6,"2":"[one] [two]","highlight(t,0,'[',']')":"[one] [two]","3":-2.0e-6,"bm25(t)":-2.0e-6} {"0":2,"rowid":2,"1":-2.0e-6,"rank":-2.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-2.0e-6,"bm25(t)":-2.0e-6} 
+a MATCH 'two' AND b MATCH 'one' | rowid: {"0":2,"rowid":2} 
+a MATCH 'two' AND b MATCH 'one' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":2,"rowid":2,"1":-0.8472988603872037,"rank":-0.8472988603872037,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-0.8472988603872037,"bm25(t)":-0.8472988603872037} 
+t='two' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t='two' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+t IN ('two') | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t IN ('two') | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+t MATCH NULL | rowid: not an error
+t MATCH NULL | rowid, rank, highlight(t,0,'[',']'), bm25(t): fts5: syntax error near ""
+t=NULL | rowid: fts5: syntax error near ""
+t=NULL | rowid, rank, highlight(t,0,'[',']'), bm25(t): fts5: syntax error near ""
+t MATCH '' | rowid: fts5: syntax error near ""
+t MATCH '' | rowid, rank, highlight(t,0,'[',']'), bm25(t): fts5: syntax error near ""
+t MATCH 'one' AND (a MATCH 'two' OR b MATCH 'three') | rowid: unable to use function MATCH in the requested context
+t MATCH 'one' AND (a MATCH 'two' OR b MATCH 'three') | rowid, rank, highlight(t,0,'[',']'), bm25(t): unable to use function MATCH in the requested context
+a='x' | rowid: {"0":4,"rowid":4} 
+a='x' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":4,"rowid":4,"1":null,"rank":null,"2":"x","highlight(t,0,'[',']')":"x","3":-0,"bm25(t)":-0} 
+t MATCH 'two' AND rowid>1 | rowid: {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH 'two' AND rowid>1 | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+match('two',t) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+match('two',t) | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+match('two',a) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} 
+match('two',a) | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+t MATCH 5 | rowid: 
+t MATCH 5 | rowid, rank, highlight(t,0,'[',']'), bm25(t): 
+(t MATCH 'one' AND 1) OR t MATCH 'five' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":5,"rowid":5} 
+(t MATCH 'one' AND 1) OR t MATCH 'five' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"[one] two","highlight(t,0,'[',']')":"[one] two","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"two three","highlight(t,0,'[',']')":"two three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":5,"rowid":5,"1":-0.8472978603872037,"rank":-0.8472978603872037,"2":"four","highlight(t,0,'[',']')":"four","3":-0.8472978603872037,"bm25(t)":-0.8472978603872037} 
++t MATCH 'one' | rowid: not an error
++t MATCH 'one' | rowid, rank, highlight(t,0,'[',']'), bm25(t): unable to use function MATCH in the requested context
+t MATCH (SELECT q FROM o WHERE k=2) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH (SELECT q FROM o WHERE k=2) | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+rowid MATCH 'one' | rowid: not an error
+rowid MATCH 'one' | rowid, rank, highlight(t,0,'[',']'), bm25(t): unable to use function MATCH in the requested context
+t MATCH '*reads' | rowid: {"0":0,"rowid":0} 
+t MATCH '*reads' | rowid, rank, highlight(t,0,'[',']'), bm25(t): not an error
+t MATCH '*zz x' | rowid: unknown special query: zz
+t MATCH '*zz x' | rowid, rank, highlight(t,0,'[',']'), bm25(t): unknown special query: zz
+t MATCH 'two' AND rank MATCH 'bm25(2,1)' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH 'two' AND rank MATCH 'bm25(2,1)' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.375e-6,"rank":-1.375e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.375e-6,"rank":-1.375e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+t MATCH 'two' AND rank='bm25(2,1)' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH 'two' AND rank='bm25(2,1)' | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.375e-6,"rank":-1.375e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.375e-6,"rank":-1.375e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+1 AND (t MATCH 'two') | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+1 AND (t MATCH 'two') | rowid, rank, highlight(t,0,'[',']'), bm25(t): {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6,"2":"one [two]","highlight(t,0,'[',']')":"one [two]","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6,"2":"[two] three","highlight(t,0,'[',']')":"[two] three","3":-1.0e-6,"bm25(t)":-1.0e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6,"2":"x","highlight(t,0,'[',']')":"x","3":-1.375e-6,"bm25(t)":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6,"2":"four","highlight(t,0,'[',']')":"four","3":-1.0e-6,"bm25(t)":-1.0e-6} 
+SELECT o.k, t.rowid FROM o JOIN t ON t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} fts5: syntax error near ""
+SELECT o.k, t.rowid FROM o, t WHERE t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} fts5: syntax error near ""
+SELECT o.k, t.rowid FROM t JOIN o ON t MATCH o.q ORDER BY 1,2: fts5: syntax error near ""
+SELECT o.k, t.rowid FROM o LEFT JOIN t ON t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} fts5: syntax error near ""
+SELECT o.k, t.rowid FROM o LEFT JOIN t ON t.a MATCH o.q WHERE o.k<3: {"0":1,"k":1,"1":1,"rowid":1} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} 
+SELECT k,(SELECT group_concat(rowid) FROM t WHERE t MATCH q) FROM o: {"0":1,"k":1,"1":"1,2","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"1,2"} {"0":2,"k":2,"1":"1,2,4,5","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"1,2,4,5"} fts5: syntax error near ""
+SELECT x.rowid,y.rowid FROM t x JOIN t y ON y.rowid=x.rowid WHERE x MATCH 'two' AND y.b MATCH 'two': fts5: syntax error near ""
+SELECT snippet(t) FROM t: wrong number of arguments to function snippet()
+SELECT snippet(x,'(',')') FROM t x WHERE x MATCH 'two': no such column: x
+SELECT offsets(t) FROM t WHERE t MATCH 'two one': unable to use function offsets in the requested context
+SELECT hex(matchinfo(t)) FROM t WHERE t MATCH 'two OR one': unable to use function matchinfo in the requested context
+SELECT hex(matchinfo(t,'pcnalsxyb')) FROM t WHERE t MATCH 'two OR one': unable to use function matchinfo in the requested context
+SELECT optimize(t) FROM t LIMIT 1: unable to use function optimize in the requested context
+SELECT rowid,rank FROM t: {"0":1,"rowid":1,"1":null,"rank":null} {"0":2,"rowid":2,"1":null,"rank":null} {"0":4,"rowid":4,"1":null,"rank":null} {"0":5,"rowid":5,"1":null,"rank":null} 
+SELECT rowid,rank FROM t WHERE t MATCH 'two' ORDER BY rank: {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6} {"0":1,"rowid":1,"1":-1.0e-6,"rank":-1.0e-6} {"0":2,"rowid":2,"1":-1.0e-6,"rank":-1.0e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6} 
+SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rank DESC: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":5,"rowid":5} {"0":4,"rowid":4} 
+SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY bm25(t), rowid DESC: {"0":4,"rowid":4} {"0":5,"rowid":5} {"0":2,"rowid":2} {"0":1,"rowid":1} 
+SELECT rowid FROM t('two'): {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+SELECT rowid,rank FROM t('two','bm25(9,1)'): {"0":1,"rowid":1,"1":-1.9411764705882353e-6,"rank":-1.9411764705882353e-6} {"0":2,"rowid":2,"1":-1.9411764705882353e-6,"rank":-1.9411764705882353e-6} {"0":4,"rowid":4,"1":-1.375e-6,"rank":-1.375e-6} {"0":5,"rowid":5,"1":-1.0e-6,"rank":-1.0e-6} 
+SELECT snippet(a) FROM t: not an error
+SELECT snippet(o) FROM o: no such column: o
+SELECT rowid FROM t WHERE t MATCH 'two' AND rank MATCH 'foo(1)': {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+SELECT rowid,rank FROM t WHERE t MATCH 'two' AND rank MATCH 'foo(1)': not an error
+SELECT rowid,rank FROM t WHERE t MATCH 'two' AND rank MATCH 'foo': parse error in rank function: foo
+SELECT count(*) FROM t WHERE t MATCH 'two': {"0":4,"count(*)":4} 
+SELECT rowid, bm25(t) IS NULL FROM t: {"0":1,"rowid":1,"1":0,"bm25(t) IS NULL":0} {"0":2,"rowid":2,"1":0,"bm25(t) IS NULL":0} {"0":4,"rowid":4,"1":0,"bm25(t) IS NULL":0} {"0":5,"rowid":5,"1":0,"bm25(t) IS NULL":0} 
+SELECT rowid, highlight(t,1,'<','>') FROM t: {"0":1,"rowid":1,"1":"three","highlight(t,1,'<','>')":"three"} {"0":2,"rowid":2,"1":"one","highlight(t,1,'<','>')":"one"} {"0":4,"rowid":4,"1":"two two","highlight(t,1,'<','>')":"two two"} {"0":5,"rowid":5,"1":"five two","highlight(t,1,'<','>')":"five two"} 
+SELECT rowid,highlight(t,7,'<','>') FROM t WHERE t MATCH 'two': {"0":1,"rowid":1,"1":"","highlight(t,7,'<','>')":""} {"0":2,"rowid":2,"1":"","highlight(t,7,'<','>')":""} {"0":4,"rowid":4,"1":"","highlight(t,7,'<','>')":""} {"0":5,"rowid":5,"1":"","highlight(t,7,'<','>')":""} 
+SELECT snippet(t,7,'<','>','..',5) FROM t WHERE t MATCH 'two': not an error
+SELECT max(rank) FROM t WHERE t MATCH 'two': {"0":-1.0e-6,"max(rank)":-1.0e-6} 
+SELECT rowid FROM t WHERE t MATCH 'two' GROUP BY a: {"0":5,"rowid":5} {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+UPDATE t SET b='zz' WHERE t MATCH 'five': 
+DELETE FROM t WHERE t MATCH 'zz': 
+SELECT rowid FROM t: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+SELECT rowid FROM t WHERE t MATCH 'two' UNION SELECT rowid FROM t WHERE t MATCH 'one': {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+WITH c AS (SELECT rowid r, rank k FROM t WHERE t MATCH 'two') SELECT r FROM c ORDER BY k: {"0":4,"r":4} {"0":1,"r":1} {"0":2,"r":2} 
+SELECT rowid FROM (SELECT rowid, snippet(t) s FROM t WHERE t MATCH 'two') WHERE s>'': not an error
+== fts4
+t MATCH 'one' OR t MATCH 'five' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":5,"rowid":5} 
+t MATCH 'one' OR t MATCH 'five' | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"[one] two","snippet(t,'[',']')":"[one] two"} {"0":2,"rowid":2,"1":"[one]","snippet(t,'[',']')":"[one]"} {"0":5,"rowid":5,"1":"[five] two","snippet(t,'[',']')":"[five] two"} 
+t MATCH 'one' OR rowid=4 | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+t MATCH 'one' OR rowid=4 | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"[one] two","snippet(t,'[',']')":"[one] two"} {"0":2,"rowid":2,"1":"[one]","snippet(t,'[',']')":"[one]"} {"0":4,"rowid":4,"1":"","snippet(t,'[',']')":""} 
+NOT (t MATCH 'one') | rowid: not an error
+NOT (t MATCH 'one') | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t NOT MATCH 'one' | rowid: unable to use function MATCH in the requested context
+t NOT MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+(t MATCH 'one')=1 | rowid: unable to use function MATCH in the requested context
+(t MATCH 'one')=1 | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t MATCH 'two' AND t MATCH 'one' | rowid: unable to use function MATCH in the requested context
+t MATCH 'two' AND t MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+a MATCH 'two' AND b MATCH 'one' | rowid: unable to use function MATCH in the requested context
+a MATCH 'two' AND b MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t='two' | rowid: 
+t='two' | rowid, snippet(t,'[',']'): 
+t IN ('two') | rowid: 
+t IN ('two') | rowid, snippet(t,'[',']'): 
+t MATCH NULL | rowid: 
+t MATCH NULL | rowid, snippet(t,'[',']'): 
+t=NULL | rowid: 
+t=NULL | rowid, snippet(t,'[',']'): 
+t MATCH '' | rowid: 
+t MATCH '' | rowid, snippet(t,'[',']'): 
+t MATCH 'one' AND (a MATCH 'two' OR b MATCH 'three') | rowid: not an error
+t MATCH 'one' AND (a MATCH 'two' OR b MATCH 'three') | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+a='x' | rowid: {"0":4,"rowid":4} 
+a='x' | rowid, snippet(t,'[',']'): {"0":4,"rowid":4,"1":"","snippet(t,'[',']')":""} 
+t MATCH 'two' AND rowid>1 | rowid: {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH 'two' AND rowid>1 | rowid, snippet(t,'[',']'): {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+match('two',t) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+match('two',t) | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+match('two',a) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} 
+match('two',a) | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} 
+t MATCH 5 | rowid: 
+t MATCH 5 | rowid, snippet(t,'[',']'): 
+(t MATCH 'one' AND 1) OR t MATCH 'five' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":5,"rowid":5} 
+(t MATCH 'one' AND 1) OR t MATCH 'five' | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"[one] two","snippet(t,'[',']')":"[one] two"} {"0":2,"rowid":2,"1":"[one]","snippet(t,'[',']')":"[one]"} {"0":5,"rowid":5,"1":"[five] two","snippet(t,'[',']')":"[five] two"} 
++t MATCH 'one' | rowid: not an error
++t MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t MATCH (SELECT q FROM o WHERE k=2) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH (SELECT q FROM o WHERE k=2) | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+rowid MATCH 'one' | rowid: not an error
+rowid MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t MATCH '*reads' | rowid: 
+t MATCH '*reads' | rowid, snippet(t,'[',']'): 
+t MATCH '*zz x' | rowid: 
+t MATCH '*zz x' | rowid, snippet(t,'[',']'): 
+t MATCH 'two' AND rank MATCH 'bm25(2,1)' | rowid: not an error
+t MATCH 'two' AND rank MATCH 'bm25(2,1)' | rowid, snippet(t,'[',']'): no such column: rank
+t MATCH 'two' AND rank='bm25(2,1)' | rowid: no such column: rank
+t MATCH 'two' AND rank='bm25(2,1)' | rowid, snippet(t,'[',']'): no such column: rank
+1 AND (t MATCH 'two') | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+1 AND (t MATCH 'two') | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+SELECT o.k, t.rowid FROM o JOIN t ON t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM o, t WHERE t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM t JOIN o ON t MATCH o.q ORDER BY 1,2: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM o LEFT JOIN t ON t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":3,"k":3,"1":null,"rowid":null} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM o LEFT JOIN t ON t.a MATCH o.q WHERE o.k<3: {"0":1,"k":1,"1":1,"rowid":1} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} 
+SELECT k,(SELECT group_concat(rowid) FROM t WHERE t MATCH q) FROM o: {"0":1,"k":1,"1":"1,2","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"1,2"} {"0":2,"k":2,"1":"1,2,4,5","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"1,2,4,5"} {"0":3,"k":3,"1":null,"(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":null} {"0":4,"k":4,"1":"5","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"5"} 
+SELECT x.rowid,y.rowid FROM t x JOIN t y ON y.rowid=x.rowid WHERE x MATCH 'two' AND y.b MATCH 'two': not an error
+SELECT snippet(t) FROM t: {"0":"","snippet(t)":""} {"0":"","snippet(t)":""} {"0":"","snippet(t)":""} {"0":"","snippet(t)":""} 
+SELECT snippet(x,'(',')') FROM t x WHERE x MATCH 'two': not an error
+SELECT offsets(t) FROM t WHERE t MATCH 'two one': {"0":"0 1 0 3 0 0 4 3","offsets(t)":"0 1 0 3 0 0 4 3"} {"0":"0 0 0 3 1 1 0 3","offsets(t)":"0 0 0 3 1 1 0 3"} 
+SELECT hex(matchinfo(t)) FROM t WHERE t MATCH 'two OR one': {"0":"0200000002000000010000000200000002000000000000000300000002000000010000000100000001000000000000000100000001000000","hex(matchinfo(t))":"0200000002000000010000000200000002000000000000000300000002000000010000000100000001000000000000000100000001000000"} {"0":"0200000002000000010000000200000002000000000000000300000002000000000000000100000001000000010000000100000001000000","hex(matchinfo(t))":"0200000002000000010000000200000002000000000000000300000002000000000000000100000001000000010000000100000001000000"} {"0":"0200000002000000000000000200000002000000020000000300000002000000000000000100000001000000000000000100000001000000","hex(matchinfo(t))":"0200000002000000000000000200000002000000020000000300000002000000000000000100000001000000000000000100000001000000"} {"0":"0200000002000000000000000200000002000000010000000300000002000000000000000100000001000000000000000100000001000000","hex(matchinfo(t))":"0200000002000000000000000200000002000000010000000300000002000000000000000100000001000000000000000100000001000000"} 
+SELECT hex(matchinfo(t,'pcnalsxyb')) FROM t WHERE t MATCH 'two OR one': {"0":"020000000200000004000000020000000200000002000000010000000100000000000000010000000200000002000000000000000300000002000000010000000100000001000000000000000100000001000000010000000000000001000000000000000100000001000000","hex(matchinfo(t,'pcnalsxyb'))":"020000000200000004000000020000000200000002000000010000000100000000000000010000000200000002000000000000000300000002000000010000000100000001000000000000000100000001000000010000000000000001000000000000000100000001000000"} {"0":"020000000200000004000000020000000200000002000000010000000100000001000000010000000200000002000000000000000300000002000000000000000100000001000000010000000100000001000000010000000000000000000000010000000100000002000000","hex(matchinfo(t,'pcnalsxyb'))":"020000000200000004000000020000000200000002000000010000000100000001000000010000000200000002000000000000000300000002000000000000000100000001000000010000000100000001000000010000000000000000000000010000000100000002000000"} {"0":"020000000200000004000000020000000200000001000000020000000000000001000000000000000200000002000000020000000300000002000000000000000100000001000000000000000100000001000000000000000200000000000000000000000200000000000000","hex(matchinfo(t,'pcnalsxyb'))":"020000000200000004000000020000000200000001000000020000000000000001000000000000000200000002000000020000000300000002000000000000000100000001000000000000000100000001000000000000000200000000000000000000000200000000000000"} {"0":"020000000200000004000000020000000200000001000000020000000000000001000000000000000200000002000000010000000300000002000000000000000100000001000000000000000100000001000000000000000100000000000000000000000200000000000000","hex(matchinfo(t,'pcnalsxyb'))":"020000000200000004000000020000000200000001000000020000000000000001000000000000000200000002000000010000000300000002000000000000000100000001000000000000000100000001000000000000000100000000000000000000000200000000000000"} 
+SELECT optimize(t) FROM t LIMIT 1: {"0":"Index already optimal","optimize(t)":"Index already optimal"} 
+SELECT rowid,rank FROM t: not an error
+SELECT rowid,rank FROM t WHERE t MATCH 'two' ORDER BY rank: no such column: rank
+SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rank DESC: no such column: rank
+SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY bm25(t), rowid DESC: unable to use function bm25 in the requested context
+SELECT rowid FROM t('two'): 
+SELECT rowid,rank FROM t('two','bm25(9,1)'): not an error
+SELECT snippet(a) FROM t: illegal first argument to snippet
+SELECT snippet(o) FROM o: no such column: o
+SELECT rowid FROM t WHERE t MATCH 'two' AND rank MATCH 'foo(1)': no such column: rank
+SELECT rowid,rank FROM t WHERE t MATCH 'two' AND rank MATCH 'foo(1)': no such column: rank
+SELECT rowid,rank FROM t WHERE t MATCH 'two' AND rank MATCH 'foo': no such column: rank
+SELECT count(*) FROM t WHERE t MATCH 'two': {"0":4,"count(*)":4} 
+SELECT rowid, bm25(t) IS NULL FROM t: not an error
+SELECT rowid, highlight(t,1,'<','>') FROM t: unable to use function highlight in the requested context
+SELECT rowid,highlight(t,7,'<','>') FROM t WHERE t MATCH 'two': unable to use function highlight in the requested context
+SELECT snippet(t,7,'<','>','..',5) FROM t WHERE t MATCH 'two': {"0":"one 7two<","snippet(t,7,'<','>','..',5)":"one 7two<"} {"0":"7two< three","snippet(t,7,'<','>','..',5)":"7two< three"} {"0":"x","snippet(t,7,'<','>','..',5)":"x"} {"0":"four","snippet(t,7,'<','>','..',5)":"four"} 
+SELECT max(rank) FROM t WHERE t MATCH 'two': not an error
+SELECT rowid FROM t WHERE t MATCH 'two' GROUP BY a: {"0":5,"rowid":5} {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+UPDATE t SET b='zz' WHERE t MATCH 'five': 
+DELETE FROM t WHERE t MATCH 'zz': 
+SELECT rowid FROM t: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+SELECT rowid FROM t WHERE t MATCH 'two' UNION SELECT rowid FROM t WHERE t MATCH 'one': {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+WITH c AS (SELECT rowid r, rank k FROM t WHERE t MATCH 'two') SELECT r FROM c ORDER BY k: not an error
+SELECT rowid FROM (SELECT rowid, snippet(t) s FROM t WHERE t MATCH 'two') WHERE s>'': {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+== fts3
+t MATCH 'one' OR t MATCH 'five' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":5,"rowid":5} 
+t MATCH 'one' OR t MATCH 'five' | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"[one] two","snippet(t,'[',']')":"[one] two"} {"0":2,"rowid":2,"1":"[one]","snippet(t,'[',']')":"[one]"} {"0":5,"rowid":5,"1":"[five] two","snippet(t,'[',']')":"[five] two"} 
+t MATCH 'one' OR rowid=4 | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+t MATCH 'one' OR rowid=4 | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"[one] two","snippet(t,'[',']')":"[one] two"} {"0":2,"rowid":2,"1":"[one]","snippet(t,'[',']')":"[one]"} {"0":4,"rowid":4,"1":"","snippet(t,'[',']')":""} 
+NOT (t MATCH 'one') | rowid: not an error
+NOT (t MATCH 'one') | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t NOT MATCH 'one' | rowid: unable to use function MATCH in the requested context
+t NOT MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+(t MATCH 'one')=1 | rowid: unable to use function MATCH in the requested context
+(t MATCH 'one')=1 | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t MATCH 'two' AND t MATCH 'one' | rowid: unable to use function MATCH in the requested context
+t MATCH 'two' AND t MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+a MATCH 'two' AND b MATCH 'one' | rowid: unable to use function MATCH in the requested context
+a MATCH 'two' AND b MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t='two' | rowid: 
+t='two' | rowid, snippet(t,'[',']'): 
+t IN ('two') | rowid: 
+t IN ('two') | rowid, snippet(t,'[',']'): 
+t MATCH NULL | rowid: 
+t MATCH NULL | rowid, snippet(t,'[',']'): 
+t=NULL | rowid: 
+t=NULL | rowid, snippet(t,'[',']'): 
+t MATCH '' | rowid: 
+t MATCH '' | rowid, snippet(t,'[',']'): 
+t MATCH 'one' AND (a MATCH 'two' OR b MATCH 'three') | rowid: not an error
+t MATCH 'one' AND (a MATCH 'two' OR b MATCH 'three') | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+a='x' | rowid: {"0":4,"rowid":4} 
+a='x' | rowid, snippet(t,'[',']'): {"0":4,"rowid":4,"1":"","snippet(t,'[',']')":""} 
+t MATCH 'two' AND rowid>1 | rowid: {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH 'two' AND rowid>1 | rowid, snippet(t,'[',']'): {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+match('two',t) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+match('two',t) | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+match('two',a) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} 
+match('two',a) | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} 
+t MATCH 5 | rowid: 
+t MATCH 5 | rowid, snippet(t,'[',']'): 
+(t MATCH 'one' AND 1) OR t MATCH 'five' | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":5,"rowid":5} 
+(t MATCH 'one' AND 1) OR t MATCH 'five' | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"[one] two","snippet(t,'[',']')":"[one] two"} {"0":2,"rowid":2,"1":"[one]","snippet(t,'[',']')":"[one]"} {"0":5,"rowid":5,"1":"[five] two","snippet(t,'[',']')":"[five] two"} 
++t MATCH 'one' | rowid: not an error
++t MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t MATCH (SELECT q FROM o WHERE k=2) | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+t MATCH (SELECT q FROM o WHERE k=2) | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+rowid MATCH 'one' | rowid: not an error
+rowid MATCH 'one' | rowid, snippet(t,'[',']'): unable to use function MATCH in the requested context
+t MATCH '*reads' | rowid: 
+t MATCH '*reads' | rowid, snippet(t,'[',']'): 
+t MATCH '*zz x' | rowid: 
+t MATCH '*zz x' | rowid, snippet(t,'[',']'): 
+t MATCH 'two' AND rank MATCH 'bm25(2,1)' | rowid: not an error
+t MATCH 'two' AND rank MATCH 'bm25(2,1)' | rowid, snippet(t,'[',']'): no such column: rank
+t MATCH 'two' AND rank='bm25(2,1)' | rowid: no such column: rank
+t MATCH 'two' AND rank='bm25(2,1)' | rowid, snippet(t,'[',']'): no such column: rank
+1 AND (t MATCH 'two') | rowid: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} {"0":5,"rowid":5} 
+1 AND (t MATCH 'two') | rowid, snippet(t,'[',']'): {"0":1,"rowid":1,"1":"one [two]","snippet(t,'[',']')":"one [two]"} {"0":2,"rowid":2,"1":"[two] three","snippet(t,'[',']')":"[two] three"} {"0":4,"rowid":4,"1":"[two] [two]","snippet(t,'[',']')":"[two] [two]"} {"0":5,"rowid":5,"1":"five [two]","snippet(t,'[',']')":"five [two]"} 
+SELECT o.k, t.rowid FROM o JOIN t ON t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM o, t WHERE t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM t JOIN o ON t MATCH o.q ORDER BY 1,2: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM o LEFT JOIN t ON t MATCH o.q: {"0":1,"k":1,"1":1,"rowid":1} {"0":1,"k":1,"1":2,"rowid":2} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} {"0":2,"k":2,"1":4,"rowid":4} {"0":2,"k":2,"1":5,"rowid":5} {"0":3,"k":3,"1":null,"rowid":null} {"0":4,"k":4,"1":5,"rowid":5} 
+SELECT o.k, t.rowid FROM o LEFT JOIN t ON t.a MATCH o.q WHERE o.k<3: {"0":1,"k":1,"1":1,"rowid":1} {"0":2,"k":2,"1":1,"rowid":1} {"0":2,"k":2,"1":2,"rowid":2} 
+SELECT k,(SELECT group_concat(rowid) FROM t WHERE t MATCH q) FROM o: {"0":1,"k":1,"1":"1,2","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"1,2"} {"0":2,"k":2,"1":"1,2,4,5","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"1,2,4,5"} {"0":3,"k":3,"1":null,"(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":null} {"0":4,"k":4,"1":"5","(SELECT group_concat(rowid) FROM t WHERE t MATCH q)":"5"} 
+SELECT x.rowid,y.rowid FROM t x JOIN t y ON y.rowid=x.rowid WHERE x MATCH 'two' AND y.b MATCH 'two': not an error
+SELECT snippet(t) FROM t: {"0":"","snippet(t)":""} {"0":"","snippet(t)":""} {"0":"","snippet(t)":""} {"0":"","snippet(t)":""} 
+SELECT snippet(x,'(',')') FROM t x WHERE x MATCH 'two': not an error
+SELECT offsets(t) FROM t WHERE t MATCH 'two one': {"0":"0 1 0 3 0 0 4 3","offsets(t)":"0 1 0 3 0 0 4 3"} {"0":"0 0 0 3 1 1 0 3","offsets(t)":"0 0 0 3 1 1 0 3"} 
+SELECT hex(matchinfo(t)) FROM t WHERE t MATCH 'two OR one': {"0":"0200000002000000010000000200000002000000000000000300000002000000010000000100000001000000000000000100000001000000","hex(matchinfo(t))":"0200000002000000010000000200000002000000000000000300000002000000010000000100000001000000000000000100000001000000"} {"0":"0200000002000000010000000200000002000000000000000300000002000000000000000100000001000000010000000100000001000000","hex(matchinfo(t))":"0200000002000000010000000200000002000000000000000300000002000000000000000100000001000000010000000100000001000000"} {"0":"0200000002000000000000000200000002000000020000000300000002000000000000000100000001000000000000000100000001000000","hex(matchinfo(t))":"0200000002000000000000000200000002000000020000000300000002000000000000000100000001000000000000000100000001000000"} {"0":"0200000002000000000000000200000002000000010000000300000002000000000000000100000001000000000000000100000001000000","hex(matchinfo(t))":"0200000002000000000000000200000002000000010000000300000002000000000000000100000001000000000000000100000001000000"} 
+SELECT hex(matchinfo(t,'pcnalsxyb')) FROM t WHERE t MATCH 'two OR one': not an error
+SELECT optimize(t) FROM t LIMIT 1: {"0":"Index already optimal","optimize(t)":"Index already optimal"} 
+SELECT rowid,rank FROM t: not an error
+SELECT rowid,rank FROM t WHERE t MATCH 'two' ORDER BY rank: no such column: rank
+SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rank DESC: no such column: rank
+SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY bm25(t), rowid DESC: unable to use function bm25 in the requested context
+SELECT rowid FROM t('two'): 
+SELECT rowid,rank FROM t('two','bm25(9,1)'): not an error
+SELECT snippet(a) FROM t: illegal first argument to snippet
+SELECT snippet(o) FROM o: no such column: o
+SELECT rowid FROM t WHERE t MATCH 'two' AND rank MATCH 'foo(1)': no such column: rank
+SELECT rowid,rank FROM t WHERE t MATCH 'two' AND rank MATCH 'foo(1)': no such column: rank
+SELECT rowid,rank FROM t WHERE t MATCH 'two' AND rank MATCH 'foo': no such column: rank
+SELECT count(*) FROM t WHERE t MATCH 'two': {"0":4,"count(*)":4} 
+SELECT rowid, bm25(t) IS NULL FROM t: not an error
+SELECT rowid, highlight(t,1,'<','>') FROM t: unable to use function highlight in the requested context
+SELECT rowid,highlight(t,7,'<','>') FROM t WHERE t MATCH 'two': unable to use function highlight in the requested context
+SELECT snippet(t,7,'<','>','..',5) FROM t WHERE t MATCH 'two': {"0":"one 7two<","snippet(t,7,'<','>','..',5)":"one 7two<"} {"0":"7two< three","snippet(t,7,'<','>','..',5)":"7two< three"} {"0":"x","snippet(t,7,'<','>','..',5)":"x"} {"0":"four","snippet(t,7,'<','>','..',5)":"four"} 
+SELECT max(rank) FROM t WHERE t MATCH 'two': not an error
+SELECT rowid FROM t WHERE t MATCH 'two' GROUP BY a: {"0":5,"rowid":5} {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+UPDATE t SET b='zz' WHERE t MATCH 'five': 
+DELETE FROM t WHERE t MATCH 'zz': 
+SELECT rowid FROM t: {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+SELECT rowid FROM t WHERE t MATCH 'two' UNION SELECT rowid FROM t WHERE t MATCH 'one': {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 
+WITH c AS (SELECT rowid r, rank k FROM t WHERE t MATCH 'two') SELECT r FROM c ORDER BY k: not an error
+SELECT rowid FROM (SELECT rowid, snippet(t) s FROM t WHERE t MATCH 'two') WHERE s>'': {"0":1,"rowid":1} {"0":2,"rowid":2} {"0":4,"rowid":4} 

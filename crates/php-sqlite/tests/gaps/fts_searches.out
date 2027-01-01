@@ -1,0 +1,2607 @@
+== 1: fts5(a, b)
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'NEAR(ab t t+one) AND two *' ORDER BY rank
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), rank FROM t WHERE b MATCH '^two + run' ORDER BY rank, rowid DESC
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'été'
+  [3,"-1.7230281408e-1","one. twofold one, t. One one: runs été running #385494905"]
+  [5,"-7.8947138917e-2","twofold t t, running: three, One runs abc bcd on #2502441330"]
+  [7,"-2.3415711816e-1",null]
+  [10,"-2.6347817834e-1","été, running "]
+  [11,"-1.0381070622e-1","two, on running running, two, été "]
+  [12,"-8.4278141086e-2","running. one. runs two one three runs runs: one #1887533396"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'zz*'
+SELECT rowid, highlight(t, 1, '[', ']'), highlight(t, 1, '[', ']') FROM t WHERE a MATCH 'five' LIMIT 3
+  [7,null,null]
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE a MATCH 'b : (été OR ab) five + t' ORDER BY rank, rowid DESC
+  ! fts5: syntax error near "five"
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), rank FROM t WHERE b MATCH '""'
+SELECT rowid, highlight(t, 0, '<', '>'), rank FROM t WHERE t MATCH 'three running * NOT running * OR one été OR NEAR(three* "two three one" "one two", 3) zz + one' ORDER BY rank, rowid DESC
+  [10,"two three t. <été>, ab. <one> ","-2.3476421989e-1"]
+  [11,"runs. on on abc, on three: on <one> <one> ","-1.5613780432e-1"]
+  [7,"on: on on <été>: runs: <été> x-y runs: five #1500630072","-1.5482161821e-1"]
+  [3,"ab. <été> runs twofold on <one>, three: ","-1.4971325990e-1"]
+  [12,"t ab, ","-1.3296385702e-1"]
+  [5,"<One>. runs: <one> bcd ","-1.2623959034e-1"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE a MATCH 'two ab' ORDER BY rowid DESC
+  [10,"..été, <ab>. one ","-2.2257511750e+0"]
+SELECT rowid, rank, bm25(t, 3.0, 0.5) FROM t WHERE t MATCH '^ three AND zz : (b : ("x-y") OR NEAR(two running *))'
+  ! no such column: zz
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'four'
+  [12,"t ab, ","t ab, "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'NEAR(running+abc zz*, 3)'
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t) FROM t WHERE b MATCH '^on'
+  [8,"three ","-2.9401133162e+0"]
+SELECT rowid, rank, rank FROM t WHERE b MATCH '(abc* running NOT one")' ORDER BY rank
+  ! unterminated string
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '"two three one"*' LIMIT 3
+SELECT rowid, rank, highlight(t, 0, '<', '>') FROM t WHERE t MATCH 't' ORDER BY rank, rowid DESC
+  [12,"-1.4220135078e-6","<t> ab, "]
+  [13,"-1.3866735271e-6","three two: runs "]
+  [10,"-1.3079349672e-6","two three <t>. été, ab. one "]
+  [1,"-1.3079349672e-6","runs "]
+  [5,"-1.2593457944e-6","One. runs: one bcd "]
+  [9,"-1.2376578645e-6","one: two on, one: on two one, three: "]
+  [4,"-1.2052772809e-6","one two three"]
+  [7,"-1.0818948214e-6","on: on on été: runs: été x-y runs: five #2259233593"]
+  [3,"-1.0461956522e-6","ab. été runs twofold on one, three: "]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), rank FROM t WHERE b MATCH 'NEAR(running two + "x-y"*, 4) été'
+  [12,"running. one. runs two one three runs runs: one #1887533396","-1.7861509195e+0"]
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '^ two + running* AND "x-y"*'
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t) FROM t WHERE t MATCH '^t OR one' LIMIT 3
+  [2,"<one> two three","-1.7663444208e-6"]
+  [3,"ab. été runs twofold on <one>, three: ","-1.7794651700e-6"]
+  [4,"<one> two three","-9.0060226781e-1"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, 1, '', '', '~', 64) FROM t WHERE b MATCH 'on OR run t + two + zz+abc AND running'
+  [3,"ab. été runs..","one. twofold one, t. One one: runs été running #385494905"]
+  [5,"One. runs: one..","twofold t t, running: three, One runs abc bcd on #2502441330"]
+  [8,"three ","on ab. one one on: "]
+  [11,"runs. on on..","two, on running running, two, été "]
+  [12,"t ab, ","running. one. runs two one three runs runs: one #1887533396"]
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'abc OR three* AND ^three* t* OR ab+on OR two* running'
+  [1,"-2.9484767417e-6","runs "]
+  [3,"-3.6081558720e-1","ab. été runs <twofold> on one, three: "]
+  [5,"-3.8402343118e-1","One. runs: one bcd "]
+  [7,"-3.1226847163e-1","on: on on été: runs: été x-y runs: five #2258022405"]
+  [8,"-2.1161446503e+0","<three> "]
+  [10,"-2.6158699345e-6","<two> three t. été, ab. one "]
+  [11,"-4.7497546889e-1","runs. on on <abc>, on three: on one one "]
+  [12,"-1.6531916955e+0","t ab, "]
+  [13,"-2.1161451039e+0","<three> <two>: runs "]
+SELECT rowid, highlight(t, 1, '[', ']'), bm25(t, 3.0, 0.5) FROM t WHERE b MATCH 'on * OR one + one three' ORDER BY rowid DESC
+  [13,"t [one] runs: ","-1.0123966942e-6"]
+  [12,"running. [one]. runs two [one] [three] runs runs: #159775000","-8.3855355067e-1"]
+  [11,"two, [on] running running, two, été ","-7.2543741588e-7"]
+  [9,"t, [one] ","-8.6102236422e-7"]
+  [8,"[on] ab. [one] [one] [on]: ","-1.7011204040e-6"]
+  [6,"[one] ","-1.2975445354e-6"]
+  [5,"twofold t t, running: [three], [One] runs abc bcd #1757990353","-8.9932445057e-1"]
+  [4,"t: bcd [three] x-y two [one one] ","-9.8149951602e-1"]
+  [3,"[one]. twofold [one], t. [One one]: runs été #2448960666","-8.7360833409e-1"]
+  [2,"[One], ","-1.1099670511e-6"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'running* OR three * AND four three AND "x-y" OR ab+été' LIMIT 3
+  [1,"two, t. running runs running x-y ","two, t. [running] runs [running] x-y "]
+  [3,"one. twofold one, t. One one: runs été running #385494905","one. twofold one, t. One one: runs été #3794812047"]
+  [5,"twofold t t, running: three, One runs abc bcd on #2502441330","twofold t t, [running]: three, One runs abc bcd #1688134098"]
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH '^two+two t' ORDER BY rowid DESC
+SELECT rowid, rank, snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'one "x-y"*' ORDER BY rowid DESC
+  [12,"-5.0093345578e-1","..<one> <one> two two <x>.."]
+  [7,"-3.1226724780e-1","..<One> <one> twofold <one> two.."]
+  [4,"-5.2468070659e-1","..<x-y> two <one> <one> "]
+  [3,"-4.5542965293e-1","..running <One>. running, <x-y>.."]
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE a MATCH '(été *) abc'
+  ! fts5: syntax error near "abc"
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 0, '<', '>') FROM t WHERE b MATCH 'zz : t+zz' LIMIT 3
+  ! no such column: zz
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, 1, '', '', '~', 64) FROM t WHERE b MATCH 'running'
+  [1,"-1.8716659724e-1","two, t. running runs running x-y "]
+  [3,"-1.3549883129e-1","one. twofold one, t. One one: runs été running #385494905"]
+  [5,"-1.8021344561e-1","twofold t t, running: three, One runs abc bcd on #2502441330"]
+  [10,"-1.3316877542e-1","été, running "]
+  [11,"-1.5613634559e-1","two, on running running, two, été "]
+  [12,"-1.3296216984e-1","running. one. runs two one three runs runs: one #1887533396"]
+SELECT rowid, bm25(t, 3.0, 0.5), highlight(t, 1, '[', ']') FROM t WHERE t MATCH '^ two' ORDER BY rowid DESC
+  [11,"-7.9697445975e-1","[two], on running running, two, été "]
+  [10,"-1.9692451732e+0","été, running "]
+  [1,"-1.0223619192e+0","[two], t. running runs running x-y "]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'run'
+== 2: fts5(a, b UNINDEXED, columnsize=0)
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 1, '[', ']') FROM t WHERE t MATCH '- {a} : (t)' ORDER BY rank
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE a MATCH '^ab OR three on+"x-y"+été' LIMIT 3
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), bm25(t) FROM t WHERE t MATCH 'NEAR(on zz three) OR ^on NOT run * NOT ""+zz b'
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH 'one' ORDER BY rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'one OR one OR "a" : (three) AND ^ three two' ORDER BY rank
+  [25,"..three <One>: <one>..","-3.9520338585e-6"]
+  [22,"..<one> <one> ","-3.8662781782e-6"]
+  [21,"<One> ","-3.8621323529e-6"]
+  [5,"<one>. <one>, running..","-3.8321933425e-6"]
+  [28,"<one>, three, runs..","-3.8321933425e-6"]
+  [23,"twofold <one> <one>..","-3.7677650751e-6"]
+  [12,"runs <one> ","-3.7334517992e-6"]
+  [9,"..two <One>. <one>..","-3.6828811601e-6"]
+  [1,"<one> two three","-3.6130696475e-6"]
+  [4,"<one> two three","-3.6130696475e-6"]
+  [17,"<one> two three","-3.6130696475e-6"]
+  [26,"..two, <One> ab..","-3.5942177744e-6"]
+  [13,"..three runs <one>..","-3.3941841680e-6"]
+  [18,"<one> three, running..","-3.2943943552e-6"]
+  [6,"..y: <One> t..","-3.2003046458e-6"]
+  [11,"..y. <One>, été..","-3.0273775216e-6"]
+  [29,"..running, <one> on..","-2.1136820926e-6"]
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 't AND three' ORDER BY rank
+  [13,"-1.3214746414e+0","<t>.."]
+  [29,"-1.0666619576e+0","..<t>.."]
+  [9,"-9.5774228015e-1","<t>.."]
+  [26,"-8.5765765146e-1","<t>.."]
+SELECT rowid, highlight(t, 0, '<', '>'), highlight(t, 0, '<', '>') FROM t WHERE a MATCH 'on AND three été NOT abc OR two' ORDER BY rank
+  [26,"t t <two> running <on>. <été>. one: <two>: #577276108","t t <two> running <on>. <été>. one: <two>: #577276108"]
+  [1,"one <two> three","one <two> three"]
+  [4,"one <two> three","one <two> three"]
+  [17,"one <two> three","one <two> three"]
+  [9,"t three, three a.b x-y, three, twofold One on abc #285878352","t three, three a.b x-y, three, twofold One on abc #285878352"]
+  [10,"<two>, runs. a.b on on, ","<two>, runs. a.b on on, "]
+  [24,"bcd <two>. running. bcd on three ","bcd <two>. running. bcd on three "]
+  [22,"four ab, t: <two> runs, One. one one ","four ab, t: <two> runs, One. one one "]
+  [11,"running runs x-y. One, été, <two>. twofold twofold ","running runs x-y. One, été, <two>. twofold twofold "]
+  [29,"twofold bcd running, one on. t three bcd three #3564302484","twofold bcd running, one on. t three bcd three #3564302484"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH 'NEAR(t t, 0)' ORDER BY rank
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'a : t OR ^two' LIMIT 3
+  [6,"three, ab One on ","three, ab One on "]
+  [9,"a.b two, five t. t. ","a.b two, five t. t. "]
+  [10,"abc two two ","abc two two "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE b MATCH 'NEAR(running "x-y" + zz, 3)' ORDER BY rowid DESC
+SELECT rowid, rank, bm25(t) FROM t WHERE t MATCH 'NEAR(three three, 5) OR run + running AND NEAR(on three*) on one *'
+  [1,"-6.1686534659e-1","-6.1686534659e-1"]
+  [4,"-6.1686534659e-1","-6.1686534659e-1"]
+  [9,"-3.9131437042e-1","-3.9131437042e-1"]
+  [13,"-5.3992814982e-1","-5.3992814982e-1"]
+  [17,"-6.1686534659e-1","-6.1686534659e-1"]
+  [18,"-5.0823395892e-1","-5.0823395892e-1"]
+  [24,"-5.0823395892e-1","-5.0823395892e-1"]
+  [25,"-4.3213415362e-1","-4.3213415362e-1"]
+  [26,"-2.3377664281e-1","-2.3377664281e-1"]
+  [28,"-5.3992814982e-1","-5.3992814982e-1"]
+  [29,"-6.1851052976e-1","-6.1851052976e-1"]
+SELECT rowid, highlight(t, 0, '<', '>'), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'five+on'
+SELECT rowid, rank, bm25(t, 3.0, 0.5) FROM t WHERE b MATCH 'one + five *'
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '(one+one one NOT three + ab AND t) AND t+ab+on *' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH '^ "x-y" AND run NOT four * run running'
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, 1, '', '', '~', 64) FROM t WHERE a MATCH '^two AND one* NOT one ""' LIMIT 3
+SELECT rowid, bm25(t), highlight(t, 1, '[', ']') FROM t WHERE a MATCH 't' ORDER BY rank, rowid DESC
+  [6,"-1.2713974946e+0","three, ab One on "]
+  [13,"-1.0515105665e+0","on: One abc, two, two one two: three: t running one, bcd: "]
+  [23,"-9.8978610068e-1","t runs twofold three: one One. "]
+  [22,"-8.8579269762e-1",""]
+  [9,"-7.6208509494e-1","a.b two, five t. t. "]
+  [29,"-7.5740669273e-1","bcd été runs twofold, on, t running: three, runs: "]
+  [26,"-7.4076933006e-1","runs ab runs "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'abc + "x-y"' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 1, '[', ']') FROM t WHERE t MATCH '^four* NOT NEAR(été* running, 1)' ORDER BY rowid DESC
+  [22,"<four> ab, t..",""]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 't OR ^two AND été AND three+on *' ORDER BY rank, rowid DESC
+  [6,"..<t>..","..One <t> <t>.."]
+  [13,"<t>..","<t>: three runs.."]
+  [23,"..<t>..","..one: <t> on.."]
+  [22,"..<t>..","four ab, <t>.."]
+  [9,"<t>..","..two <t> ab.."]
+  [29,"..<t>..","..abc, <t>: four.."]
+  [26,"<t>..","<t> <t> two.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'on'
+  [5,"one. one, running <on> runs ","-6.6095757267e-1"]
+  [6,"..One t t <on> runs ","-6.2320295123e-1"]
+  [9,"..<on> abc été one <on>..","-5.9985739679e-1"]
+  [10,"..a.b <on> <on>, ","-7.3370587309e-1"]
+  [19,"twofold <on> ","-7.2702396710e-1"]
+  [23,"..t <on>: <on>: ","-7.3370587309e-1"]
+  [24,"..bcd <on> three ","-6.4152526458e-1"]
+  [25,"..one running: <on>. ab runs, ","-5.8952844018e-1"]
+  [26,"t t two running <on>..","-6.6926937938e-1"]
+  [29,"twofold bcd running, one <on>..","-4.1160235159e-1"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'running' ORDER BY rank
+  [18,"..<running>..","runs three, three, three three, abc running: on. ab: "]
+  [26,"..<running>..","runs ab runs "]
+  [5,"..<running>..","ab on twofold: t. four été "]
+  [13,"..<running> ","on: One abc, two, two one two: three: t running one, bcd: "]
+  [24,"..<running>..",""]
+  [11,"<running>..","runs. x-y three one running. runs one t. "]
+  [25,"..<running>..","two one on, on, abc running x-y, abc, on: "]
+  [9,"..<running>..","a.b two, five t. t. "]
+  [29,"..<running>..","bcd été runs twofold, on, t running: three, runs: "]
+SELECT rowid, rank, snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'run on'
+SELECT rowid, rank, highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'NEAR("one two" run*, 4) OR (on) NOT NEAR(abc four) OR on abc + "one two" OR "two three one"+t* OR on *' ORDER BY rank, rowid DESC
+  [26,"-1.1289310964e+0","runs ab runs "]
+  [9,"-7.6475361385e-1","a.b two, five t. t. "]
+  [23,"-5.6992373216e-1","t runs twofold three: one One. "]
+  [10,"-5.6992343790e-1","abc two two "]
+  [19,"-5.5797311692e-1","twofold twofold running three. "]
+  [5,"-4.5358566326e-1","ab on twofold: t. four été "]
+  [24,"-4.2695934045e-1",""]
+  [6,"-4.0328651166e-1","three, ab One on "]
+  [25,"-3.6302989053e-1","two one on, on, abc running x-y, abc, on: "]
+  [22,"-3.1114402073e-6",""]
+  [11,"-2.4458094352e-6","runs. x-y three one running. runs one t. "]
+  [21,"-1.5516986706e-6","two: one, on. One One two, été "]
+  [28,"-1.5230155854e-6","three: runs t: running abc runs: runs two. #2224093547"]
+  [12,"-1.4326628026e-6",null]
+  [29,"-1.3571435747e-6","bcd été runs twofold, on, t running: three, runs: "]
+  [17,"-1.3305889804e-6","runs, three three, abc, ab one: on "]
+  [4,"-1.3305889804e-6","one t runs running, runs One two, t. One: two one, on One "]
+  [1,"-1.3305889804e-6","One. on x-y, "]
+  [13,"-1.1646341463e-6","on: One abc, two, two one two: three: t running one, bcd: "]
+  [18,"-1.0962692408e-6","runs three, three, three three, abc running: on. ab: "]
+SELECT rowid, bm25(t, 3.0, 0.5), bm25(t) FROM t WHERE t MATCH 'one' ORDER BY rank, rowid DESC
+  [25,"-1.9760169292e-6","-1.6417268998e-6"]
+  [22,"-1.9331390891e-6","-1.5557201037e-6"]
+  [21,"-1.9310661765e-6","-1.5516986706e-6"]
+  [28,"-1.9160966712e-6","-1.5230155854e-6"]
+  [5,"-1.9160966712e-6","-1.5230155854e-6"]
+  [23,"-1.8838825375e-6","-1.4633466829e-6"]
+  [12,"-1.8667258996e-6","-1.4326628026e-6"]
+  [9,"-1.8414405801e-6","-1.3887570231e-6"]
+  [17,"-1.8065348237e-6","-1.3305889804e-6"]
+  [4,"-1.8065348237e-6","-1.3305889804e-6"]
+  [1,"-1.8065348237e-6","-1.3305889804e-6"]
+  [26,"-1.7971088872e-6","-1.3153446441e-6"]
+  [13,"-1.6970920840e-6","-1.1646341463e-6"]
+  [18,"-1.6471971776e-6","-1.0962692408e-6"]
+  [6,"-1.6001523229e-6","-1.0354854608e-6"]
+  [11,"-1.5136887608e-6","-9.3212067436e-7"]
+  [29,"-1.0568410463e-6","-5.1825357671e-7"]
+SELECT rowid, highlight(t, 0, '<', '>'), rank FROM t WHERE t MATCH 'zz OR running'
+  [5,"one. one, <running> on runs ","-6.4295792207e-1"]
+  [9,"t three, three a.b x-y, three, twofold One on abc #440534170","-3.8656760254e-1"]
+  [11,"<running> runs x-y. One, été, two. twofold twofold ","-5.1459453922e-1"]
+  [13,"t: three runs one, <running> ","-6.4295792207e-1"]
+  [18,"one three, <running> a.b <running> ","-8.0786772865e-1"]
+  [24,"bcd two. <running>. bcd on three ","-6.0521580559e-1"]
+  [25,"one. one. three One: one <running>: on. ab runs, ","-5.1459453922e-1"]
+  [26,"t t two <running> on. été. one: two: three: #2601154950","-6.5982853810e-1"]
+  [29,"twofold bcd <running>, one on. t three bcd three #4151600952","-2.8611151737e-1"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE b MATCH 'zz "x-y"' ORDER BY rank
+SELECT rowid, highlight(t, 1, '[', ']'), bm25(t) FROM t WHERE b MATCH 'running NOT two AND one * "one two"* NOT running+two AND ^ four + t' ORDER BY rank, rowid DESC
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH '^three OR NEAR("x-y" running)' ORDER BY rowid DESC
+  [11,"<running> runs <x-y>. One, été, two. twofold twofold ","runs. x-y three one running. runs one t. "]
+  [9,"t three, three a.b <x-y>, three, twofold One on #4215696331","a.b two, five t. t. "]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 0, '<', '>') FROM t WHERE b MATCH 'one' ORDER BY rank, rowid DESC
+== 3: fts4(a, b, notindexed=b, matchinfo=fts3)
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH '"x-y" NEAR/5 two NEAR/1 "" AND one* four AND abc OR "tw* three" abc' ORDER BY rowid DESC
+  ! unrecognized matchinfo request: l
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'l')) FROM t WHERE a MATCH 'running*' LIMIT 3
+  ! unrecognized matchinfo request: l
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'running' ORDER BY rowid
+  ! unrecognized matchinfo request: l
+SELECT rowid, snippet(t), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'zz*' ORDER BY rowid DESC
+SELECT rowid, offsets(t), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH 'abc NEAR/5 abc* NOT two "two three one"' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'four*' ORDER BY rowid
+  [8,"0100000002000000010000000700000006000000000000000000000000000000","230000000B00000000000000"]
+  [12,"0100000002000000010000000700000006000000000000000000000000000000","230000000B00000000000000"]
+  [17,"0100000002000000010000000700000006000000000000000000000000000000","230000000B00000000000000"]
+  [25,"0100000002000000010000000700000006000000000000000000000000000000","230000000B00000000000000"]
+  [26,"0100000002000000010000000700000006000000000000000000000000000000","230000000B00000000000000"]
+  [34,"0100000002000000020000000700000006000000000000000000000000000000","230000000B00000000000000"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'on NEAR three NEAR/1 zz'
+SELECT rowid, offsets(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH '"one two"'
+  [1,"0 0 0 3 0 1 4 3","#2875389171"]
+  [2,"0 0 0 3 0 1 4 3","#2875389171"]
+  [8,"0 0 56 3 0 1 60 3","#2875389171"]
+  [35,"0 0 107 3 0 1 111 3","#2875389171"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH '("one two")' LIMIT 3
+  [1,"#2875389171","#2875389171"]
+  [2,"#2875389171","#2875389171"]
+  [8,"#2875389171","#2875389171"]
+SELECT rowid, offsets(t), offsets(t) FROM t WHERE t MATCH 'été NEAR/5 three AND two "one two" OR one OR abc NOT été zz' ORDER BY rowid
+  [1,"0 3 0 3 0 5 0 3 0 2 4 3 0 4 4 3","0 3 0 3 0 5 0 3 0 2 4 3 0 4 4 3"]
+  [2,"0 3 0 3 0 5 0 3 0 2 4 3 0 4 4 3","0 3 0 3 0 5 0 3 0 2 4 3 0 4 4 3"]
+  [3,"0 1 0 5 0 0 7 5 0 1 14 5 0 2 20 3 0 0 24 5 0 1 31 #1301703441","0 1 0 5 0 0 7 5 0 1 14 5 0 2 20 3 0 0 24 5 0 1 31 #1301703441"]
+  [5,"0 5 4 3","0 5 4 3"]
+  [7,"0 5 0 3 0 1 4 5 0 2 10 3 0 2 14 3 0 1 31 5 0 5 38 #1928634267","0 5 0 3 0 1 4 5 0 2 10 3 0 2 14 3 0 1 31 5 0 5 38 #1928634267"]
+  [8,"0 6 0 3 0 1 5 5 0 0 31 5 0 1 37 5 0 1 43 5 0 3 56 #3363634741","0 6 0 3 0 1 5 5 0 0 31 5 0 1 37 5 0 1 43 5 0 3 56 #3363634741"]
+  [9,"0 5 32 3","0 5 32 3"]
+  [12,"0 5 6 3 0 5 11 3 0 6 26 3 0 6 47 3 0 5 51 3 0 5 56 3","0 5 6 3 0 5 11 3 0 6 26 3 0 6 47 3 0 5 51 3 0 5 56 3"]
+  [14,"0 5 0 3","0 5 0 3"]
+  [15,"0 5 16 3","0 5 16 3"]
+  [16,"0 5 0 3 0 6 4 3","0 5 0 3 0 6 4 3"]
+  [20,"0 6 8 3 0 5 13 3 0 5 31 3","0 6 8 3 0 5 13 3 0 5 31 3"]
+  [22,"0 5 0 3","0 5 0 3"]
+  [23,"0 5 8 3 0 5 16 3 0 5 20 3","0 5 8 3 0 5 16 3 0 5 20 3"]
+  [24,"0 5 0 3","0 5 0 3"]
+  [25,"0 1 0 5 0 1 10 5 0 5 16 3 0 2 55 3 0 1 59 5 0 2 #3329277448","0 1 0 5 0 1 10 5 0 5 16 3 0 2 55 3 0 1 59 5 0 2 #3329277448"]
+  [29,"0 2 16 3 0 6 38 3 0 5 42 3 0 5 46 3 0 2 57 3 0 2 65 3","0 2 16 3 0 6 38 3 0 5 42 3 0 5 46 3 0 2 57 3 0 2 65 3"]
+  [31,"0 5 0 3 0 2 22 3 0 6 27 3","0 5 0 3 0 2 22 3 0 6 27 3"]
+  [34,"0 5 0 3 0 1 14 5 0 5 23 3 0 1 35 5 0 5 41 3 0 1 #2719435193","0 5 0 3 0 1 14 5 0 5 23 3 0 1 35 5 0 5 41 3 0 1 #2719435193"]
+  [35,"0 6 16 3 0 5 20 3 0 5 31 3 0 2 44 3 0 2 51 3 0 2 #4073391968","0 6 16 3 0 5 20 3 0 5 31 3 0 2 44 3 0 2 51 3 0 2 #4073391968"]
+  [37,"0 2 5 3 0 5 11 3 0 5 27 3 0 5 32 3 0 2 50 3 0 2 #1116633565","0 2 5 3 0 5 11 3 0 5 27 3 0 5 32 3 0 2 50 3 0 2 #1116633565"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t)) FROM t WHERE t MATCH '"tw* three" NEAR/2 running* OR t* NEAR/0 "x-y" NEAR/1 four zz'
+  [3,"..on twofold <twofold> <three> <running>, ","#3015720065"]
+  [25,"..on <running>: t. <two> <three>..","#3015720065"]
+  [34,"..<twofold> <three> three. three: <running>..","#3015720065"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 't'
+  [5,"..y: <t>, three..","..x-y: <t>, three three. "]
+  [7,"..on <t> One..","..One on <t> One été.."]
+  [8,"..twofold, <t> <t>..","..runs twofold, <t> <t> on.."]
+  [9,"..running, <t>. running..","..twofold running, <t>. running one "]
+  [16,"..<t> twofold. <t>: ","..on twofold <t> twofold. <t>: "]
+  [19,"<t> été. three..","<t> été. three ab "]
+  [20,"<t> runs. abc..","<t> runs. abc, one: twofold.."]
+  [25,"..running: <t>. two..","..<t>. two three ab: <t>.."]
+  [34,"..twofold, <t> one..","..One twofold, <t> one three.."]
+  [35,"..twofold, <t> <t>..","..two twofold, <t> <t>, on.."]
+  [37,"..two <t> one..","runs two <t> one three.."]
+SELECT rowid, offsets(t), hex(matchinfo(t, 'pcx')) FROM t WHERE a MATCH 'five OR abc AND (^one) AND t NEAR/5 t two AND four OR "x-y"* two'
+  [8,"0 1 0 3 0 3 53 1 0 4 53 1 0 5 60 3 0 9 60 3 0 3 #18290977","#446864004"]
+  [29,"0 5 16 3 0 9 16 3 0 1 38 3 0 5 57 3 0 9 57 3 0 5 #1568674518","#1501852574"]
+  [35,"0 1 16 3 0 5 44 3 0 9 44 3 0 3 48 1 0 4 48 1 0 5 #3740363965","#3378812370"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), offsets(t) FROM t WHERE t MATCH 'running ab* OR on OR a:one NEAR/2 "" OR "two three one"* abc'
+  [3,"#4122561474","0 0 38 7 0 1 69 2 0 0 82 7 0 0 96 7 0 2 132 2 0 2 #2417593014"]
+  [5,"#2042425518","0 2 0 2"]
+  [7,"#824721739","0 2 18 2 0 2 42 2 0 0 92 7 0 0 111 7"]
+  [8,"#4260373332","0 1 0 3 0 7 0 3 0 2 20 2 0 2 49 2 0 2 87 2 0 0 94 #4209006597"]
+  [10,"#4087628304","0 2 0 2 0 1 9 2"]
+  [12,"#1986188297","0 2 16 2 0 1 26 3 0 7 26 3 0 1 36 2 0 0 39 7 0 1 47 3 0 7 47 3"]
+  [16,"#3081860914","0 1 4 3 0 7 4 3 0 2 8 2"]
+  [20,"#2598193525","0 1 8 3 0 7 8 3 0 2 27 2"]
+  [25,"#3004780111","0 2 7 2 0 0 24 7 0 2 36 2 0 2 40 2 0 0 43 7 0 1 #4247506118"]
+  [29,"#2634178607","0 0 25 7 0 1 38 3 0 7 38 3 0 2 62 2 0 2 82 2"]
+  [31,"#4184398091","0 0 4 7 0 2 18 2 0 1 27 3 0 7 27 3"]
+  [34,"#2585477550","0 0 5 7 0 1 20 2 0 2 27 2 0 1 67 3 0 7 67 3 0 1 #3737411334"]
+  [35,"#1214067997","0 1 13 2 0 1 16 3 0 7 16 3 0 2 82 2 0 1 85 2 0 0 #1766786367"]
+  [36,"#500582794","0 2 5 2 0 2 9 2"]
+  [37,"#1041227414","0 2 94 2 0 2 97 2 0 2 105 2"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t)) FROM t WHERE a MATCH 'ab NEAR/0 three'
+  [10,"on <three> <ab> ","#4125591300"]
+  [19,"..été. <three> <ab> ","#4125591300"]
+  [25,"..two <three> <ab>..","#4125591300"]
+  [34,"..running: <three> <ab>..","#4125591300"]
+  [35,"three, <three> <ab>..","#4125591300"]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'pcs')) FROM t WHERE b MATCH 'one OR run NEAR/5 ""' ORDER BY rowid DESC
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE a MATCH '"two three one" NEAR/2 t' LIMIT 3
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH 'x-y' ORDER BY rowid
+  [5,"running on..","..three, <x>-<y>.."]
+  [8,"","..t, <x>-<y>.."]
+  [23,"two ","..one <x>-<y>.."]
+  [29,"one three..","..b <x>-<y>.."]
+  [35,"runs a..","..three <x>-<y>.."]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH '"one two"*'
+  [1,"01000000020000000100000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+  [2,"01000000020000000100000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+  [8,"01000000020000000100000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+  [35,"01000000020000000100000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'on'
+  [3,"010000000200000004000000220000000F000000000000000000000000000000","#3381556813"]
+  [5,"010000000200000001000000220000000F000000000000000000000000000000","#2851639706"]
+  [7,"010000000200000002000000220000000F000000000000000000000000000000","#1057345256"]
+  [8,"010000000200000006000000220000000F000000000000000000000000000000","#2616663598"]
+  [10,"010000000200000001000000220000000F000000000000000000000000000000","#2851639706"]
+  [12,"010000000200000001000000220000000F000000000000000000000000000000","#2851639706"]
+  [16,"010000000200000001000000220000000F000000000000000000000000000000","#2851639706"]
+  [20,"010000000200000001000000220000000F000000000000000000000000000000","#2851639706"]
+  [25,"010000000200000004000000220000000F000000000000000000000000000000","#3381556813"]
+  [29,"010000000200000002000000220000000F000000000000000000000000000000","#1057345256"]
+  [31,"010000000200000001000000220000000F000000000000000000000000000000","#2851639706"]
+  [34,"010000000200000002000000220000000F000000000000000000000000000000","#1057345256"]
+  [35,"010000000200000003000000220000000F000000000000000000000000000000","#4219599353"]
+  [36,"010000000200000002000000220000000F000000000000000000000000000000","#1057345256"]
+  [37,"010000000200000003000000220000000F000000000000000000000000000000","#4219599353"]
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t)) FROM t WHERE t MATCH '''' ORDER BY rowid
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH '"one two"'
+  [1,"x-y..","x-y.."]
+  [2,"One. ab..","One. ab.."]
+  [8,"",""]
+  [35,"runs a..","runs a.."]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH '"one two"'
+  [1,"0100000002000000010000000400000004000000000000000000000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+  [2,"0100000002000000010000000400000004000000000000000000000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+  [8,"0100000002000000010000000400000004000000000000000000000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+  [35,"0100000002000000010000000400000004000000000000000000000000000000","0100000002000000010000000400000004000000000000000000000000000000"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE a MATCH '""'
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'l')) FROM t WHERE a MATCH 'zz NEAR abc OR t NOT zz OR ab AND "x-y" AND one' ORDER BY rowid
+  ! unrecognized matchinfo request: l
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'three' LIMIT 3
+  [1,"#1452500959","01000000020000000100000000000000"]
+  [2,"#1452500959","01000000020000000100000000000000"]
+  [3,"#1259662634","01000000020000000100000000000000"]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH '"x-y"'
+  [5,"on, One, three, <b>x<\/b>-<b>y<\/b>: t, three three. ","#1561027404"]
+  [8,"<b>...<\/b>twofold running, one. abc t, #1223278184","#259132207"]
+  [23,"twofold one <b>x<\/b>-<b>y<\/b> One one runs three ","#1561027404"]
+  [29,"<b>...<\/b>a.b: abc one one three, two. on two a.b #2024279537","#1561027404"]
+  [35,"<b>...<\/b>twofold two three three #3982515548","#3421912126"]
+SELECT rowid, hex(matchinfo(t)), snippet(t) FROM t WHERE t MATCH 'on'
+  [3,"010000000200000004000000220000000F000000000000000000000000000000","<b>...<\/b>one <b>on<\/b> <b>on<\/b>, three two #872896681"]
+  [5,"010000000200000001000000220000000F000000000000000000000000000000","<b>on<\/b>, One, three, x-y: t, three three. "]
+  [7,"010000000200000002000000220000000F000000000000000000000000000000","one three two two <b>on<\/b>. twofold. three: One #1942580714"]
+  [8,"010000000200000006000000220000000F000000000000000000000000000000","<b>...<\/b><b>on<\/b> twofold été three three #3402713564"]
+  [10,"010000000200000001000000220000000F000000000000000000000000000000","<b>on<\/b> three ab "]
+  [12,"010000000200000001000000220000000F000000000000000000000000000000","three One: One: <b>on<\/b> three, abc. four ab running abc One. one "]
+  [16,"010000000200000001000000220000000F000000000000000000000000000000","one abc <b>on<\/b> twofold t twofold. t: "]
+  [20,"010000000200000001000000220000000F000000000000000000000000000000","t runs. abc, one: twofold: <b>on<\/b>, one "]
+  [25,"010000000200000004000000220000000F000000000000000000000000000000","three, <b>on<\/b> three One a.b running bcd #2941283195"]
+  [29,"010000000200000002000000220000000F000000000000000000000000000000","<b>...<\/b>a.b: abc one one three, two. <b>on<\/b> #2311919539"]
+  [31,"010000000200000001000000220000000F000000000000000000000000000000","one running: runs <b>on<\/b>. two, abc "]
+  [34,"010000000200000002000000220000000F000000000000000000000000000000","one, running: three ab One <b>on<\/b> runs three #1427369498"]
+  [35,"010000000200000003000000220000000F000000000000000000000000000000","<b>...<\/b>three x-y three running. abc. x-y. #2970322526"]
+  [36,"010000000200000002000000220000000F000000000000000000000000000000","two, <b>on<\/b>, <b>on<\/b> "]
+  [37,"010000000200000003000000220000000F000000000000000000000000000000","<b>...<\/b>two runs, three, two. two t two three #1373188504"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH '"one two" OR abc AND (a:"one" NEAR/0 "two three one" NEAR/1 two)'
+  [1,"<one> <two> three","<one> <two> three"]
+  [2,"<one> <two> three","<one> <two> three"]
+  [8,"..<abc> t. <abc>..t: <one> <two>..","..<abc> t. <abc>..t: <one> <two>.."]
+  [35,"..<abc> <One> <two>..","..three <abc> <One> <two> twofold.."]
+SELECT rowid, offsets(t), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '"x-y"'
+  [5,"0 0 16 1 0 1 18 1","..three, <x>-<y>.."]
+  [8,"0 0 183 1 0 1 185 1 0 0 200 1 0 1 202 1 0 0 281 1 0 1 283 1","..t, <x>-<y>.."]
+  [23,"0 0 12 1 0 1 14 1","..one <x>-<y>.."]
+  [29,"0 0 73 1 0 1 75 1","..b <x>-<y>.."]
+  [35,"0 0 147 1 0 1 149 1 0 0 171 1 0 1 173 1","..three <x>-<y>.."]
+== 4: fts4(a, b, tokenize=unicode61)
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'pcx')) FROM t WHERE a MATCH 'two'
+  [1,"<two> <two>, three x-y..","0100000002000000030000001E0000000F000000000000000000000000000000"]
+  [2,"one <two> three","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [3,"on <two>, été five One..","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [6,"<two>: <two>. One: One. One..","0100000002000000020000001E0000000F000000000000000000000000000000"]
+  [7,"one <two> three","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [8,"..One: one <two>: ab: bcd..","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [10,"one <two> three","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [11,"..one <two> ab. <two>, abc. ","0100000002000000020000001E0000000F000000000000000000000000000000"]
+  [13,"<two> <two>, ab x-y..","0100000002000000020000001E0000000F000000000000000000000000000000"]
+  [14,"one <two> three","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [16,"<two> on ","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [17,"one, t <two>, x-y..","0100000002000000010000001E0000000F000000000000000000000000000000"]
+  [18,"..running. <two> running, on <two>..","0100000002000000020000001E0000000F000000000000000000000000000000"]
+  [21,"..ab <two>. one ab: <two>..","0100000002000000060000001E0000000F000000000000000000000000000000"]
+  [22,"..abc, <two> one twofold, <two>..","0100000002000000050000001E0000000F000000000000000000000000000000"]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t)) FROM t WHERE t MATCH 'ab' LIMIT 3
+  [3,"0800000000000000","0100000002000000010000000D00000007000000000000000500000004000000"]
+  [7,"030000000A000000","0100000002000000000000000D00000007000000020000000500000004000000"]
+  [8,"0900000006000000","0100000002000000020000000D00000007000000000000000500000004000000"]
+SELECT rowid, hex(matchinfo(t, 'l')), snippet(t) FROM t WHERE t MATCH 'ab*'
+  [1,"3200000004000000","<b>...<\/b><b>abc<\/b>: on one t: one x-y: one: #3888517219"]
+  [2,"0300000008000000","a.b, a.b, running, three, <b>abc<\/b>: two. "]
+  [3,"0800000000000000","on two, été five One three: <b>ab<\/b> running "]
+  [6,"0A00000001000000","<b>abc<\/b> "]
+  [7,"030000000A000000","<b>ab<\/b>. <b>ab<\/b> runs One on x-y a.b. three. "]
+  [8,"0900000006000000","runs: One: one two: <b>ab<\/b>: bcd: three, <b>ab<\/b>: t. "]
+  [9,"0100000005000000","One <b>ab<\/b> running One <b>abc<\/b> "]
+  [10,"0300000004000000","<b>abc<\/b>: two twofold, <b>abc<\/b> "]
+  [11,"0700000007000000","twofold <b>ab<\/b>: one two <b>ab<\/b>. two, <b>abc<\/b>. "]
+  [12,"0A00000003000000","été one three, bcd: <b>ab<\/b>: x-y one: x-y "]
+  [13,"0800000005000000","two two, <b>ab<\/b> x-y One <b>abc<\/b> three "]
+  [15,"0800000003000000","bcd. <b>abc<\/b> on runs, <b>abc<\/b> <b>abc<\/b>. on été, "]
+  [16,"020000000E000000","on, on, <b>abc<\/b> three on twofold: One #2076136376"]
+  [18,"0900000006000000","three: <b>abc<\/b> runs running. two running, on two t "]
+  [19,"0700000000000000","x-y three One <b>abc<\/b> three One "]
+  [21,"3500000000000000","<b>...<\/b>on <b>ab<\/b> one, running one two on #3045846381"]
+  [22,"2700000008000000","<b>...<\/b>été two running <b>ab<\/b> <b>abc<\/b> #1613640826"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t)) FROM t WHERE t MATCH '""* three one'
+SELECT rowid, offsets(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'one' ORDER BY rowid DESC
+  [22,"0 0 25 3 0 0 53 3 0 0 58 3 0 0 68 3 0 0 73 3 0 0 #2724830532","#1105979500"]
+  [21,"0 0 45 3 0 0 58 3 0 0 69 3 0 0 94 3 0 0 137 3 0 0 145 3 0 0 216 3","#561686283"]
+  [20,"0 0 17 3","#3622903726"]
+  [19,"0 0 10 3 0 0 24 3","#1091322076"]
+  [18,"1 0 24 3","#795989054"]
+  [17,"0 0 0 3 1 0 22 3","#332369623"]
+  [16,"1 0 30 3 1 0 61 3","#2241819888"]
+  [14,"0 0 0 3 1 0 0 3 1 0 21 3 1 0 31 3","#1772860316"]
+  [13,"0 0 16 3 1 0 0 3 1 0 10 3","#3105959449"]
+  [12,"0 0 6 3 0 0 30 3","#1091322076"]
+  [11,"0 0 12 3 1 0 0 3","#332369623"]
+  [10,"0 0 0 3","#3622903726"]
+  [9,"0 0 0 3 1 0 0 3 1 0 15 3","#3105959449"]
+  [8,"0 0 6 3 0 0 11 3","#1091322076"]
+  [7,"0 0 0 3 1 0 12 3","#332369623"]
+  [6,"0 0 10 3 0 0 15 3 0 0 20 3","#2240313293"]
+  [3,"0 0 19 3","#3622903726"]
+  [2,"0 0 0 3","#3622903726"]
+  [1,"0 0 28 3 0 0 35 3 0 0 44 3 0 0 67 3 0 0 78 3 0 0 #3361824432","#3084580513"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), snippet(t) FROM t WHERE b MATCH 'zz' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'l')), snippet(t) FROM t WHERE t MATCH '"x-y"' LIMIT 3
+  [1,"3200000004000000","two two, three <b>x<\/b>-<b>y<\/b>. abc: on one t: #1253153889"]
+  [7,"030000000A000000","ab. ab runs One on <b>x<\/b>-<b>y<\/b> a.b. three. "]
+  [12,"0A00000003000000","été one three, bcd: ab: <b>x<\/b>-<b>y<\/b> one: <b>x<\/b>-<b>y<\/b> "]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), offsets(t) FROM t WHERE t MATCH 'two x-y* AND run zz ^one'
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH '("two three one")' LIMIT 3
+  [1,"three: <two> <three>. <one> ","#2527356062"]
+SELECT rowid, snippet(t), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'zz' ORDER BY rowid DESC
+SELECT rowid, snippet(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE b MATCH 'one* AND on' ORDER BY rowid DESC
+  [16,"<b>on<\/b>, <b>on<\/b>, abc three <b>on<\/b> #1678362604","#652904114"]
+  [14,"<b>one<\/b> five. three, <b>on<\/b>, <b>one<\/b>, four <b>one<\/b> x-y ","#3147948721"]
+  [13,"<b>One<\/b>. x-y: <b>One<\/b>, <b>on<\/b>: ","#1205266052"]
+  [11,"<b>one<\/b>, <b>on<\/b> t running. bcd <b>on<\/b> t, ","#841167419"]
+  [7,"ab. ab runs <b>One<\/b> <b>on<\/b> x-y a.b. three. ","#2210719149"]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 't* NEAR ab OR three' LIMIT 3
+  [1,"3200000004000000","#2808758729"]
+  [2,"0300000008000000","#2937738017"]
+  [3,"0800000000000000","#2389875257"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '"two three one" NOT one two OR run* NOT run* OR on* NEAR/5 four NEAR/1 five'
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'two AND two* NEAR/2 t NEAR/1 "one two" four*' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'one'
+  [1,"140000000C00000005000000","#3822778386"]
+  [2,"140000000C00000005000000","#3125353042"]
+  [3,"140000000C00000005000000","#3125353042"]
+  [6,"140000000C00000005000000","#954036778"]
+  [7,"140000000C00000005000000","#4250196982"]
+  [8,"140000000C00000005000000","#2039957014"]
+  [9,"140000000C00000005000000","#1470278688"]
+  [10,"140000000C00000005000000","#3125353042"]
+  [11,"140000000C00000005000000","#4250196982"]
+  [12,"140000000C00000005000000","#2039957014"]
+  [13,"140000000C00000005000000","#1470278688"]
+  [14,"140000000C00000005000000","#2267053229"]
+  [16,"140000000C00000005000000","#2963248040"]
+  [17,"140000000C00000005000000","#4250196982"]
+  [18,"140000000C00000005000000","#443147390"]
+  [19,"140000000C00000005000000","#2039957014"]
+  [20,"140000000C00000005000000","#3125353042"]
+  [21,"140000000C00000005000000","#3867452571"]
+  [22,"140000000C00000005000000","#3108025155"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH '"^one two" NOT zz'
+  [2,"0100000002000000010000000400000004000000000000000000000000000000","140000000C00000005000000"]
+  [7,"0100000002000000010000000400000004000000000000000000000000000000","140000000C00000005000000"]
+  [10,"0100000002000000010000000400000004000000000000000000000000000000","140000000C00000005000000"]
+  [14,"0100000002000000010000000400000004000000000000000000000000000000","140000000C00000005000000"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'xyb')) FROM t WHERE a MATCH 't' ORDER BY rowid
+  [1,"01000000020000000100000000000000","#197528601"]
+  [8,"01000000020000000100000000000000","#2497048212"]
+  [17,"01000000020000000100000000000000","#2497048212"]
+  [18,"01000000020000000100000000000000","#2497048212"]
+  [20,"01000000020000000100000000000000","#2497048212"]
+  [21,"01000000020000000100000000000000","#1250703397"]
+  [22,"01000000020000000100000000000000","#1460384464"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH '^one "one two" OR "x-y"* a:"one" three'
+  [1,"#547005413","..<three>. <one> "]
+  [2,"#4166533400","<a>..<three>.."]
+  [7,"#3540143663","..<One>..<y>..<a>..<three>. "]
+  [10,"#3775553153","abc: two.."]
+  [11,"#4245063179","<one>, on.."]
+  [14,"#523684635","<one>..<three>..<y> "]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH '"^one two" OR zz' ORDER BY rowid DESC
+  [14,"one five..","#1256357292"]
+  [10,"abc: two..","#1256357292"]
+  [7,"ab. ab..","#1256357292"]
+  [2,"a.b..","#1256357292"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'na')) FROM t WHERE a MATCH 'on NEAR/2 "two three one" t AND t NEAR/0 five*' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE b MATCH '"^one two" NEAR/2 three'
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'ysbx')) FROM t WHERE a MATCH '""'
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH 't' ORDER BY rowid DESC
+  [22,"01000000020000000100000000000000","<t>: runs on.."]
+  [21,"01000000020000000100000000000000","..<t> runs <t>.."]
+  [20,"01000000020000000100000000000000","été <t> on.."]
+  [18,"01000000020000000100000000000000","..on two <t> "]
+  [17,"01000000020000000100000000000000","one, <t> two.."]
+  [15,"01000000020000000000000001000000","bcd. abc on.."]
+  [11,"01000000020000000000000001000000","twofold ab: one.."]
+  [8,"01000000020000000100000000000000","..three, ab: <t>. "]
+  [1,"01000000020000000100000000000000","..one <t>: one.."]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'two OR one NEAR/5 "one two"' ORDER BY rowid DESC
+  [22,"..twofold, <two>..","140000000C00000005000000"]
+  [21,"","140000000C00000005000000"]
+  [18,"ab runs..","140000000C00000005000000"]
+  [17,"twofold running..","140000000C00000005000000"]
+  [16,"..runs, <two>..","140000000C00000005000000"]
+  [14,"one five..","140000000C00000005000000"]
+  [13,"One. x..","140000000C00000005000000"]
+  [12,"<two>, on..","140000000C00000005000000"]
+  [11,"one, on..","140000000C00000005000000"]
+  [10,"abc: <two>..","140000000C00000005000000"]
+  [8,"on <two>..","140000000C00000005000000"]
+  [7,"ab. ab..","140000000C00000005000000"]
+  [6,"abc ","140000000C00000005000000"]
+  [3,null,"140000000C00000005000000"]
+  [2,"..abc: <two>. ","140000000C00000005000000"]
+  [1,"three: <two>..","140000000C00000005000000"]
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '(two NEAR/2 zz NEAR/1 three)' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'ysbx')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'a:"one" NEAR/5 t OR running OR three running ab' LIMIT 3
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), offsets(t) FROM t WHERE t MATCH '"one two"' LIMIT 3
+  [2,"a.b..","0 0 0 3 0 1 4 3"]
+  [7,"ab. ab..","0 0 0 3 0 1 4 3"]
+  [8,"on two..","0 0 11 3 0 1 15 3"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE a MATCH '"two three one"'
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'xyb')) FROM t WHERE a MATCH '(t) b:two NOT four AND (on) AND running'
+  [22,"..twofold, <two>..","#342304733"]
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH 't' ORDER BY rowid
+  [11,"#3064197595","..on <t>.."]
+  [15,"#475366925","été <t>.."]
+== 5: fts4(a, b, notindexed=b, matchinfo=fts3)
+SELECT rowid, offsets(t), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH '""' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'l')), offsets(t) FROM t WHERE t MATCH 'two'
+  ! unrecognized matchinfo request: l
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'one NEAR' ORDER BY rowid
+  ! malformed MATCH expression: [one NEAR]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'three' LIMIT 3
+  [3,"200000000D00000000000000","01000000020000000100000000000000"]
+  [6,"200000000D00000000000000","01000000020000000100000000000000"]
+  [7,"200000000D00000000000000","01000000020000000100000000000000"]
+SELECT rowid, offsets(t), snippet(t) FROM t WHERE b MATCH 'two'
+SELECT rowid, snippet(t), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '"x-y" AND (one) OR zz NOT zz OR running'
+  [16,"a.b, three abc on. <b>running<\/b> abc three été <b>one<\/b> ","..on. <running> abc..three été <one> "]
+  [19,"<b>...<\/b>a.b <b>running<\/b>. a.b. <b>one<\/b> #2234020115","..<x>-<y> <One>..<One>: abc <running>.."]
+  [23,"two twofold <b>running<\/b> ","two twofold <running> "]
+  [24,"t: three, on <b>running<\/b>, twofold abc <b>x<\/b>-<b>y<\/b>: t, ","..on <running>, twofold..abc <x>-<y>.."]
+  [25,"abc on on. twofold. two, three <b>running<\/b> twofold: twofold. ","..three <running> twofold.."]
+  [26,"<b>...<\/b><b>running<\/b> two. <b>one<\/b> #1247001894","..<one>: <one>. <running>.."]
+  [28,"on <b>running<\/b> two: <b>running<\/b> <b>running<\/b>. <b>running<\/b>, ","..<running> <running>. <running>, "]
+  [30,"<b>...<\/b>three: <b>One<\/b>: bcd <b>running<\/b> #3842595785","..<One>: bcd <running>..ab, <x>-<y>. "]
+  [31,"on on: abc runs. bcd. t, <b>running<\/b> <b>running<\/b> two: ","..t, <running> <running>.."]
+  [32,"<b>...<\/b><b>x<\/b>-<b>y<\/b>. <b>one<\/b>. two, t #603910742","..<running> <one>: <one>..<x>-<y>. <one>.."]
+  [33,"<b>one<\/b> <b>one<\/b> on, ab twofold <b>one<\/b> #544637261","<one> <one> on..two, <running> t "]
+  [34,"<b>running<\/b>. two ","<running>. two "]
+  [36,"<b>...<\/b><b>One<\/b> twofold. t, two: three three #254208683","..<one>. t <running>..<running> <x>-<y>.."]
+  [37,"t <b>one<\/b>. two, <b>running<\/b> <b>one<\/b>, runs three, ","..<one>. two, <running>.."]
+  [38,"<b>...<\/b>abc <b>one<\/b>, three: a.b: three #3631562671","..<y>, two <running>..b <one> <one>.."]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'na')) FROM t WHERE a MATCH 'three NEAR/0 x-y OR run* AND ab'
+  [19,"200000000D00000000000000","200000000D00000000000000"]
+  [30,"200000000D00000000000000","200000000D00000000000000"]
+  [32,"200000000D00000000000000","200000000D00000000000000"]
+  [33,"200000000D00000000000000","200000000D00000000000000"]
+  [35,"200000000D00000000000000","200000000D00000000000000"]
+  [36,"200000000D00000000000000","200000000D00000000000000"]
+  [38,"200000000D00000000000000","200000000D00000000000000"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'été NEAR/0 one NEAR/1 three ab' LIMIT 3
+  [19,"200000000D00000000000000","#123341562"]
+  [38,"200000000D00000000000000","#2993936392"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'na')) FROM t WHERE b MATCH '"" OR running zz AND on one* OR ("one two") OR ab AND four'
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'abc'
+  [6,"#2256930569","200000000D00000000000000"]
+  [16,"#2256930569","200000000D00000000000000"]
+  [19,"#3662395840","200000000D00000000000000"]
+  [24,"#1163418445","200000000D00000000000000"]
+  [25,"#1163418445","200000000D00000000000000"]
+  [30,"#1163418445","200000000D00000000000000"]
+  [31,"#1163418445","200000000D00000000000000"]
+  [32,"#2256930569","200000000D00000000000000"]
+  [36,"#1163418445","200000000D00000000000000"]
+  [38,"#3352048437","200000000D00000000000000"]
+SELECT rowid, offsets(t), hex(matchinfo(t)) FROM t WHERE b MATCH 'two* AND abc abc' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcx')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE b MATCH 'été OR ("") OR "two three one" OR one'
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'xyb')) FROM t WHERE b MATCH '(two OR a:"one" NOT one* AND four NEAR/2 c:t)' ORDER BY rowid
+  ! malformed MATCH expression: [(two OR a:"one" NOT one* AND four NEAR/2 c:t)]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE b MATCH 'on NEAR/2 a:one AND zz NEAR été NEAR/1 run'
+SELECT rowid, offsets(t), hex(matchinfo(t)) FROM t WHERE t MATCH 'on' ORDER BY rowid
+  [3,"0 0 11 2 0 0 15 2","0100000002000000020000001D0000000E000000000000000000000000000000"]
+  [12,"0 0 5 2","0100000002000000010000001D0000000E000000000000000000000000000000"]
+  [16,"0 0 15 2","0100000002000000010000001D0000000E000000000000000000000000000000"]
+  [19,"0 0 0 2 0 0 205 2","0100000002000000020000001D0000000E000000000000000000000000000000"]
+  [21,"0 0 26 2 0 0 31 2 0 0 40 2","0100000002000000030000001D0000000E000000000000000000000000000000"]
+  [24,"0 0 10 2","0100000002000000010000001D0000000E000000000000000000000000000000"]
+  [25,"0 0 4 2 0 0 7 2","0100000002000000020000001D0000000E000000000000000000000000000000"]
+  [26,"0 0 98 2 0 0 112 2 0 0 153 2","0100000002000000030000001D0000000E000000000000000000000000000000"]
+  [27,"0 0 0 2","0100000002000000010000001D0000000E000000000000000000000000000000"]
+  [28,"0 0 0 2","0100000002000000010000001D0000000E000000000000000000000000000000"]
+  [31,"0 0 0 2 0 0 3 2","0100000002000000020000001D0000000E000000000000000000000000000000"]
+  [32,"0 0 65 2 0 0 94 2 0 0 169 2 0 0 173 2","0100000002000000040000001D0000000E000000000000000000000000000000"]
+  [33,"0 0 8 2","0100000002000000010000001D0000000E000000000000000000000000000000"]
+  [38,"0 0 43 2 0 0 71 2 0 0 140 2 0 0 286 2 0 0 289 2","0100000002000000050000001D0000000E000000000000000000000000000000"]
+SELECT rowid, snippet(t), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '(zz*) OR été NEAR/2 four OR one on'
+  [3,"three. <b>One<\/b> <b>on<\/b>, <b>on<\/b>, a.b, ","..<One> <on>, <on>.."]
+  [16,"a.b, three abc <b>on<\/b>. running abc three été <b>one<\/b> ","..abc <on>. running..three été <one> "]
+  [19,"<b>on<\/b>: été abc runs a.b running. a.b. #3013720154","..b. <one> <one>..<on>: été abc.."]
+  [21,"three <b>one<\/b>: three: <b>one<\/b> <b>One<\/b> #533415380","..<one> <One> <on>.."]
+  [26,"<b>...<\/b>two. <b>one<\/b> <b>one<\/b>: <b>one<\/b>. #2616715686","..<one> <one>: <one>..running: <on> three.."]
+  [27,"<b>on<\/b> <b>One<\/b> bcd. <b>one<\/b> a.b ","<on> <One> bcd.."]
+  [32,"<b>...<\/b>x-y. <b>one<\/b>. two, t <b>one<\/b>. #3131156735","..<one>: <one> <one>..ab <on>: <on>.."]
+  [33,"<b>one<\/b> <b>one<\/b> <b>on<\/b>, ab twofold #2014826709","<one> <one> <on>.."]
+  [36,"<b>...<\/b><b>one<\/b>. t running two <b>One<\/b> #889924851","..<four>, <été>, <one>.."]
+  [38,"<b>...<\/b><b>on<\/b> a.b <b>one<\/b> <b>one<\/b>. #2838969605","..<one> three <on>.."]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t)) FROM t WHERE a MATCH 'run "tw* three"' LIMIT 3
+SELECT rowid, hex(matchinfo(t)), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE b MATCH '(two*)' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'na')), offsets(t) FROM t WHERE t MATCH 't AND running'
+  [19,"200000000D00000000000000","0 1 23 7 0 1 63 7 0 1 161 7 0 0 196 1 0 0 209 1 0 1 212 7"]
+  [24,"200000000D00000000000000","0 0 0 1 0 1 13 7 0 0 39 1"]
+  [26,"200000000D00000000000000","0 0 15 1 0 1 17 7 0 1 44 7 0 1 53 7 0 1 89 7 0 0 115 1 0 1 156 7"]
+  [30,"200000000D00000000000000","0 1 13 7 0 0 35 1 0 1 53 7 0 1 70 7 0 1 98 7 0 1 #3114947627"]
+  [31,"200000000D00000000000000","0 0 22 1 0 1 25 7 0 1 33 7"]
+  [32,"200000000D00000000000000","0 0 7 1 0 1 19 7 0 1 48 7 0 1 75 7 0 1 98 7 0 0 #288970593"]
+  [33,"200000000D00000000000000","0 1 47 7 0 0 55 1"]
+  [36,"200000000D00000000000000","0 0 8 1 0 1 10 7 0 0 35 1 0 1 85 7"]
+  [37,"200000000D00000000000000","0 0 0 1 0 1 12 7"]
+  [38,"200000000D00000000000000","0 0 0 1 0 1 8 7 0 0 28 1 0 0 144 1 0 1 155 7 0 0 #4118122395"]
+SELECT rowid, snippet(t), hex(matchinfo(t)) FROM t WHERE t MATCH 'running NEAR/5 two NEAR/1 on*'
+  [19,"<b>...<\/b>a.b <b>running<\/b>. a.b. <b>one<\/b> #1558195249","#1017147933"]
+  [25,"abc on <b>on<\/b>. twofold. <b>two<\/b>, three #3390942030","#896457954"]
+  [26,"<b>...<\/b><b>running<\/b> <b>two<\/b>. <b>one<\/b> #2642427263","#216249579"]
+  [28,"<b>on<\/b> <b>running<\/b> <b>two<\/b>: #1702523958","#953225043"]
+  [32,"<b>...<\/b>t one. runs. ab <b>on<\/b>: <b>on<\/b> #2738128049","#1295698140"]
+  [33,"one one on, ab twofold <b>one<\/b> <b>two<\/b> #3279872184","#608420793"]
+  [36,"ab one. t <b>running<\/b> <b>two<\/b> <b>One<\/b> #2406832991","#896457954"]
+  [37,"t <b>one<\/b>. <b>two<\/b>, <b>running<\/b> <b>one<\/b>, runs three, ","#2397421901"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH 'four' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'ysbx')) FROM t WHERE a MATCH 'two' ORDER BY rowid DESC
+  ! unrecognized matchinfo request: l
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'three AND four* four OR abc NEAR/5 run OR one' ORDER BY rowid
+  [3,"#3076238171","200000000D00000000000000"]
+  [7,"#3076238171","200000000D00000000000000"]
+  [10,"#3076238171","200000000D00000000000000"]
+  [14,"#3076238171","200000000D00000000000000"]
+  [15,"#1027807717","200000000D00000000000000"]
+  [16,"#4060314328","200000000D00000000000000"]
+  [19,"#260062410","200000000D00000000000000"]
+  [20,"#3076238171","200000000D00000000000000"]
+  [21,"#552692754","200000000D00000000000000"]
+  [26,"#3564959097","200000000D00000000000000"]
+  [27,"#2261255242","200000000D00000000000000"]
+  [29,"#3076238171","200000000D00000000000000"]
+  [30,"#2283333334","200000000D00000000000000"]
+  [32,"#597812780","200000000D00000000000000"]
+  [33,"#716126549","200000000D00000000000000"]
+  [35,"#4021358383","200000000D00000000000000"]
+  [36,"#555347477","200000000D00000000000000"]
+  [37,"#215004916","200000000D00000000000000"]
+  [38,"#3873017641","200000000D00000000000000"]
+SELECT rowid, hex(matchinfo(t, 'na')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH '"one two" été "^one two"' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t)), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH 'running* OR abc OR b:two AND "" OR ^one run AND One NEAR/5 "two three one" AND b:two NEAR/0 run NEAR/1 run three*'
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'zz* NOT été' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'na')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE a MATCH 'ab AND five OR two abc OR running' ORDER BY rowid DESC
+  [38,"200000000D00000000000000","..y, <two> <running>..<two> three <abc>..t. <ab> twofold.."]
+  [37,"200000000D00000000000000","..one. <two>, <running>.."]
+  [36,"200000000D00000000000000","..t <running> <two>..<abc> four <ab>.."]
+  [34,"200000000D00000000000000","<running>. <two> "]
+  [33,"200000000D00000000000000","..runs: <two>, <running>..on, <ab> twofold.."]
+  [32,"200000000D00000000000000","..<running> <two> <ab>..<abc> bcd <abc>: "]
+  [31,"200000000D00000000000000","..<running> <running> <two>: ..on: <abc> runs.."]
+  [30,"200000000D00000000000000","twofold: <two> <running>..<ab> three <two>..t: <abc> <running>.."]
+  [28,"200000000D00000000000000","..<running> <two>: <running>.."]
+  [26,"200000000D00000000000000","..t <running> <two>.."]
+  [25,"200000000D00000000000000","..<two>, three <running>..<abc> on on.."]
+  [24,"200000000D00000000000000","..<running>, twofold <abc>.."]
+  [23,"200000000D00000000000000","<two> twofold <running> "]
+  [19,"200000000D00000000000000","..One: <abc> <running>..b: <ab>, <two>.."]
+  [16,"200000000D00000000000000","..<abc> on. <running>.."]
+  [6,"200000000D00000000000000","..<two> <abc> <abc>.."]
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'two two OR b:two "one two" OR running one été' ORDER BY rowid
+  [6,"07000000020000000100000000000000","<two> runs. x-y <two>.."]
+  [10,"07000000020000000100000000000000","<one> <two> three"]
+  [14,"07000000020000000100000000000000","<one> <two> three"]
+  [16,"07000000020000000100000000000000","..<running> abc three <été> <one> "]
+  [19,"07000000020000000200000000000000","..<one> <two>..<running>, <one>..<été> <one>: "]
+  [20,"07000000020000000100000000000000","<one> <two> three"]
+  [22,"07000000020000000100000000000000","<two> "]
+  [23,"07000000020000000100000000000000","<two> twofold <running> "]
+  [25,"07000000020000000100000000000000","..twofold. <two>, three <running> twofold.."]
+  [26,"07000000020000000200000000000000","..<running> <two>. <one> <one>: <one>.."]
+  [28,"07000000020000000100000000000000","..<running> <two>: <running> <running>. <running>, "]
+  [29,"07000000020000000100000000000000","<one> <two> three"]
+  [30,"07000000020000000200000000000000","twofold: <two> <running>..bcd, <été>, <one>.."]
+  [31,"07000000020000000100000000000000","..bcd. t, <running> <running> <two>: "]
+  [32,"07000000020000000200000000000000","..<one>. <two>..<two> <running>..three <été>.."]
+  [33,"07000000020000000100000000000000","..<two> <one>: runs: <two>, <running>.."]
+  [34,"07000000020000000100000000000000","<running>. <two> "]
+  [35,"07000000020000000100000000000000","..runs t <one> ab. <two>, "]
+  [36,"07000000020000000100000000000000","..<running> <two> <One>..four, <été>, <one>.."]
+  [37,"07000000020000000300000000000000","t <one>. <two>, <running> <one>.."]
+  [38,"07000000020000000200000000000000","..y, <two> <running>..<one> <one>. <été>.."]
+SELECT rowid, snippet(t), snippet(t) FROM t WHERE t MATCH ''' NOT a:one t'
+SELECT rowid, offsets(t), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'run NEAR/5 "x-y"'
+== 6: fts5(a, b, tokenize='porter unicode61')
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE b MATCH '-a : running*' ORDER BY rowid DESC
+  [21,"running. three x-y, two, running: ","..one, <runs> <running> two three.."]
+  [20,"été running. running on ab, ","..<runs> x-y, One <runs>.."]
+  [19,"runs on two: a.b: ab. runs one three runs two t, ","..<running>, été two, <runs>, twofold.."]
+  [18,"running t, one. abc twofold t t One ","One <runs>, three bcd on.."]
+  [17,"runs: ","t <runs>: on. <running>: x.."]
+  [15,"one two three","..abc <runs>. twofold bcd t.."]
+  [13,"two one one, bcd: One bcd two. two. ","..on, <runs> three two. ab.."]
+  [12,"one: three one ab: One running one two ","twofold three on abc <runs> "]
+  [9,"","<running> One t <runs> <runs>.."]
+  [6,"bcd, t, runs ab one one. running two bcd. ","..two <runs>: <running>, <running>: t. "]
+  [2,"one two three","one <running>. "]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), rank FROM t WHERE t MATCH 'NEAR(t one on) NOT t+running été one*'
+  [1,null,"-5.1008238525e-6"]
+  [9,"running One t runs runs t, ","-4.5724910755e-6"]
+  [13,"one t: on, runs three two. ab abc ","-4.0987870871e-6"]
+  [14,"one one on. t One, ","-5.2933216019e-6"]
+  [15,"twofold one bcd t. abc runs. twofold bcd t #3523837461","-4.3669090622e-6"]
+  [16,"one: two, t x-y, ","-4.3836817262e-6"]
+  [18,"One runs, three bcd on three ab: one, bcd x-y: #629369163","-3.6356987705e-6"]
+  [19,"t: t. été: bcd, t: two, on, three. runs three. #444457774","-5.2569374227e-6"]
+  [20,"abc, one, été one on: on four One, four runs, #4163165584","-4.4316620149e-6"]
+  [21,"twofold three. twofold two three runs. one, runs #63441373","-3.3149587571e-6"]
+  [22,null,"-4.6369472183e-6"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 0, '<', '>') FROM t WHERE a MATCH 'one + "x-y" OR three OR (abc) OR three AND NEAR("" t t)' ORDER BY rank, rowid DESC
+  [1,null,"<t>: on <three> <t>: One <abc>, twofold "]
+  [18,"One runs, three bcd on three ab: one, bcd x-y: #629369163","running t, one. <abc> twofold t t One "]
+  [19,"t: t. été: bcd, t: two, on, three. runs three. #444457774","runs on two: a.b: ab. runs one <three> runs two <t>, "]
+  [2,"one running. ","one two <three>"]
+  [4,"bcd: ab ab: One two two on ","one two <three>"]
+  [12,"twofold three on abc runs ","one: <three> one ab: One running one two "]
+  [7,"two two, x-y: one twofold, one, bcd: bcd: bcd ","running, twofold: one <three>. runs, running, on "]
+  [21,"twofold three. twofold two three runs. one, runs #63441373","running. <three> x-y, two, running: "]
+  [15,"twofold one bcd t. abc runs. twofold bcd t #3523837461","one two <three>"]
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '"a.b" AND zz : run' ORDER BY rank, rowid DESC
+  ! no such column: zz
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 1, '[', ']') FROM t WHERE a MATCH '{a b} : on'
+  [1,null,null]
+  [2,"one running. ","one running. "]
+  [4,"bcd: ab ab: One two two on ","bcd: ab ab: One two two on "]
+  [6,"été. t one. two runs: running, running: t. ","été. t one. two runs: running, running: t. "]
+  [7,"two two, x-y: one twofold, one, bcd: bcd: bcd ","two two, x-y: one twofold, one, bcd: bcd: bcd "]
+  [10,"t, two ","t, two "]
+  [12,"twofold three on abc runs ","twofold three on abc runs "]
+  [13,"one t: on, runs three two. ab abc ","one t: on, runs three two. ab abc "]
+  [14,"one one on. t One, ","one one on. t One, "]
+  [15,"twofold one bcd t. abc runs. twofold bcd t #3523837461","twofold one bcd t. abc runs. twofold bcd t #3523837461"]
+  [18,"One runs, three bcd on three ab: one, bcd x-y: #629369163","One runs, three bcd on three ab: one, bcd x-y: #629369163"]
+  [19,"t: t. été: bcd, t: two, on, three. runs three. #444457774","t: t. été: bcd, t: two, on, three. runs three. #444457774"]
+  [20,"abc, one, été one on: on four One, four runs, #4163165584","abc, one, été one on: on four One, four runs, #4163165584"]
+  [22,null,null]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'run OR three+one+abc AND (three OR t *)' LIMIT 3
+  [2,"one <running>. ","one <running>. "]
+  [6,"bcd, t, <runs> ab one..","bcd, t, <runs> ab one.."]
+  [7,"..<runs>, <running>, on ","..<runs>, <running>, on "]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH '(one) AND on + three OR four+t* NOT -a : t one AND "x-y"* AND ^t AND "two three one" running' LIMIT 3
+  [1,null,"-7.8631030602e-1"]
+  [7,"two two, x-y: one twofold, one, bcd: bcd: bcd ","-7.0546360090e-1"]
+  [12,"twofold three on abc runs ","-7.3572182414e-1"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE a MATCH 'zz' LIMIT 3
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 't' LIMIT 3
+  [1,"..on three <t>..",null]
+  [6,"bcd, <t>, runs..","été. t one. two runs: running, running: t. "]
+  [9,"","running One t runs runs t, "]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE a MATCH 'NEAR(été abc + "a.b") OR {a b} : run + on NOT (on+été) running' ORDER BY rowid DESC
+  ! fts5: syntax error near "running"
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '(abc+"one two"*) AND ^three OR ^"x-y" * OR running three' ORDER BY rank, rowid DESC
+  [21,"<running>. <three> x-y, two, <running>: ","..one, <runs> <running> two <three>.."]
+  [17,"<runs>: ","..twofold, <runs>. <running>, <three> twofold.."]
+  [15,"one two <three>","..on, <three>: <running> one, abc.."]
+  [12,"one: <three> one ab: One <running> one two ","..<three> one ab: One <running>.."]
+  [19,"<runs> on two: a.b: ab. <runs> one <three> <runs> two t, ","..<runs> one <three> <runs> two.."]
+  [18,"<running> t, one. abc twofold t t One ","One <runs>, <three> bcd on.."]
+  [2,"one two <three>","one two <three>"]
+  [20,"été <running>. <running> on ab, ","..<three> one <runs> one, <runs>.."]
+  [7,"<running>, twofold: one <three>. <runs>, <running>, on ","..one <three>. <runs>, <running>, on "]
+  [13,"two one one, bcd: One bcd two. two. ","..on, <runs> <three> two. ab.."]
+SELECT rowid, rank, highlight(t, 0, '<', '>') FROM t WHERE t MATCH '(NEAR(running zz + one running, 5))' ORDER BY rank
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), rank FROM t WHERE a MATCH 't'
+  [1,"<t>..","-1.5267472989e+0"]
+  [6,"..<t>..","-9.8823739587e-1"]
+  [18,"..<t>..","-1.2188158049e+0"]
+  [19,"..<t>, ","-4.5924933502e-1"]
+  [22,"<t>..","-1.3879025909e+0"]
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH '^one *' ORDER BY rowid DESC
+  [18,"-4.6562097121e-7","running t, one.."]
+  [16,"-1.0938919738e-6",null]
+  [15,"-1.2229119639e-6","<one> two three"]
+  [14,"-1.9027847466e-6","<on> "]
+  [13,"-7.5452646240e-7","two one one.."]
+  [12,"-1.7212073074e-6","<one>: three one.."]
+  [10,"-1.9279359431e-6","<one> "]
+  [4,"-1.7784160854e-6","<one> two three"]
+  [2,"-1.9223165632e-6","<one> two three"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'été * AND t AND (^ été) NOT two * OR run'
+  [2,"one running. ","-1.0938919738e-6"]
+  [6,"été. t one. two runs: running, running: t. ","-1.9414083498e-6"]
+  [7,"two two, x-y: one twofold, one, bcd: bcd: bcd ","-1.9802010356e-6"]
+  [9,"running One t runs runs t, ","-1.6123511905e-6"]
+  [12,"twofold three on abc runs ","-1.7764375220e-6"]
+  [13,"one t: on, runs three two. ab abc ","-7.5452646240e-7"]
+  [15,"twofold one bcd t. abc runs. twofold bcd t #3523837461","-1.3756546580e-6"]
+  [17,"t runs: on. running: x-y t: three one one. été #1547943623","-1.7701355988e-6"]
+  [18,"One runs, three bcd on three ab: one, bcd x-y: #629369163","-1.7100279228e-6"]
+  [19,"t: t. été: bcd, t: two, on, three. runs three. #444457774","-1.7253184713e-6"]
+  [20,"abc, one, été one on: on four One, four runs, #4163165584","-1.7012757605e-6"]
+  [21,"twofold three. twofold two three runs. one, runs #63441373","-1.9035906446e-6"]
+  [22,null,"-1.9279359431e-6"]
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t) FROM t WHERE t MATCH 'été' LIMIT 3
+  [6,"bcd, t, runs ab one one. running two bcd. ","-9.8823739587e-1"]
+  [17,"runs: ","-7.0019411028e-1"]
+  [18,"running t, one. abc twofold t t One ","-6.9013634775e-1"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), rank FROM t WHERE t MATCH 'three AND on ab+"x-y" OR "" AND two + "" NOT ^t OR {b} : (zz) NOT (été*) AND ^t NOT "two three one"*' ORDER BY rank
+SELECT rowid, rank, snippet(t, 0, '<', '>', '..', 3) FROM t WHERE a MATCH 'three' ORDER BY rank, rowid DESC
+  [2,"-3.0877060417e-1","one two <three>"]
+  [1,"-2.9277928771e-1","..on <three> t.."]
+  [4,"-2.7167416552e-1","one two <three>"]
+  [12,"-2.5340719755e-1","one: <three> one.."]
+  [7,"-2.3255805281e-1","..one <three>. runs.."]
+  [21,"-2.0701031012e-1","running. <three> x.."]
+  [15,"-1.3685200418e-1","one two <three>"]
+  [19,"-1.0807335520e-1","..runs one <three>.."]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, 1, '', '', '~', 64) FROM t WHERE b MATCH '^on' ORDER BY rank, rowid DESC
+  [16,"one: two, t x-y, ","one: two, t x-y, "]
+  [2,"one running. ","one running. "]
+  [14,"one one on. t One, ","one one on. t One, "]
+  [13,"one t: on, runs three two. ab abc ","one t: on, runs three two. ab abc "]
+  [18,"One runs, three bcd on three ab: one, bcd x-y: #629369163","One runs, three bcd on three ab: one, bcd x-y: #629369163"]
+SELECT rowid, highlight(t, 1, '[', ']'), rank FROM t WHERE a MATCH 'NEAR("x-y" abc, 5) OR four été AND on OR three ab + three *' LIMIT 3
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'three* two+one'
+  [4,"..One two <two on> ","bcd: ab ab: One two two on "]
+  [13,"..on, runs <three> two. ab..","one t: on, runs three two. ab abc "]
+  [15,"..<three> <three>. two. two ","twofold one bcd t. abc runs. twofold bcd t #3523837461"]
+  [17,"..two <two One> runs <two>..","t runs: on. running: x-y t: three one one. été #1547943623"]
+  [19,"..<two, on>, <three>. runs <three>..","t: t. été: bcd, t: two, on, three. runs three. #444457774"]
+  [20,"..twofold <two: on> two <two>..","abc, one, été one on: on four One, four runs, #4163165584"]
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'running' ORDER BY rank
+  [17,"-1.7701355988e-6","<runs>: "]
+  [9,"-1.6123511905e-6",""]
+  [6,"-1.9414083498e-6","bcd, t, <runs>.."]
+  [21,"-1.9035906446e-6","<running>. three x.."]
+  [18,"-1.7100279228e-6","<running> t, one.."]
+  [20,"-1.7012757605e-6","été <running>. <running>.."]
+  [15,"-1.3756546580e-6","one two three"]
+  [7,"-1.9802010356e-6","..<runs>, <running>, on "]
+  [19,"-1.7253184713e-6","..<runs> one three.."]
+  [12,"-1.7764375220e-6","..One <running> one.."]
+  [22,"-1.9279359431e-6","t <runs>, on: "]
+  [2,"-1.0938919738e-6","one two three"]
+  [13,"-7.5452646240e-7","two one one.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH 'three AND (^ "two three one"*) AND running + "two three one" + été one * OR a : ab' ORDER BY rowid DESC
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH '"x-y" three' ORDER BY rank
+  [20,"été running. running on ab, ","été running. running.."]
+  [7,"running, twofold: one <three>. runs, running, on ","..one <three>. runs.."]
+  [21,"running. <three> <x-y>, two, running: ","..<three> <x-y>.."]
+  [17,"runs: ","runs: "]
+  [18,"running t, one. abc twofold t t One ","running t, one.."]
+SELECT rowid, highlight(t, 0, '<', '>'), highlight(t, 0, '<', '>') FROM t WHERE a MATCH 't' ORDER BY rowid DESC
+  [22,"<t> runs, on: ","<t> runs, on: "]
+  [19,"runs on two: a.b: ab. runs one three runs two <t>, ","runs on two: a.b: ab. runs one three runs two <t>, "]
+  [18,"running <t>, one. abc twofold <t> <t> One ","running <t>, one. abc twofold <t> <t> One "]
+  [6,"bcd, <t>, runs ab one one. running two bcd. ","bcd, <t>, runs ab one one. running two bcd. "]
+  [1,"<t>: on three <t>: One abc, twofold ","<t>: on three <t>: One abc, twofold "]
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t, 3.0, 0.5) FROM t WHERE a MATCH '(^ run)' ORDER BY rowid DESC
+  [21,"<running>. three x-y, two, running: ","-1.3958675986e+0"]
+  [19,"<runs> on two: a.b: ab. runs one three runs two t, ","-9.4047338447e-1"]
+  [18,"<running> t, one. abc twofold t t One ","-1.2188158049e+0"]
+  [17,"<runs>: ","-1.2292100016e+0"]
+  [7,"<running>, twofold: one three. runs, running, on ","-1.4819797658e+0"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 0, '<', '>') FROM t WHERE b MATCH 'NEAR(on abc*, 2)' ORDER BY rank, rowid DESC
+  [15,"one two three","one two three"]
+  [19,"runs on two..","runs on two: a.b: ab. runs one three runs two t, "]
+  [12,"one: three one..","one: three one ab: One running one two "]
+  [18,"running t, one..","running t, one. abc twofold t t One "]
+  [20,"été running. running..","été running. running on ab, "]
+  [17,"runs: ","runs: "]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 0, '<', '>') FROM t WHERE a MATCH '""*' ORDER BY rank
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '^"one two" AND NEAR(one NOT ^ two NOT two on' LIMIT 3
+  ! fts5: syntax error near "NOT"
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE b MATCH 'run OR ab' ORDER BY rank
+  [4,"..<ab> <ab>: One two two..","one two three"]
+  [13,"..on, <runs> three two. <ab>..","two one one.."]
+  [19,"..<ab> <runs> t two, abc..","runs on two.."]
+  [20,"..<ab>. two, <runs>, <runs>: One..","été running. running.."]
+  [18,"One <runs>, three bcd on..","running t, one.."]
+  [9,"<running> One t <runs> <runs>..",""]
+  [17,"t <runs>: on. <running>: x..","runs: "]
+  [15,"..abc <runs>. twofold bcd t..","one two three"]
+  [21,"..one, <runs> <running> two three..","running. three x.."]
+  [6,"..two <runs>: <running>, <running>: t. ","bcd, t, runs.."]
+  [2,"one <running>. ","one two three"]
+  [12,"twofold three on abc <runs> ","one: three one.."]
+== 7: fts5(a, b UNINDEXED, columnsize=0)
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'NEAR(t two, 6)'
+  [7,"abc One. <two> on runs <t> ","-2.7443271820e+0"]
+  [16,"One. <t> abc, One. été été <t> one <two> <t>. #648670364","-2.0827896793e+0"]
+  [18,"One. two, one abc: x-y: One one: one twofold ab. #3295203282","-2.6075682910e+0"]
+  [21,"<t> <two> <two> on ","-3.0689895856e+0"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE a MATCH 'two three OR ^ t on AND ^run t AND ^ "x-y"' ORDER BY rank
+  [10,"..<two>, <two>: <three>..","-1.6345914812e+0"]
+  [14,"one <two> <three>","-1.5951353799e+0"]
+  [30,"one <two> <three>","-1.5951353799e+0"]
+  [18,"..<two>. t: <three>..","-1.3842409829e+0"]
+  [16,"..<two>. <three> x..","-1.3019515088e+0"]
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'abc OR three' LIMIT 3
+  [5,"One, running two: five two ","One, running two: five two "]
+  [6,"running: running on twofold, x-y: two, One, ","running: running on twofold, x-y: two, One, "]
+  [7,"abc ab one, one runs twofold one. bcd one ab. #793428050","abc ab one, one runs twofold one. bcd one ab. #793428050"]
+SELECT rowid, rank, bm25(t) FROM t WHERE a MATCH 'abc NOT on run AND on+ab OR b : three + ab + été OR -a : (one*)'
+  [16,"-1.3637718299e+0","-1.3637718299e+0"]
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE b MATCH 'on + "one two"'
+SELECT rowid, rank, bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'NEAR(été + two four two) AND abc NOT two + on OR two one AND four OR running OR run' LIMIT 3
+  [6,"-3.2552685454e-1","-5.4111111328e-1"]
+  [9,"-5.8325372335e-1","-7.1655063771e-1"]
+  [10,"-4.0226246666e-1","-6.0506515068e-1"]
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH '"" + two' LIMIT 3
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 1, '', '', '~', 64) FROM t WHERE b MATCH 'été'
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'five' ORDER BY rank
+  [35,"..One <five> ","ab, x-y, running: One <five> "]
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'two + "a.b" t' ORDER BY rank
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'NEAR("x-y" abc, 4)'
+  [16,"One. t abc, One. été été t one two t. #4255256969","running twofold, one on runs: one two: "]
+  [18,"One. two, one <abc>: <x-y>: One one: one twofold #730864485","three t running two. été, two, t: running ab #800029469"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '"one two" AND NEAR(on* "two three one") OR "one two"' ORDER BY rank
+  [14,"<one>..","<one two> three"]
+  [30,"<one>..","<one two> three"]
+  [7,"..<One>..","abc <One. two> on runs t "]
+  [22,"..<one>..","one, <one two> one one, One: "]
+  [18,"<One>..","<One. two>, one abc: x-y: One one: one twofold #3272420896"]
+  [16,"..<one>..","One. t abc, One. été été t <one two> t. #372674792"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'été NOT NEAR("one two" été, 3) AND ^"two three one" AND ^run+"one two"* "x-y"' LIMIT 3
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '^"one two" two OR run NOT ^running OR three + abc AND "a.b"' LIMIT 3
+  [14,"-3.8454089576e+0","<one two> three"]
+  [18,"-1.4907326871e+0","<One. two>, one abc: x-y: One one: one twofold #778933445"]
+  [30,"-3.8454089576e+0","<one two> three"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH '(zz*)' ORDER BY rank, rowid DESC
+SELECT rowid, rank, highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'two' ORDER BY rank
+  [21,"-1.2088416313e+0","One. two one "]
+  [25,"-1.1820135533e+0","abc: twofold two two: three. one abc two x-y. t #3064040510"]
+  [10,"-1.1136806665e+0","ab running "]
+  [11,"-1.0127767135e+0","runs bcd "]
+  [14,"-1.0127767135e+0",null]
+  [30,"-1.0127767135e+0","abc: running "]
+  [7,"-8.3372226688e-1","abc ab one, one runs twofold one. bcd one ab. #793428050"]
+  [22,"-8.3372226688e-1","One: "]
+  [18,"-8.3091683863e-1","three t running two. été, two, t: running ab #800029469"]
+  [16,"-7.1839913925e-1","running twofold, one on runs: one two: "]
+SELECT rowid, bm25(t), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'three+on + on *' ORDER BY rank
+SELECT rowid, rank, snippet(t, -1, '<', '>', '..', 5) FROM t WHERE a MATCH '"a.b" *' LIMIT 3
+  [16,"-9.3756876204e-1","..one <a.b> running. été.."]
+  [18,"-6.5981584843e-1","..four: <a.b> été t.."]
+  [27,"-1.9815126966e+0","on <a.b>, One x.."]
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH '{b} : (two* one) t OR "x-y" AND ^ two OR on four'
+  ! fts5: syntax error near "t"
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH 'run' ORDER BY rank
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'run *'
+  [6,"..<running>..","..<running>.."]
+  [7,"..<runs>..","..<runs>.."]
+  [9,"<running>..","<running>.."]
+  [10,"<running>..","<running>.."]
+  [11,"<running>..","<running>.."]
+  [16,"..<running>..","..<running>.."]
+  [18,"..<runs>..","..<runs>.."]
+  [19,"<runs>..","<runs>.."]
+  [20,"<running>..","<running>.."]
+  [24,"..<running>..","..<running>.."]
+  [26,"..<running>..","..<running>.."]
+  [27,"..<runs> ","..<runs> "]
+  [31,"<running>..","<running>.."]
+  [32,"<running>..","<running>.."]
+  [35,"..<running>..","..<running>.."]
+  [36,"..<running>..","..<running>.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 0, '<', '>') FROM t WHERE b MATCH 'on' ORDER BY rank
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE a MATCH '^two* NOT five NOT NEAR(three one "") AND NEAR(abc "one two"+run + "two three one"*)' LIMIT 3
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'two NOT on + three+été'
+  [7,"..One. <two> on..","-1.2540476203e+0"]
+  [10,"..<two>, <two>: three..","-1.4349007636e+0"]
+  [11,"running, on, <two>: ","-1.3760218569e+0"]
+  [14,"one <two> three","-1.3760218569e+0"]
+  [16,"..one <two> t..","-1.1606325931e+0"]
+  [18,"..<two> one <two>..","-1.2519283202e+0"]
+  [21,"t <two> <two>..","-1.4851105224e+0"]
+  [22,"one, one <two>..","-1.2540476203e+0"]
+  [25,"<two> ","-1.4714339900e+0"]
+  [30,"one <two> three","-1.3760218569e+0"]
+SELECT rowid, highlight(t, 0, '<', '>'), rank FROM t WHERE t MATCH 'two' ORDER BY rowid DESC
+  [30,"one <two> three","-1.0127767135e+0"]
+  [25,"<two> ","-1.1820135533e+0"]
+  [22,"one, one <two> one one, One: ","-8.3372226688e-1"]
+  [21,"t <two> <two> on ","-1.2088416313e+0"]
+  [18,"One. <two>, one abc: x-y: One one: one twofold #1228211455","-8.3091683863e-1"]
+  [16,"One. t abc, One. été été t one <two> t. #2184648245","-7.1839913925e-1"]
+  [14,"one <two> three","-1.0127767135e+0"]
+  [11,"running, on, <two>: ","-1.0127767135e+0"]
+  [10,"running. <two>, <two>: three One on, ","-1.1136806665e+0"]
+  [7,"abc One. <two> on runs t ","-8.3372226688e-1"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t) FROM t WHERE b MATCH '(running *)'
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), rank FROM t WHERE t MATCH '^"" * "x-y"+run' LIMIT 3
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'two'
+  [7,"..<two>..","abc One. <two> on runs.."]
+  [10,"..<two>..","..<two>, <two>: three One on, "]
+  [11,"..<two>: ","running, on, <two>: "]
+  [14,"..<two>..","one <two> three"]
+  [16,"..<two>..","..été été t one <two>.."]
+  [18,"..<two>..","..<two> one <two> x-y "]
+  [21,"..<two>..","t <two> <two> on "]
+  [22,"..<two>..","one, one <two> one one.."]
+  [25,"<two> ","<two> "]
+  [30,"..<two>..","one <two> three"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t) FROM t WHERE b MATCH 'NEAR(one one, 1)' ORDER BY rank
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'running abc+one+run' ORDER BY rank
+== 8: fts4(a, b, tokenize=unicode61)
+SELECT rowid, hex(matchinfo(t, 'xyb')), offsets(t) FROM t WHERE b MATCH '"tw* three" NEAR/5 abc NEAR/1 abc ""' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'ysbx')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE b MATCH 'run two' ORDER BY rowid DESC
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'xyb')) FROM t WHERE b MATCH '"two three one" OR one* five AND run OR x-y ab* NOT "one two"' ORDER BY rowid
+  [5,"<ab>: <one> <x>-<y>. ","#2256376079"]
+  [16,"..<ab>. <x>..<x>-<y>..<one>. <One>..two, <five>..","#1896478009"]
+  [18,"..<abc>, four: <one>..<two> <three> <One>..","#3442789392"]
+  [19,"..three: <x>-<y>..twofold <ab> <one>..","#2762448630"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'l')) FROM t WHERE b MATCH 'on* NEAR/2 five' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH '""* NEAR ab* OR (^one été AND été)' LIMIT 3
+  [1,"#3759928267","#1572521446"]
+  [4,"#600158095","#3516271435"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH '""'
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'xyb')) FROM t WHERE b MATCH 'abc NEAR/2 two three' ORDER BY rowid
+  [16,"#2525464200","#2525464200"]
+  [18,"#1702674094","#1702674094"]
+  [21,"#2777949852","#2777949852"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'pcs')) FROM t WHERE a MATCH 'run' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t)) FROM t WHERE t MATCH '(run)' ORDER BY rowid DESC
+SELECT rowid, snippet(t), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'ab* OR run' ORDER BY rowid DESC
+  [22,"two, <b>ab<\/b> t: one one runs running: one, ","#955890177"]
+  [21,"x-y running. t, <b>abc<\/b> one. two. bcd One a.b #2892934422","#955890177"]
+  [19,"<b>...<\/b>one <b>abc<\/b> été: two, One. three #1461905501","#674374342"]
+  [18,"runs <b>abc<\/b>, four: one two three One running, ","#955890177"]
+  [16,"<b>...<\/b><b>abc<\/b> four: runs running two one t #1392361664","#2104234693"]
+  [15,"t, bcd <b>ab<\/b> ","#2252864444"]
+  [14,"one. One, running, running: <b>ab<\/b> t twofold, runs: <b>ab<\/b>. ","#2408142147"]
+  [12,"two <b>abc<\/b>, x-y two One one: two ","#955890177"]
+  [11,"one t. t <b>ab<\/b> One: one a.b one ","#955890177"]
+  [10,"<b>ab<\/b>, a.b running: running, on on two, été <b>abc<\/b> ","#50641205"]
+  [6,"five <b>ab<\/b>: running <b>abc<\/b> <b>ab<\/b>. on. runs. ","#71377760"]
+  [5,"<b>ab<\/b>: one x-y. ","#955890177"]
+  [4,"<b>...<\/b>été one one one, été runs running #1657595123","#955890177"]
+  [3,"two three t, on. <b>ab<\/b> one: two one: running #1726785191","#400326302"]
+  [1,"on été, <b>ab<\/b> two ","#955890177"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), offsets(t) FROM t WHERE b MATCH 'three*' LIMIT 3
+  [2,"01000000020000000000000001000000","1 0 8 5"]
+  [4,"01000000020000000000000001000000","1 0 70 5"]
+  [13,"01000000020000000000000001000000","1 0 19 5"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'three NEAR abc* NEAR/1 three* OR four on' ORDER BY rowid DESC
+  [19,"14000000080000000C000000","3D0000003B000000"]
+  [16,"14000000080000000C000000","0900000036000000"]
+  [4,"14000000080000000C000000","0100000011000000"]
+  [3,"14000000080000000C000000","2D00000000000000"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'five OR t NEAR/0 on' ORDER BY rowid DESC
+  [19,"#315143794","14000000080000000C000000"]
+  [16,"#461926580","14000000080000000C000000"]
+  [6,"#1735125304","14000000080000000C000000"]
+  [3,"#3458155061","14000000080000000C000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '"two three one" NEAR/5 "" AND on'
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'five'
+  [6,"0100000002000000010000000200000002000000000000000100000001000000","#3610174872"]
+  [16,"0100000002000000000000000200000002000000010000000100000001000000","#1997413300"]
+  [19,"0100000002000000010000000200000002000000000000000100000001000000","#3610174872"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'x-y NEAR ab* NOT two AND ^one AND abc OR t run' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE a MATCH '("two three one" été AND on OR "x-y" AND ab* OR été)' ORDER BY rowid DESC
+  [19,"#197252197","running two.."]
+  [10,"#2883624239",null]
+  [3,"#3704784317",""]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'pcx')) FROM t WHERE b MATCH '"two three one" NEAR on'
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t) FROM t WHERE a MATCH 'one*' LIMIT 3
+  [1,"on été..","<b>one<\/b> two three"]
+  [3,"","<b>...<\/b>ab <b>one<\/b>: two <b>one<\/b>: running #4266565241"]
+  [4,"running twofold..","<b>one<\/b>: "]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'pcs')) FROM t WHERE b MATCH 'été NEAR two AND "" "one two"' ORDER BY rowid DESC
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'one' ORDER BY rowid
+  [1,"on été..","14000000080000000C000000"]
+  [2,"..t. <one>..","14000000080000000C000000"]
+  [3,"","14000000080000000C000000"]
+  [4,"..<one> <one>..","14000000080000000C000000"]
+  [5,"ab: <one>..","14000000080000000C000000"]
+  [6,"<one> ","14000000080000000C000000"]
+  [11,"..<One>: <one>..","14000000080000000C000000"]
+  [12,"..<One> <one>..","14000000080000000C000000"]
+  [13,"<one> <one>..","14000000080000000C000000"]
+  [14,"ab <One>..","14000000080000000C000000"]
+  [15,"<one>. two..","14000000080000000C000000"]
+  [16,"..<one>. <One>..","14000000080000000C000000"]
+  [18,"..four: <one>..","14000000080000000C000000"]
+  [19,"..<one> <one>..","14000000080000000C000000"]
+  [21,"..abc <one>..","14000000080000000C000000"]
+  [22,"..<one> <one>..","14000000080000000C000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t)) FROM t WHERE t MATCH '"" ab abc OR "x-y" one AND zz NEAR/0 t' LIMIT 3
+SELECT rowid, snippet(t), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH '(five NEAR/0 "" NEAR/1 "" OR running*)' ORDER BY rowid DESC
+  [22,"two, ab t: one one runs <b>running<\/b>: one, ","0600000008000000"]
+  [21,"<b>...<\/b>three, runs one x-y. three, #940145463","0000000024000000"]
+  [19,"<b>...<\/b><b>running<\/b> two runs, one t, runs, #1091129119","3D0000003B000000"]
+  [18,"runs abc, four: one two three One <b>running<\/b>, ","0000000008000000"]
+  [16,"ab, twofold <b>running<\/b>. twofold on. #194362399","0900000036000000"]
+  [14,"one. One, <b>running<\/b>, <b>running<\/b>: ab t twofold, runs: ab. ","0900000004000000"]
+  [10,"ab, a.b <b>running<\/b>: <b>running<\/b>, on on two, été abc ","0A00000000000000"]
+  [6,"five ab: <b>running<\/b> abc ab. on. runs. ","0700000001000000"]
+  [4,"<b>running<\/b> twofold été one one one, été #1147406096","0100000011000000"]
+  [3,"<b>...<\/b>One. twofold: on: three runs. #2167404223","2D00000000000000"]
+  [2,"<b>running<\/b> three: runs, t. one: runs, two: ","0000000007000000"]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'on' ORDER BY rowid
+  [1,"0300000004000000","#4012728357"]
+  [3,"2D00000000000000","#3009379187"]
+  [4,"0100000011000000","#4012728357"]
+  [5,"0200000004000000","#397257653"]
+  [6,"0700000001000000","#397257653"]
+  [10,"0A00000000000000","#2169566407"]
+  [13,"0000000009000000","#4012728357"]
+  [16,"0900000036000000","#4157726175"]
+  [19,"3D0000003B000000","#1091017985"]
+  [22,"0600000008000000","#1171571670"]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'x-y NEAR/2 two NEAR/1 a:one OR (NEAR one)'
+  ! malformed MATCH expression: [x-y NEAR/2 two NEAR/1 a:one OR (NEAR one)]
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH 'été' ORDER BY rowid
+  [1,"#416380522","one two three"]
+  [4,"#2988900796","one: "]
+  [10,"#3102836806","..two, <été> abc "]
+  [16,"#2988900796","ab, twofold running.."]
+  [19,"#669149899","..three <été>: One.."]
+  [21,"#416380522",""]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'pcs')) FROM t WHERE a MATCH 'abc' ORDER BY rowid
+  [3,"0100000002000000030000000900000004000000000000000000000000000000","01000000020000000100000000000000"]
+  [6,"0100000002000000010000000900000004000000000000000000000000000000","01000000020000000100000000000000"]
+  [10,"0100000002000000010000000900000004000000000000000000000000000000","01000000020000000100000000000000"]
+  [19,"0100000002000000040000000900000004000000000000000000000000000000","01000000020000000100000000000000"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'l')) FROM t WHERE b MATCH 'three NOT x-y AND zz NEAR ""* OR été NEAR/5 three OR ab AND ""'
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'two*' LIMIT 3
+  [1,"one <two> three","14000000080000000C000000"]
+  [2,"","14000000080000000C000000"]
+  [3,"..<two> on: <two>..","14000000080000000C000000"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'four NEAR "one two"'
+  [18,"#742044239","#742044239"]
+== 9: fts5(a, tokenize='trigram')
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 1, '[', ']') FROM t WHERE a MATCH '(two AND run) AND NEAR(zz* t zz) zz' ORDER BY rank, rowid DESC
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'run' LIMIT 3
+  [8,"-1.3463143255e-6","bcd One, t <run>ning, t, "]
+  [11,"-1.6537585421e-6","one: two <run>s. <run>s, two. été on x-y, t on. #3710051440"]
+  [12,"-1.5934156379e-6","three: <run>ning: two. bcd. <run>s "]
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'NEAR(two two)' ORDER BY rank
+  [22,"-4.0447694374e-6","<two>.."]
+  [21,"-3.9225574066e-6","<two>.."]
+  [18,"-3.9058507061e-6","<two>.."]
+  [11,"-3.8543799772e-6","..<two>.."]
+  [24,"-3.8412698413e-6","<two>.."]
+  [16,"-3.8345837585e-6","..<two>.."]
+  [1,"-3.7985611511e-6","..<two>.."]
+  [5,"-3.7985611511e-6","..<two>.."]
+  [10,"-3.7985611511e-6","..<two>.."]
+  [25,"-3.7374517375e-6","..<two>.."]
+  [17,"-3.7316885120e-6","<two>.."]
+  [12,"-3.5093655589e-6","..<two>.."]
+  [13,"-3.3533487298e-6","..<two>.."]
+SELECT rowid, bm25(t, 3.0, 0.5), bm25(t) FROM t WHERE t MATCH '^running+"one two"' ORDER BY rank
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'NEAR("one two" t, 2) AND NEAR("a.b"+abc* "x-y"*) OR "a" : (^ on + one) one "one two"' ORDER BY rank
+  ! fts5: syntax error near "one"
+SELECT rowid, highlight(t, 1, '[', ']'), highlight(t, 1, '[', ']') FROM t WHERE a MATCH '"a" : one'
+  [1,"",""]
+  [3,"",""]
+  [5,"",""]
+  [8,"",""]
+  [10,"",""]
+  [11,"",""]
+  [13,"",""]
+  [14,"",""]
+  [16,"",""]
+  [17,"",""]
+  [19,"",""]
+  [20,"",""]
+  [22,"",""]
+  [24,"",""]
+  [25,"",""]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 1, '[', ']') FROM t WHERE t MATCH '(") OR "two three one"' ORDER BY rank
+  ! unterminated string
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'zz'
+SELECT rowid, bm25(t), rank FROM t WHERE t MATCH '(three) AND one OR ^ two' ORDER BY rank, rowid DESC
+  [18,"-1.7519879661e+0","-1.7519879661e+0"]
+  [24,"-1.2906051352e+0","-1.2906051352e+0"]
+  [21,"-1.1534237478e+0","-1.1534237478e+0"]
+  [17,"-6.5564755536e-1","-6.5564755536e-1"]
+  [22,"-5.1549253600e-1","-5.1549253600e-1"]
+  [10,"-2.9830508475e-6","-2.9830508475e-6"]
+  [5,"-2.9830508475e-6","-2.9830508475e-6"]
+  [1,"-2.9830508475e-6","-2.9830508475e-6"]
+  [14,"-2.7438617284e-6","-2.7438617284e-6"]
+  [16,"-2.5429131013e-6","-2.5429131013e-6"]
+  [25,"-2.1321585903e-6","-2.1321585903e-6"]
+  [11,"-1.9334792785e-6","-1.9334792785e-6"]
+SELECT rowid, rank, snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'one'
+  [1,"-1.4915254237e-6","<one>.."]
+  [3,"-1.8651252408e-6","..<one>.."]
+  [5,"-1.4915254237e-6","<one>.."]
+  [8,"-1.3463143255e-6","..<One>.."]
+  [10,"-1.4915254237e-6","<one>.."]
+  [11,"-1.3797035348e-6","<one>.."]
+  [13,"-1.4984520124e-6","<one>.."]
+  [14,"-1.5488000000e-6","..<One>.."]
+  [16,"-1.4279626291e-6","..<one>.."]
+  [17,"-1.6469587410e-6","..<one>.."]
+  [19,"-1.5934156379e-6","<one>.."]
+  [20,"-1.2490322581e-6","..<One>.."]
+  [22,"-7.7347183380e-7","..<one>.."]
+  [24,"-1.1747572816e-6","..<One>.."]
+  [25,"-1.0660792952e-6","<one>.."]
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'ab' ORDER BY rank, rowid DESC
+SELECT rowid, rank, snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH '"two three one"' LIMIT 3
+  [24,"-3.0719430402e+0","..hre.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH '^ab one' LIMIT 3
+  [1,"<one>..","<one>.."]
+  [3,"..<one>..","..<one>.."]
+  [5,"<one>..","<one>.."]
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH '(three AND ("x-y") AND ab)' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'on' ORDER BY rowid DESC
+SELECT rowid, bm25(t, 3.0, 0.5), bm25(t) FROM t WHERE t MATCH 'zz OR running OR one' ORDER BY rank
+  [21,"-1.8339607352e-1","-1.5711093899e-1"]
+  [8,"-1.6521885423e-1","-1.2247795452e-1"]
+  [20,"-1.5962836732e-1","-1.1362793458e-1"]
+  [12,"-1.5962661263e-1","-1.1362668555e-1"]
+  [24,"-1.5503811497e-1","-1.0687093362e-1"]
+  [17,"-1.5413385947e-1","-1.0558999385e-1"]
+  [11,"-1.5044719142e-1","-1.0052727160e-1"]
+  [25,"-1.4775444514e-1","-9.6984195268e-2"]
+  [22,"-1.2394320803e-1","-7.0364881585e-2"]
+  [16,"-1.1051516417e-1","-5.8300455638e-2"]
+  [3,"-2.0757684060e-6","-1.8651252408e-6"]
+  [19,"-1.9522689076e-6","-1.5934156379e-6"]
+  [14,"-1.9295681063e-6","-1.5488000000e-6"]
+  [13,"-1.9030144168e-6","-1.4984520124e-6"]
+  [1,"-1.8992805755e-6","-1.4915254237e-6"]
+  [5,"-1.8992805755e-6","-1.4915254237e-6"]
+  [10,"-1.8992805755e-6","-1.4915254237e-6"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), rank FROM t WHERE t MATCH '(^two+run two) t NOT (- {a} : abc)'
+  ! fts5: syntax error near "t"
+SELECT rowid, bm25(t, 3.0, 0.5), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'on "one two"' LIMIT 3
+  [1,"-1.6505467023e+0","-1.6505467023e+0"]
+  [5,"-1.6505467023e+0","-1.6505467023e+0"]
+  [10,"-1.6505467023e+0","-1.6505467023e+0"]
+SELECT rowid, bm25(t), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'b : three OR b : ("one two" + zz) AND abc* AND été'
+  ! no such column: b
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'NEAR(run* two t + five + ab, 6)'
+SELECT rowid, highlight(t, 1, '[', ']'), bm25(t) FROM t WHERE t MATCH 'three'
+  [1,"","-1.4915254237e-6"]
+  [5,"","-1.4915254237e-6"]
+  [10,"","-1.4915254237e-6"]
+  [11,"","-5.5377574371e-7"]
+  [12,"","-1.2490322581e-6"]
+  [14,"","-1.1950617284e-6"]
+  [16,"","-1.1149504722e-6"]
+  [17,"","-5.9679408138e-7"]
+  [22,"","-1.3624208304e-6"]
+  [24,"","-1.1747572816e-6"]
+  [25,"","-1.0660792952e-6"]
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'NEAR(one abc five, 4) OR run + "two three one" two' ORDER BY rank
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'NEAR(one two* on+two)'
+  [1,".. <two> ..",""]
+  [5,".. <two> ..",""]
+  [10,".. <two> ..",""]
+  [11,".. <two> ..",""]
+  [16,".. <two> ..",""]
+  [17,".. <two>...",""]
+  [22,".. <two>f..",""]
+  [24,".. <two> ..",""]
+SELECT rowid, highlight(t, 0, '<', '>'), rank FROM t WHERE t MATCH 'ab'
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'ab OR NEAR(three three, 0) OR three * three' ORDER BY rank
+  [1,"..<three>","..o <three>"]
+  [5,"..<three>","..o <three>"]
+  [10,"..<three>","..o <three>"]
+  [22,"..<three>..","..on <thre>.."]
+  [12,"<three>..","<three>: .."]
+  [14,"..<three>..",".. <three> .."]
+  [24,"..<three>..",".. <three> .."]
+  [16,"..<three>..","..One <thr>.."]
+  [25,"..<three>..",".. <three>:.."]
+  [17,"..<three>..",".. <three> .."]
+  [11,"..<three>..","..t, <thre>.."]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH '- {a} : (^ run) OR NEAR(five three *, 3)' ORDER BY rank
+SELECT rowid, bm25(t), rank FROM t WHERE t MATCH '^two + on' ORDER BY rank
+  [18,"-1.7519879661e+0","-1.7519879661e+0"]
+  [24,"-1.2906027857e+0","-1.2906027857e+0"]
+  [21,"-1.1534237478e+0","-1.1534237478e+0"]
+  [17,"-6.5564531161e-1","-6.5564531161e-1"]
+  [22,"-5.1549040011e-1","-5.1549040011e-1"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '-a : (^ abc* zz *) OR (three) NOT NEAR(ab+four on ab, 5)'
+  [1,"..o <three>","..o <three>"]
+  [5,"..o <three>","..o <three>"]
+  [10,"..o <three>","..o <three>"]
+  [11,"..t, <thre>..","..t, <thre>.."]
+  [12,"<three>: ..","<three>: .."]
+  [14,".. <three> ..",".. <three> .."]
+  [16,"..One <thr>..","..One <thr>.."]
+  [17,".. <three> ..",".. <three> .."]
+  [22,"..on <thre>..","..on <thre>.."]
+  [24,".. <three> ..",".. <three> .."]
+  [25,".. <three>:..",".. <three>:.."]
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 't *' ORDER BY rowid DESC
+SELECT rowid, bm25(t, 3.0, 0.5), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'zz' ORDER BY rank, rowid DESC
+== 11: fts4(a, b, c, prefix="1,2")
+SELECT rowid, hex(matchinfo(t, 'na')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH 'run "^one two"' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'ysbx')) FROM t WHERE b MATCH 'ab' ORDER BY rowid DESC
+  [37,"#3137132782","#2279366311"]
+  [34,"#3137132782","#2279366311"]
+  [33,"#269645856","#2211559898"]
+  [32,"#269645856","#2211559898"]
+  [28,"#269645856","#2211559898"]
+  [27,"#269645856","#2211559898"]
+  [26,"#269645856","#2211559898"]
+  [25,"#3137132782","#2279366311"]
+  [17,"#269645856","#2211559898"]
+  [11,"#3137132782","#2279366311"]
+  [10,"#269645856","#2211559898"]
+  [6,"#269645856","#2211559898"]
+  [4,"#269645856","#2211559898"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'a:"one"'
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'pcx')) FROM t WHERE a MATCH '(one) NEAR two OR on NOT x-y' ORDER BY rowid
+  [2,"#1075642065","#1075642065"]
+  [3,"#2623921329","#2623921329"]
+  [4,"#2300338532","#2300338532"]
+  [10,"#1034960644","#1034960644"]
+  [14,"#3166544505","#3166544505"]
+  [17,"#2170173073","#2170173073"]
+  [19,"#1075642065","#1075642065"]
+  [20,"#1075642065","#1075642065"]
+  [25,"#3095110195","#3095110195"]
+  [26,"#1401728564","#1401728564"]
+  [34,"#1803075170","#1803075170"]
+  [37,"#2597265603","#2597265603"]
+SELECT rowid, hex(matchinfo(t)), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH '"^one two" NEAR/5 "x-y"'
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'three NEAR/2 ^one* "" AND "two three one"' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t) FROM t WHERE b MATCH 'x-y NEAR/0 "two three one" one'
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'on' ORDER BY rowid DESC
+  [37,"..abc. <on>: three..","..<on> runs, three runs <on>.."]
+  [36,"t running, twofold..","..runs runs. <on>. one two.."]
+  [35,"abc x-y..","<on> four, <on> three: t.."]
+  [34,"t, <on> one..","t, <on> one running, one.."]
+  [31,"one x-y..","..two: one, bcd <on> one "]
+  [29,"running: <on> twofold..","..running. abc <on>, <on> t.."]
+  [28,"été bcd running..","<on> t, ab <on> twofold.."]
+  [27,"..two <on> t..","..three: two <on> t abc.."]
+  [26,"..One: <on> abc..","..<on> abc one, three, <on>.."]
+  [25,"..<on> One <on>..","..three <on>: running: twofold <on>.."]
+  [24,"..running, <on>, <on>..","..twofold: running, <on>, <on> three.."]
+  [23,"three: ","..one. <on> runs runs <on>.."]
+  [22,"été twofold two..","..one three <on>, <on>. runs.."]
+  [21,"<on> abc t..","<on> abc t three three.."]
+  [20,"one two three","<on> one bcd three. five.."]
+  [18,"one, t. one..","one, <on>, three twofold one.."]
+  [17,"..runs: <on>, <on>..","..runs runs: <on>, <on> bcd.."]
+  [13,"abc: one. t..","running <on> three <on> one.."]
+  [12,"two, three: ","five <on>. bcd, "]
+  [11,"..runs, <on> One..","..three <on>. one, <on> one.."]
+  [10,"..two <on>. <on>..","..two <on>. <on> one <on>.."]
+  [7,"<on>. three two..","<on>. three two abc "]
+  [6,"..three: <on>: two ","..abc <on>, <on>: runs: <on> "]
+  [4,"..<on> one, <on>..","..y. <on> one, <on> two.."]
+  [3,"..runs <on> <on>..","..été runs <on> <on> bcd "]
+  [2,"one two three","..runs twofold. <on>. one two: "]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), offsets(t) FROM t WHERE t MATCH '(one AND)'
+  ! malformed MATCH expression: [(one AND)]
+SELECT rowid, offsets(t), hex(matchinfo(t, 'pcx')) FROM t WHERE a MATCH 'one AND x-y AND on t' LIMIT 3
+  [4,"0 1 0 1 0 2 2 1 0 3 5 2 0 0 8 3 0 3 13 2 0 0 21 3 0 0 30 3 0 4 34 1","#3097201973"]
+  [17,"0 4 4 1 0 3 17 2 0 3 21 2 0 1 28 1 0 2 30 1 0 0 #1422592432","#1207423778"]
+  [25,"0 1 0 1 0 2 2 1 0 3 21 2 0 3 42 2 0 0 45 3 0 4 55 #119200090","#3441313973"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE b MATCH 'three été NOT zz NEAR/5 three AND run NEAR zz OR ab AND zz'
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t)) FROM t WHERE a MATCH '"^one two"* NOT ^one NOT on OR abc two run' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'on NEAR/2 zz* OR three' ORDER BY rowid DESC
+  [37,"0300000003000000010000000000000001000000","#3003441672"]
+  [36,"0300000003000000000000000000000001000000","#3719699110"]
+  [35,"0300000003000000000000000100000001000000","#544959787"]
+  [34,"0300000003000000000000000000000001000000","#2538727067"]
+  [33,"0300000003000000000000000100000000000000","#2958161831"]
+  [32,"0300000003000000000000000100000001000000","#544959787"]
+  [30,"0300000003000000000000000100000000000000","#2958161831"]
+  [29,"0300000003000000010000000000000001000000","#312046156"]
+  [28,"0300000003000000000000000000000001000000","#3117655097"]
+  [27,"0300000003000000010000000100000001000000","#2625101085"]
+  [26,"0300000003000000010000000000000001000000","#1008414958"]
+  [25,"0300000003000000010000000100000000000000","#2906274994"]
+  [24,"0300000003000000010000000100000000000000","#207439761"]
+  [23,"0300000003000000010000000000000001000000","#312046156"]
+  [22,"0300000003000000000000000000000001000000","#1727766654"]
+  [21,"0300000003000000010000000000000001000000","#727537325"]
+  [20,"0300000003000000010000000100000000000000","#454762962"]
+  [19,"0300000003000000010000000000000001000000","#1008414958"]
+  [18,"0300000003000000000000000000000001000000","#2538727067"]
+  [17,"0300000003000000010000000100000000000000","#454762962"]
+  [14,"0300000003000000000000000100000000000000","#2958161831"]
+  [13,"0300000003000000000000000000000001000000","#2538727067"]
+  [12,"0300000003000000010000000000000001000000","#1008414958"]
+  [11,"0300000003000000000000000100000000000000","#1944889585"]
+  [10,"0300000003000000010000000000000000000000","#2888936034"]
+  [7,"0300000003000000010000000000000001000000","#1008414958"]
+  [6,"0300000003000000010000000100000000000000","#3111702831"]
+  [4,"0300000003000000000000000000000001000000","#3117655097"]
+  [3,"0300000003000000000000000000000001000000","#3117655097"]
+  [2,"0300000003000000010000000000000000000000","#2888936034"]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'l')) FROM t WHERE a MATCH 'running'
+  [3,"#645352150","0C0000000100000018000000"]
+  [6,"#645352150","060000002400000006000000"]
+  [14,"#2471243695","060000000200000000000000"]
+  [17,"#2471243695","260000000900000001000000"]
+  [18,"#645352150","060000000500000009000000"]
+  [21,"#2471243695","0C0000000100000004000000"]
+  [22,"#645352150","060000000000000031000000"]
+  [24,"#2471243695","080000000500000008000000"]
+  [25,"#4168236532","3E0000003700000000000000"]
+  [26,"#2471243695","110000000300000008000000"]
+  [28,"#645352150","05000000090000003A000000"]
+  [29,"#2471243695","07000000000000003D000000"]
+  [34,"#645352150","0B000000090000000A000000"]
+  [36,"#645352150","060000000000000025000000"]
+  [37,"#645352150","230000000C00000003000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 't' LIMIT 3
+  [3,"..running <t>, one..","#1345524381"]
+  [4,"..abc one <t>: ","#3181756788"]
+  [10,"One two on..","#293152417"]
+SELECT rowid, snippet(t), snippet(t) FROM t WHERE t MATCH 'a:"one" NEAR/0 ab'
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'na')) FROM t WHERE a MATCH 'ab on' LIMIT 3
+  [11,"#1758000541","200000000A000000090000000E000000"]
+  [21,"#3723727076","200000000A000000090000000E000000"]
+  [25,"#3553247224","200000000A000000090000000E000000"]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'two' LIMIT 3
+  [2,"#101537505","#2631971923"]
+  [3,"#101537505","#2631971923"]
+  [4,"#2195885677","#1964077698"]
+SELECT rowid, offsets(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'three OR (zz one) AND ab'
+  [2,"0 2 0 3 0 0 8 5 1 2 5 3 1 2 10 3 1 2 33 3 2 3 27 2","#683090379"]
+  [3,"0 2 21 3 2 2 0 3 2 3 12 2 2 2 15 3 2 2 20 3 2 0 #3975864349","#3237295979"]
+  [4,"0 2 8 3 0 2 21 3 0 2 30 3 1 3 9 2 2 2 0 3 2 2 25 #109475442","#3830887098"]
+  [6,"0 0 13 5 1 2 10 3 1 2 45 3 1 0 83 5 1 3 93 2 1 0 #815381719","#2795438364"]
+  [7,"0 0 4 5 2 2 4 3 2 0 13 5 2 2 46 3","#2559792664"]
+  [10,"0 2 0 3 0 2 15 3 0 0 23 5 0 2 30 3 0 2 35 3 1 2 0 #2834846225","#2793261404"]
+  [11,"0 2 0 3 0 3 4 2 0 2 17 3 1 0 0 5 1 2 10 3 1 2 22 #1936774366","#3356566572"]
+  [12,"0 0 5 5 2 0 7 5 2 2 27 3","#842355948"]
+  [13,"0 2 5 3 1 2 0 3 1 2 14 3 2 0 11 5 2 2 20 3 2 2 39 3","#2746577847"]
+  [14,"0 2 14 3 1 0 4 5","#2800333562"]
+  [17,"0 0 36 5 0 2 43 3 0 2 47 3 0 2 52 3 0 2 78 3 0 2 #2509806682","#494088942"]
+  [18,"0 2 0 3 0 2 8 3 0 3 23 2 1 2 5 3 1 2 24 3 2 2 0 3 #1311293410","#2913673123"]
+  [19,"0 2 0 3 0 0 8 5 1 2 7 3 1 2 27 3 1 2 38 3 2 0 13 5","#2116729314"]
+  [20,"0 2 0 3 0 0 8 5 1 2 3 3 1 0 11 5 1 2 23 3 2 2 10 3","#1628543448"]
+  [21,"0 0 9 5 0 0 15 5 0 2 21 3 0 3 31 2 2 0 9 5","#2900277573"]
+  [22,"2 0 0 5 2 2 7 3 2 2 32 3 2 0 41 5 2 3 49 2 2 2 56 #3139742999","#1165116125"]
+  [23,"0 0 0 5 2 2 0 3 2 0 33 5 2 2 39 3 2 0 65 5 2 2 72 #2978565805","#1865483133"]
+  [24,"0 0 0 5 0 0 31 5 0 2 38 3 1 0 22 5 2 2 0 3 2 3 16 2 2 2 20 3 2 2 24 3","#2939059989"]
+  [25,"0 0 15 5 0 2 45 3 0 0 49 5 0 0 61 5 0 3 72 2 0 0 #503864164","#508793742"]
+  [26,"0 2 12 3 0 2 26 3 0 2 42 3 0 2 54 3 0 0 59 5 0 2 #3514249007","#2905869176"]
+  [27,"0 0 11 5 0 0 18 5 1 3 0 2 1 2 8 3 1 2 19 3 1 2 75 #3382079168","#1336571562"]
+  [28,"0 3 22 2 1 3 6 2 1 2 25 3 2 2 12 3 2 0 37 5 2 0 #4253936142","#3615318380"]
+  [29,"0 0 20 5 2 2 0 3 2 2 22 3 2 2 26 3 2 2 54 3 2 2 #2529679591","#2338859840"]
+  [30,"1 0 9 5","#2683337243"]
+  [32,"1 3 0 2 1 0 3 5 2 0 0 5","#874519250"]
+  [33,"1 0 4 5 1 3 34 2","#4136202622"]
+  [34,"0 2 6 3 0 2 19 3 1 2 0 3 1 2 8 3 1 2 26 3 1 3 38 #916049284","#2555734083"]
+  [35,"1 0 0 5 1 2 6 3 2 0 12 5","#937117689"]
+  [36,"0 2 24 3 2 0 13 5 2 0 27 5 2 2 33 3 2 2 57 3 2 2 #495387953","#190742590"]
+  [37,"0 2 0 3 0 0 22 5 0 2 29 3 0 3 34 2 0 0 46 5 0 2 #1794370392","#3503268563"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE b MATCH 'x-y' ORDER BY rowid DESC
+  [35,"0200000003000000000000000200000000000000","abc x-y.."]
+  [25,"0200000003000000000000000200000000000000","x-y runs.."]
+  [17,"0200000003000000000000000200000000000000","abc t runs.."]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'run NEAR/0 four four'
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE a MATCH 'ab'
+  [11,"one <ab>. runs..","one <ab>. runs, on One.."]
+  [18,"..running, t <ab> ","..t. one running, t <ab> "]
+  [21,"..t: <ab>, running..","..on t: <ab>, running. twofold.."]
+  [25,"..abc, <ab> runs..","..three abc, <ab> runs. two.."]
+  [28,"..running, t, <ab>: ","été bcd running, t, <ab>: "]
+  [37,"..one, <ab> abc..","..three, one, <ab> abc. on.."]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'x-y AND "one two" OR one* abc AND five'
+  [4,"<x>-<y>..<One>, <abc>..<One> <two>..","#986417415"]
+  [6,"<x>-<y>..<One> <two>..<One> <abc>..","#2639194585"]
+  [7,"..<one>. <two>..<x>-<y>..two <abc> ","#2817906696"]
+  [17,"..<x>-<y>..<five> <abc>..<one> <One>..","#3541532151"]
+  [22,"..<abc> <one>: <two>..two <x>-<y>, ","#2315509168"]
+  [23,"..<One> <two>..<x>-<y>..running, <abc>..","#951565078"]
+  [25,"<x>-<y>..<One> <abc>..<one> <two>..","#4222318111"]
+  [34,"..<One> <x>-<y>..<one> <two> <one>..","#4100555282"]
+  [36,"twofold: <x>-<y>..three <one> <two>..","#326014254"]
+SELECT rowid, offsets(t), offsets(t) FROM t WHERE b MATCH 'two' LIMIT 3
+  [2,"1 0 37 3","1 0 37 3"]
+  [3,"1 0 0 3","1 0 0 3"]
+  [6,"1 0 70 3 1 0 106 3","1 0 70 3 1 0 106 3"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'running' ORDER BY rowid DESC
+  [37,"#3976641948","#129667619"]
+  [36,"#1502837569","#954095360"]
+  [34,"#3114426519","#2630449399"]
+  [33,"#2297763715","#3716369611"]
+  [32,"#708288464","#2483204309"]
+  [31,"#708288464","#2483204309"]
+  [30,"#2365124862","#1711821156"]
+  [29,"#508493778","#1613709315"]
+  [28,"#1966990941","#3574867322"]
+  [27,"#2297763715","#3716369611"]
+  [26,"#3604782693","#2457403425"]
+  [25,"#1852755078","#4133987425"]
+  [24,"#2188919662","#151710453"]
+  [23,"#1012978014","#3806824936"]
+  [22,"#1502837569","#954095360"]
+  [21,"#1880355147","#1618207120"]
+  [19,"#3696347784","#1190176287"]
+  [18,"#3909835489","#3157364620"]
+  [17,"#2188919662","#151710453"]
+  [16,"#2365124862","#1711821156"]
+  [14,"#1880355147","#1618207120"]
+  [13,"#1012978014","#3806824936"]
+  [12,"#708288464","#2483204309"]
+  [11,"#2266522415","#2736154398"]
+  [10,"#2365124862","#1711821156"]
+  [7,"#708288464","#2483204309"]
+  [6,"#3126410684","#4121981842"]
+  [4,"#4016620573","#4247198243"]
+  [3,"#1415463227","#2746072532"]
+  [2,"#708288464","#2483204309"]
+SELECT rowid, hex(matchinfo(t)), offsets(t) FROM t WHERE a MATCH 'two NOT t AND ab AND abc a:one ab*'
+SELECT rowid, hex(matchinfo(t, 'ysbx')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'c:t AND (three) AND ""* NEAR/5 zz* OR (ab)'
+  [2,"#3414151927","one two <three>..on: running <ab>. "]
+  [3,"#918373086","..<three>: <three>: on: runs: <ab>.."]
+  [4,"#2789398570","..one: <three> <t>..running. <ab> été "]
+  [6,"#3387048763","..running <three>. on <ab> <three>.."]
+  [10,"#646631878","..on. <three>..One <ab>..one <t>.."]
+  [11,"#2970709824","..t. two <ab>, <three> on.."]
+  [16,"#1765430206","<ab>, One, one one One, "]
+  [17,"#145818853","..t: <ab> t. <three>. x.."]
+  [18,"#3034619351","..running, t <ab> ..on, <three> twofold.."]
+  [21,"#4111725393","..<three> one on t: <ab>.."]
+  [22,"#3470552125","..two <three> <ab> <t> <three>.."]
+  [23,"#609979032","..<t>. two <three>..on: <ab> runs.."]
+  [24,"#97390436","..twofold, <t> <ab>..<three> twofold: running.."]
+  [25,"#1444028290","..<ab> One: t: <three> <three>.."]
+  [26,"#2250704237","..one, <three>, on..<ab> two running "]
+  [27,"#1255748778","..y <three>: <three>..<ab>. abc One.."]
+  [28,"#2090101558","..on. <t> <three>..running, t, <ab>: "]
+  [29,"#1973983740","..<three> <three>..one, <t>..on. <ab>.."]
+  [32,"#2308336678","<ab> <three>. "]
+  [33,"#2868151724","..<three> four, running, running: <ab> "]
+  [34,"#405276804","..<three> two bcd <t>, <ab>.."]
+  [36,"#1063415277","..<t> twofold <ab>..<three> running <three>.."]
+  [37,"#1196131490","..twofold: <three>, one, <ab> abc.."]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE b MATCH 't NEAR "^one two"' LIMIT 3
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'one zz* AND "tw* three" AND three OR abc AND abc "one two" AND one AND run NOT three' LIMIT 3
+SELECT rowid, offsets(t), hex(matchinfo(t)) FROM t WHERE t MATCH '^one' ORDER BY rowid DESC
+  [37,"0 0 0 3","#1537771562"]
+  [34,"1 0 0 3","#3907542439"]
+  [31,"0 0 0 3","#1537771562"]
+  [29,"2 0 0 3","#451066902"]
+  [24,"2 0 0 3","#451066902"]
+  [23,"2 0 0 3","#451066902"]
+  [20,"0 0 0 3","#1537771562"]
+  [19,"0 0 0 3","#1537771562"]
+  [18,"0 0 0 3 2 0 0 3","#3235603198"]
+  [13,"1 0 0 3","#3907542439"]
+  [11,"0 0 0 3","#1537771562"]
+  [10,"0 0 0 3 1 0 0 3","#852591439"]
+  [6,"2 0 0 3","#451066902"]
+  [4,"2 0 0 3","#451066902"]
+  [3,"2 0 0 3","#451066902"]
+  [2,"0 0 0 3","#1537771562"]
+== 12: fts4(a, b, tokenize=unicode61)
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'run' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t)) FROM t WHERE a MATCH '( OR été'
+  ! malformed MATCH expression: [( OR été]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH 'three OR abc OR run AND three ab' ORDER BY rowid
+  [1,"..x-y, <three> ..twofold: <abc> x..","..x-y, <three> ..twofold: <abc> x.."]
+  [3,"..one <three> running..","..one <three> running.."]
+  [5,"..<three> <ab>. <three>..y <abc> one..","..<three> <ab>. <three>..y <abc> one.."]
+  [6,"<three>: two. runs, ","<three>: two. runs, "]
+  [7,"<ab> running <three>..","<ab> running <three>.."]
+  [8,"..<three>: <three> <abc>..two, <three>: <ab>..","..<three>: <three> <abc>..two, <three>: <ab>.."]
+  [9,"..runs. <three>: twofold ","..runs. <three>: twofold "]
+  [10,"one two <three>","one two <three>"]
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t)) FROM t WHERE t MATCH 'two OR "tw* three" OR t NOT on ^one*' ORDER BY rowid DESC
+  [10,"#2740843065","#2998949592"]
+  [9,"#2379158596","#1652674468"]
+  [8,"#2812811676","#297850256"]
+  [7,"#4063184098","#2851773068"]
+  [6,"#1780216716","#3045444749"]
+  [5,"#3965774771","#3988845836"]
+  [3,"#3614917025","#342205260"]
+  [1,"#2323533714","#337342328"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH '"x-y"'
+  [1,"..twofold: abc <x>-<y>, three ","..<x>-<y>.."]
+  [5,"..three. two <x>-<y> abc..",null]
+  [7,"..one. abc <x>-<y> t..","..<x>-<y>.."]
+  [8,"..running abc: <x>-<y>: running..","..<x>-<y> "]
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE a MATCH 'one' ORDER BY rowid DESC
+  [10,"01000000020000000100000000000000","<one> two three"]
+  [9,"01000000020000000100000000000000","<One>: two: runs. three: twofold "]
+  [8,"01000000020000000100000000000000","..<one>: <one>. twofold. three <one>.."]
+  [7,"01000000020000000100000000000000","..été: running. bcd runs <One>. "]
+  [5,"01000000020000000100000000000000","..b <one>, <One>, <one> two.."]
+  [3,"01000000020000000100000000000000","t. <one> three running t.."]
+  [1,"01000000020000000100000000000000","<One> on été two, runs.."]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'two* OR three "one two"' ORDER BY rowid
+  [1,"#3673058934","#1269082744"]
+  [3,"#3239528402","#525770650"]
+  [5,"#1967270753","#1842371903"]
+  [6,"#1907150708","#2383675118"]
+  [7,"#1962249071","#1927099202"]
+  [8,"#4148062138","#906127354"]
+  [9,"#3222413583","#583142984"]
+  [10,"#416662545","#2647826440"]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'zz' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t)) FROM t WHERE b MATCH 'zz NEAR/0 zz two' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE a MATCH 'x-y NEAR/0 running NEAR/1 run' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH '"two three one" "^one two"'
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'ysbx')) FROM t WHERE a MATCH 'two run abc t'
+SELECT rowid, hex(matchinfo(t, 'l')), offsets(t) FROM t WHERE a MATCH '(on)' LIMIT 3
+  [1,"0A00000038000000","0 0 4 2"]
+  [5,"3100000000000000","0 0 91 2 0 0 120 2 0 0 214 2"]
+  [8,"360000000A000000","0 0 49 2 0 0 115 2 0 0 142 2"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'pcs')) FROM t WHERE a MATCH 'three*' ORDER BY rowid DESC
+  [10,"one two <three>","01000000020000000100000000000000"]
+  [9,"One: two: runs. <three>: twofold ","01000000020000000100000000000000"]
+  [8,"..two. <three>. <three>: two, <three>..","01000000020000000100000000000000"]
+  [7,"ab running <three> <three> été..","01000000020000000100000000000000"]
+  [6,"<three>: two. runs, ","01000000020000000100000000000000"]
+  [5,"..One <three> ab. <three>. two..","01000000020000000100000000000000"]
+  [3,"t. one <three> running t..","01000000020000000100000000000000"]
+  [1,"..twofold: abc x-y, <three> ","01000000020000000100000000000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'four NEAR/5 running two' ORDER BY rowid
+  [10,"one <two> three","#557481135"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'x-y NEAR/5 one*' LIMIT 3
+  [1,"0A0000000E0000000C000000","0A00000038000000"]
+  [5,"0A0000000E0000000C000000","3100000000000000"]
+  [7,"0A0000000E0000000C000000","0900000020000000"]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'na')) FROM t WHERE a MATCH 'three AND on OR run NOT t' ORDER BY rowid
+  [1,"#511334711","0A0000000E0000000C000000"]
+  [5,"#1627121983","0A0000000E0000000C000000"]
+  [8,"#301910693","0A0000000E0000000C000000"]
+SELECT rowid, offsets(t), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '(running)' ORDER BY rowid DESC
+  [10,"1 0 18 7","one two three"]
+  [9,"1 0 0 7","One: two: runs.."]
+  [8,"0 0 65 7 0 0 88 7 0 0 106 7 0 0 118 7 0 0 163 7 0 0 230 7 0 0 243 7","..<running>, on <running>.."]
+  [7,"0 0 3 7 0 0 30 7 1 0 9 7 1 0 100 7 1 0 135 7 1 0 148 7","ab <running> three.."]
+  [5,"0 0 128 7 0 0 159 7 0 0 205 7","..two <running> twofold.."]
+  [3,"0 0 13 7 1 0 23 7","..three <running> t.."]
+  [2,"1 0 3 7",""]
+  [1,"1 0 9 7 1 0 18 7 1 0 27 7 1 0 39 7 1 0 244 7","One on été.."]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'xyb')) FROM t WHERE b MATCH '"x-y" OR four' ORDER BY rowid DESC
+  [10,"<four> runs ab, a.b..","#3246425341"]
+  [8,"..ab. bcd two <x>-<y> ","#2614644126"]
+  [7,"..one. abc <x>-<y> t..","#2614644126"]
+  [2,"t: running t <four> ","#3246425341"]
+  [1,"..abc three <x>-<y> t..","#3553556048"]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'three AND x-y OR two NEAR/2 "x-y" AND one AND running AND ("x-y" "^one two" three)'
+  [1,"<b>...<\/b><b>two<\/b>. runs, t, <b>x<\/b>-<b>y<\/b> #3419078763","0A000000020000000200000003000000"]
+  [5,"<b>...<\/b>twofold <b>One<\/b> <b>three<\/b> ab. #3443889740","0A000000020000000200000000000000"]
+  [7,"<b>...<\/b><b>two<\/b>: ab <b>one<\/b> t. on bcd: #1311848219","0A000000020000000100000002000000"]
+  [8,"<b>...<\/b><b>x<\/b>-<b>y<\/b>: <b>running<\/b>, on #3081414221","0A000000020000000200000002000000"]
+SELECT rowid, hex(matchinfo(t)), snippet(t) FROM t WHERE t MATCH 'one* NEAR/0 été NEAR/1 abc NOT abc'
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'on' LIMIT 3
+  [1,"One <on> été..","0100000002000000010000000700000003000000030000000800000004000000"]
+  [5,"..two <on> ab..","0100000002000000030000000700000003000000000000000800000004000000"]
+  [7,"ab running three..","0100000002000000000000000700000003000000030000000800000004000000"]
+SELECT rowid, snippet(t), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'ab NEAR/5 été' ORDER BY rowid
+  [1,"<b>...<\/b>three x-y t, <b>été<\/b>, runs. a.b: #888373054","..<été>, twofold two One <ab>.."]
+  [7,"<b>ab<\/b> running three three <b>été<\/b>: running. bcd runs One. ","<ab> running three three <été>.."]
+  [8,"<b>...<\/b>One two. three. three: two, three: #865386596","..three: <ab>: on three: <été>.."]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'xyb')) FROM t WHERE a MATCH 'five NEAR one* NEAR/1 two* OR "x-y" OR "" OR (t) OR t NOT four NOT "one two"*' ORDER BY rowid DESC
+  [8,"360000000A000000","#2450947235"]
+  [5,"3100000000000000","#1952699701"]
+  [3,"0900000007000000","#1481011776"]
+  [1,"0A00000038000000","#985912789"]
+SELECT rowid, hex(matchinfo(t)), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE b MATCH 'on'
+  [1,"0100000002000000000000000000000000000000030000000800000004000000","..two été <on> bcd. été.."]
+  [7,"0100000002000000000000000000000000000000030000000800000004000000","..runs one <on> two: ab.."]
+  [8,"0100000002000000000000000000000000000000010000000800000004000000","<on> bcd two: twofold, two.."]
+  [9,"0100000002000000000000000000000000000000010000000800000004000000","..one, bcd, one, runs <on> "]
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'abc'
+  [1,"#1749710743","01000000020000000100000001000000"]
+  [3,"#629227465","01000000020000000000000001000000"]
+  [5,"#794277427","01000000020000000100000000000000"]
+  [7,"#2406959135","01000000020000000000000001000000"]
+  [8,"#2915294795","01000000020000000100000000000000"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH '"^one two" NEAR/0 five* NEAR/1 one'
+SELECT rowid, hex(matchinfo(t, 'l')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH 'été t' ORDER BY rowid DESC
+  [8,"360000000A000000","on bcd.."]
+  [7,"0900000020000000","..<t>..<été>.."]
+  [5,"3100000000000000",null]
+  [1,"0A00000038000000","..<t>, <été>.."]
+SELECT rowid, hex(matchinfo(t, 'pcs')), offsets(t) FROM t WHERE t MATCH 'zz on'
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH 'run three' ORDER BY rowid DESC
+== 13: fts4(a, b, tokenize=unicode61)
+SELECT rowid, hex(matchinfo(t, 'l')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'zz* AND one*' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 'four AND (ab NEAR "^one two"*)' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE b MATCH '"two three one" NEAR/2 one NEAR/1 t'
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t) FROM t WHERE a MATCH 't'
+  [3,"runs, runs..","<b>...<\/b>twofold. running: twofold, twofold, #3317857150"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'ab OR abc' ORDER BY rowid DESC
+  [3,"#3298568987","2500000011000000"]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'one NEAR/5 on OR on OR "one two"'
+  [2,"<b>one<\/b> t: <b>on<\/b> ","040000000D00000009000000"]
+  [3,"<b>...<\/b>running. One. t, running runs. twofold #2346030895","040000000D00000009000000"]
+  [5,"<b>on<\/b>: three: <b>one<\/b>: <b>two<\/b>. runs #2343941521","040000000D00000009000000"]
+SELECT rowid, snippet(t), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH '"^one two"' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'l')) FROM t WHERE b MATCH 't AND run NEAR/5 ^one NOT " NOT ab AND three* three*' ORDER BY rowid
+  ! malformed MATCH expression: [t AND run NEAR/5 ^one NOT " NOT ab AND three* three*]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'run on AND run "one two" five'
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'one on AND zz* AND "" NEAR/5 on NEAR/1 ab OR two AND abc* two'
+SELECT rowid, snippet(t), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'b:two OR (abc) OR "^one two" NEAR "" NEAR/1 run OR run'
+  [3,"runs, runs <b>two<\/b>. <b>two<\/b>: runs running: #4160067693","#79552229"]
+  [4,"été <b>two<\/b> twofold running one: three: ","#4166205961"]
+  [5,"on: three: one: <b>two<\/b>. runs runs One <b>two<\/b> ","#2060095635"]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH '"x-y"'
+  [3,"<b>...<\/b>été. one, three twofold bcd ab bcd. #4151769857","0100000002000000010000000100000001000000000000000000000000000000"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'na')) FROM t WHERE t MATCH 'one AND five abc two NOT run' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'ysbx')) FROM t WHERE a MATCH 't NEAR/0 "two three one" NEAR/1 on NOT one five' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'l')), offsets(t) FROM t WHERE t MATCH 'one' ORDER BY rowid
+  [2,"0000000003000000","1 0 0 3"]
+  [3,"2500000011000000","0 0 16 3 0 0 56 3 0 0 118 3 0 0 132 3 0 0 192 3 1 0 52 3 1 0 57 3"]
+  [4,"0400000006000000","0 0 21 3 1 0 26 3"]
+  [5,"0900000008000000","1 0 11 3 1 0 31 3"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH '(running)' LIMIT 3
+  [3,"..<running> <running>..","..<running> <running>.."]
+  [4,"..twofold <running>..","..twofold <running>.."]
+  [5,"on: three..","on: three.."]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH '^one NEAR/0 four NOT zz NEAR/2 t OR two* AND on NEAR/5 b:two NEAR/1 t' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t)) FROM t WHERE t MATCH 'abc' ORDER BY rowid
+SELECT rowid, hex(matchinfo(t, 'l')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE a MATCH 'run'
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH '(one)' ORDER BY rowid DESC
+  [5,"0100000002000000000000000600000002000000020000000600000004000000","#1139982040"]
+  [4,"0100000002000000010000000600000002000000010000000600000004000000","#238679686"]
+  [3,"0100000002000000050000000600000002000000020000000600000004000000","#2056673249"]
+  [2,"0100000002000000000000000600000002000000010000000600000004000000","#3909404942"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH '"tw* three" NEAR run'
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE a MATCH '^one NEAR/5 run* NEAR/1 three AND "^one two" OR three AND " AND été'
+  ! malformed MATCH expression: [^one NEAR/5 run* NEAR/1 three AND "^one two" OR three AND " AND été]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'été' ORDER BY rowid
+  [3,"two runs <b>été<\/b>. one, three twofold bcd ab #3480507397","0100000002000000020000000300000002000000000000000100000001000000"]
+  [4,"<b>été<\/b> two twofold running one: three: ","0100000002000000000000000300000002000000010000000100000001000000"]
+  [5,"on. runs, running two on running bcd runs <b>été<\/b>: ","0100000002000000010000000300000002000000000000000100000001000000"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t)) FROM t WHERE a MATCH 'zz'
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'a:one two OR one AND t* two'
+  [3,"..<two>..<one>..","#3706145170"]
+  [4,"..<two>..<one>..","#2579080533"]
+  [5,"..<one>: <two>..","#1333625746"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'été NOT "two three one" OR (run) OR running'
+  [3,"..<running> <running>..","2500000011000000"]
+  [4,"<été>..<running>..","0400000006000000"]
+  [5,"on: three..","0900000008000000"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'on NEAR run NEAR/1 abc on' ORDER BY rowid
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), offsets(t) FROM t WHERE b MATCH 'run NEAR/2 "two three one"'
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'xyb')) FROM t WHERE a MATCH 'été OR * AND run OR a:one'
+  [3,"04000000020000000100000000000000","#990611216"]
+  [4,"04000000020000000100000000000000","#729704176"]
+  [5,"04000000020000000100000000000000","#1758571730"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH '"one two" NEAR/0 t* NEAR/1 ab'
+== 17: fts4(a, b)
+SELECT rowid, offsets(t), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH '"x-y"'
+  [9,"0 0 0 1 0 1 2 1 0 0 162 1 0 1 164 1 1 0 13 1 1 1 15 1","#56496804"]
+  [11,"0 0 4 1 0 1 6 1","#2275249988"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'one' ORDER BY rowid DESC
+  [12,"01000000020000000100000000000000","0100000002000000020000000F00000007000000000000000A00000004000000"]
+  [11,"01000000020000000100000000000000","0100000002000000010000000F00000007000000000000000A00000004000000"]
+  [10,"01000000020000000100000000000000","0100000002000000010000000F00000007000000000000000A00000004000000"]
+  [9,"01000000020000000100000000000000","0100000002000000080000000F00000007000000000000000A00000004000000"]
+  [8,"01000000020000000000000001000000","0100000002000000000000000F00000007000000010000000A00000004000000"]
+  [6,"01000000020000000100000000000000","0100000002000000010000000F00000007000000000000000A00000004000000"]
+  [5,"01000000020000000100000001000000","0100000002000000010000000F00000007000000050000000A00000004000000"]
+  [3,"01000000020000000000000001000000","0100000002000000000000000F00000007000000010000000A00000004000000"]
+  [2,"01000000020000000100000000000000","0100000002000000010000000F00000007000000000000000A00000004000000"]
+  [1,"01000000020000000000000001000000","0100000002000000000000000F00000007000000030000000A00000004000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'running*' LIMIT 3
+  [2,"one two three","#2090691851"]
+  [5,"..twofold <running> t..","#977734313"]
+  [6,"on three, twofold..","#2090691851"]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH '(t*) NOT on'
+  [2,"0300000003000000","0100000002000000020000002C0000000A000000000000001300000007000000"]
+  [10,"0500000000000000","0100000002000000020000002C0000000A000000000000001300000007000000"]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'two NEAR/2 three'
+  [1,"<b>three<\/b>, runs <b>two<\/b> a.b: twofold, twofold, t: on: ","02000000020000000100000000000000"]
+  [2,"one <b>two<\/b> <b>three<\/b>","02000000020000000200000000000000"]
+  [6,"on <b>three<\/b>, twofold. one: <b>two<\/b>. two ","02000000020000000100000001000000"]
+  [8,"runs: <b>three<\/b> on running, <b>two<\/b> One two ","02000000020000000000000001000000"]
+  [9,"<b>...<\/b>on <b>three<\/b> runs, <b>two<\/b> #169552496","02000000020000000200000000000000"]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'five' LIMIT 3
+  [7,"0800000008000000","0800000008000000"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), offsets(t) FROM t WHERE t MATCH 'three "x-y"' ORDER BY rowid
+  [9,"#1523628712","0 1 0 1 0 2 2 1 0 0 20 5 0 0 69 5 0 0 129 5 0 1 #511117562"]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'na')) FROM t WHERE a MATCH 'ab' LIMIT 3
+  [7,"..a.b. <ab>, running: bcd..","0B0000000B00000005000000"]
+  [9,"..two runs: <ab> running three..","0B0000000B00000005000000"]
+  [11,"<ab>, x-y one, on ","0B0000000B00000005000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH '(ab)'
+  [3,"abc, t t: ","01000000020000000000000001000000"]
+  [7,"..b. <ab>, running..","01000000020000000100000000000000"]
+  [9,"..runs: <ab> running..","01000000020000000100000000000000"]
+  [11,"<ab>, x-y..","01000000020000000100000000000000"]
+SELECT rowid, offsets(t), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'five'
+  [7,"1 0 45 4","0100000002000000000000000000000000000000010000000100000001000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), offsets(t) FROM t WHERE a MATCH 'run'
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 't*' LIMIT 3
+  [1,"0100000002000000050000002C0000000A000000020000001300000007000000","01000000020000000100000001000000"]
+  [2,"0100000002000000020000002C0000000A000000000000001300000007000000","01000000020000000100000000000000"]
+  [3,"0100000002000000020000002C0000000A000000010000001300000007000000","01000000020000000100000001000000"]
+SELECT rowid, hex(matchinfo(t)), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH '(four) "tw* three"' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'xyb')) FROM t WHERE b MATCH '^one a:"one"' LIMIT 3
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE b MATCH 'running' ORDER BY rowid
+  [2,"#3585553631","abc runs <running> "]
+  [5,"#2948830084","<running> <running>, one one. three.."]
+  [6,"#3585553631","t: <running>. été runs three.."]
+  [7,"#3585553631","three, <running> runs. été twofold.."]
+  [8,"#3585553631","..three on <running>, two One.."]
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE a MATCH 'running' LIMIT 3
+  [5,"#1802344085","running running.."]
+  [7,"#1802344085","three, running.."]
+  [8,"#3925475053","runs: three.."]
+SELECT rowid, hex(matchinfo(t, 'na')), snippet(t) FROM t WHERE b MATCH 'three AND on NEAR/5 t NEAR/1 t AND two one'
+SELECT rowid, hex(matchinfo(t, 'l')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'on*'
+  [1,"0900000009000000","..<One> abc <on> three. <one>.."]
+  [2,"0300000003000000","<one> two three"]
+  [3,"0300000005000000","<on>: three ab. runs <one>: "]
+  [5,"080000000F000000","..<One>, <on>. <One>: t <One>.."]
+  [6,"0600000006000000","<on> three, twofold. <one>: two.."]
+  [7,"0800000008000000","..été twofold, <on> three five "]
+  [8,"0A00000007000000","..three <on> running, two <One>.."]
+  [9,"3900000006000000","..<One> <on> <one> <One> <one>.."]
+  [10,"0500000000000000","<one>: runs runs, twofold, twofold "]
+  [11,"0500000000000000","ab, x-y <one>, <on> "]
+  [12,"0500000000000000","two, <one> runs <one> <on>, "]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), offsets(t) FROM t WHERE t MATCH 'three AND three OR été ab OR four NEAR/5 été OR on NEAR/5 on' ORDER BY rowid
+  [1,"..on <three>. one: <three>: runs..","0 0 0 5 0 1 0 5 1 0 16 5 1 1 16 5 1 0 28 5 1 1 28 5"]
+  [2,"one two <three>","0 0 8 5 0 1 8 5"]
+  [3,"on: <three> <ab>. runs one: ","1 0 4 5 1 1 4 5 1 3 10 2"]
+  [5,"..<three> twofold running <three> <three>..","0 0 31 5 0 1 31 5 1 0 26 5 1 1 26 5 1 0 48 5 1 1 #1671333885"]
+  [6,"..running. <été> runs <three> two ","0 0 3 5 0 1 3 5 1 2 12 5 1 0 23 5 1 1 23 5"]
+  [7,"..abc <three> ..b. <ab>..runs. <été>..","0 3 8 2 0 0 29 5 0 1 29 5 1 0 0 5 1 1 0 5 1 2 21 5 1 0 39 5 1 1 39 5"]
+  [8,"<three> running t running t..","0 0 0 5 0 1 0 5 0 0 30 5 0 1 30 5 1 0 6 5 1 1 6 5"]
+  [9,"..<ab> running <three>..<three> on. <été>..","0 0 20 5 0 1 20 5 0 0 69 5 0 1 69 5 0 0 129 5 0 1 #2237062463"]
+SELECT rowid, hex(matchinfo(t)), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH 'on* AND t'
+  [1,"#2215582473","runs <One>.."]
+  [3,"#3907111865","<on>: three.."]
+  [5,"#1632851223","..<One>: <t>.."]
+  [6,"#44470126","<t>: running.."]
+  [7,"#3864114031","..twofold, <on>.."]
+  [8,"#3907111865","..three <on>.."]
+  [9,"#358572328","two: twofold.."]
+SELECT rowid, hex(matchinfo(t, 'l')), hex(matchinfo(t, 'pcx')) FROM t WHERE t MATCH 'on AND two NEAR five three AND t NEAR/0 three OR three NEAR/2 été' LIMIT 3
+  [6,"0600000006000000","#23246245"]
+  [7,"0800000008000000","#2385390592"]
+  [9,"3900000006000000","#2458932255"]
+SELECT rowid, offsets(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH '"one two"* NEAR/5 two* NEAR/1 one*' ORDER BY rowid DESC
+SELECT rowid, offsets(t), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'three' ORDER BY rowid
+  [1,"0 0 0 5 1 0 16 5 1 0 28 5","01000000020000000100000001000000"]
+  [2,"0 0 8 5","01000000020000000100000000000000"]
+  [3,"1 0 4 5","01000000020000000000000001000000"]
+  [5,"0 0 31 5 1 0 26 5 1 0 48 5 1 0 54 5","01000000020000000100000001000000"]
+  [6,"0 0 3 5 1 0 23 5","01000000020000000100000001000000"]
+  [7,"0 0 29 5 1 0 0 5 1 0 39 5","01000000020000000100000001000000"]
+  [8,"0 0 0 5 0 0 30 5 1 0 6 5","01000000020000000100000001000000"]
+  [9,"0 0 20 5 0 0 69 5 0 0 129 5 0 0 186 5 0 0 233 5 0 0 239 5 0 0 255 5","01000000020000000100000000000000"]
+SELECT rowid, offsets(t), hex(matchinfo(t)) FROM t WHERE a MATCH 'one'
+  [2,"0 0 0 3","0100000002000000010000000F00000007000000000000000000000000000000"]
+  [5,"0 0 3 3","0100000002000000010000000F00000007000000000000000000000000000000"]
+  [6,"0 0 19 3","0100000002000000010000000F00000007000000000000000000000000000000"]
+  [9,"0 0 36 3 0 0 45 3 0 0 121 3 0 0 149 3 0 0 166 3 0 #2116936816","0100000002000000080000000F00000007000000000000000000000000000000"]
+  [10,"0 0 0 3","0100000002000000010000000F00000007000000000000000000000000000000"]
+  [11,"0 0 8 3","0100000002000000010000000F00000007000000000000000000000000000000"]
+  [12,"0 0 5 3 0 0 14 3","0100000002000000020000000F00000007000000000000000000000000000000"]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'pcs')) FROM t WHERE b MATCH 'running NEAR/5 abc' ORDER BY rowid DESC
+  [2,"02000000020000000000000001000000","02000000020000000000000001000000"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), offsets(t) FROM t WHERE b MATCH 'running* NEAR/0 two NEAR/1 two* AND "tw* three"*' ORDER BY rowid
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t) FROM t WHERE t MATCH 'three' ORDER BY rowid DESC
+  [9,"two: twofold..","<b>...<\/b>one: <b>three<\/b> abc running abc two #197968224"]
+  [8,"runs: <three>..","<b>three<\/b> running t running t a.b <b>three<\/b>. runs running "]
+  [7,"<three>, running..","<b>three<\/b>, running runs. été twofold, on <b>three<\/b> five "]
+  [6,"..runs <three>..","on <b>three<\/b>, twofold. one: two. two "]
+  [5,"..<three> <three>..","running running, one one. <b>three<\/b> twofold #2440667245"]
+  [3,"on: <three>..","on: <b>three<\/b> ab. runs one: "]
+  [2,"abc runs..","one two <b>three<\/b>"]
+  [1,"..on <three>..","runs One abc on <b>three<\/b>. one: <b>three<\/b>: runs: One "]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t)) FROM t WHERE t MATCH 'running NEAR/5 two' LIMIT 3
+  [6,"..<running>. été runs three <two> ","#3299153283"]
+  [8,"..on <running>, <two> One <two> ","#2990550206"]
+  [9,"..<two> t. runs <two>: <running>..","#219356669"]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'xyb')) FROM t WHERE t MATCH 't'
+  [1,"three, runs two a.b: twofold, twofold, <b>t<\/b>: on: ","#1583515937"]
+  [3,"abc, <b>t<\/b> <b>t<\/b>: ","#2646398309"]
+  [5,"<b>t<\/b>. one. twofold running <b>t<\/b> bcd. three, on. ","#3667989697"]
+  [6,"<b>t<\/b>: running. été runs three two ","#4265768717"]
+  [7,"<b>t<\/b>, a.b. ab, running: bcd abc three ","#1583515937"]
+  [8,"three running <b>t<\/b> running <b>t<\/b> a.b three. runs running ","#2646398309"]
+  [9,"<b>...<\/b>twofold, running on three runs, two two #4109389280","#2646398309"]
+SELECT rowid, hex(matchinfo(t, 'na')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH '"two three one"* OR "one two" OR one OR été NOT abc AND été* NEAR/5 on OR t NEAR abc' LIMIT 3
+  [1,"0B0000000B00000005000000","runs <One>.."]
+  [2,"0B0000000B00000005000000","abc runs.."]
+  [3,"0B0000000B00000005000000","..runs <one>: "]
+== 30: fts5(a, b UNINDEXED, columnsize=0)
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '^"x-y" NOT a : OR "a.b"' ORDER BY rank, rowid DESC
+  ! fts5: syntax error near "OR"
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t) FROM t WHERE t MATCH '^running*' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE b MATCH 'on'
+SELECT rowid, highlight(t, 1, '[', ']'), bm25(t) FROM t WHERE t MATCH '(run)' ORDER BY rank
+SELECT rowid, rank, snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'NEAR(one + one "x-y", 3)'
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 1, '[', ']') FROM t WHERE t MATCH '"one two" + three'
+  [2,"..two..","x-y three one twofold. running One one. runs, #3089159830"]
+  [9,"..two..","t twofold two five one, one. "]
+  [20,"..two..","été t ab two. One one. abc "]
+SELECT rowid, rank, bm25(t) FROM t WHERE a MATCH 'b : on OR on OR on' LIMIT 3
+  [1,"-2.3434918827e-6","-2.3434918827e-6"]
+  [10,"-2.9480472949e-6","-2.9480472949e-6"]
+  [12,"-1.9446939258e-6","-1.9446939258e-6"]
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE a MATCH 'NEAR(t t* two) NOT t' ORDER BY rank
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE b MATCH 'one NOT NEAR(one running, 2)' ORDER BY rank, rowid DESC
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH 'two AND ^"a.b" running' LIMIT 3
+SELECT rowid, rank, highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'running* "x-y" ab *' ORDER BY rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE a MATCH 'two t three' LIMIT 3
+  [16,"..twofold <three>, <t>..","..<t>, <two>: on <two>: <three>.."]
+  [20,"..<two> <three> <t>..","..<two> <three> <t>: <t> <two>.."]
+  [21,"..<three> <t>, <three>..","<t> <t> on <three>, running.."]
+SELECT rowid, bm25(t, 3.0, 0.5), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '(on*) running' ORDER BY rank, rowid DESC
+  ! fts5: syntax error near "running"
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE a MATCH '" AND three NOT run AND two OR run+run+three'
+  ! unterminated string
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'ab NOT t NOT {b} : one * OR three AND (t + ab OR "two three one" NOT "x-y")' ORDER BY rank
+  [14,"-1.3527395135e+0","<ab>, running on on. "]
+  [1,"-1.2140365158e+0","one three: one: abc <ab>, on: "]
+  [18,"-1.0074408431e+0","three. été on, abc One on x-y one <ab>: "]
+SELECT rowid, highlight(t, 1, '[', ']'), bm25(t) FROM t WHERE t MATCH '"two three one" two + three "x-y" OR ^"one two" + "a.b" + on* two' ORDER BY rank, rowid DESC
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'three*' ORDER BY rowid DESC
+  [21,"-9.6188917466e-7","..<three>.."]
+  [20,"-1.0981794885e-6","..<three>.."]
+  [18,"-9.7234696289e-7","<three>.."]
+  [16,"-1.0502935920e-6","..<three>.."]
+  [15,"-1.3896301300e-6","..<three>.."]
+  [9,"-1.3847189498e-6","..<three>"]
+  [6,"-1.2350645452e-6","..<three>.."]
+  [4,"-1.6387173870e-6","<three>.."]
+  [2,"-1.3847189498e-6","..<three>"]
+  [1,"-1.1717459413e-6","..<three>.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE a MATCH 'ab'
+  [1,"..abc <ab>, on: ","..<ab>.."]
+  [14,"<ab>, running on on. ","<ab>.."]
+  [18,"..on x-y one <ab>: ","..<ab>: "]
+  [20,"..three running two, <ab>: twofold..","..<ab>.."]
+  [21,"..three, running. <ab> running, three..","..<ab>.."]
+SELECT rowid, bm25(t, 3.0, 0.5), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'été + ""'
+  [12,"-2.4919938170e+0","a.b runs x-y "]
+  [18,"-2.4919938170e+0","one three. runs, "]
+  [20,"-2.2735129581e+0","été t ab two. One one. abc "]
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'one+abc+four+two AND three AND one AND ^ ab* OR ^ run + "two three one" AND (running running + one)' LIMIT 3
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'NEAR(one ab) one'
+  [1,"<one> three: <one>: abc <ab>..","runs on two One abc: runs: three, one three, runs #841896097"]
+  [18,"..on x-y <one> <ab>: ","one three. runs, "]
+  [20,"..<ab>: twofold, runs runs <one>..","été t ab two. One one. abc "]
+  [21,"..<one>, a.b, bcd t..","one. two One. running: one ab on. running abc two #1744114428"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE b MATCH '(on OR zz NOT "two three one"* OR abc * NOT three+ab + three)' ORDER BY rank
+SELECT rowid, rank, highlight(t, 0, '<', '>') FROM t WHERE t MATCH '-a : on+running' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), bm25(t, 3.0, 0.5) FROM t WHERE b MATCH '^ run' ORDER BY rank
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE a MATCH 'one" t' LIMIT 3
+  ! unterminated string
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'été * AND a : run+two *'
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH '- {a} : three+ab' ORDER BY rank
+SELECT rowid, bm25(t), bm25(t) FROM t WHERE a MATCH 'a : (running) "" abc* NOT "x-y" OR abc * OR run on * AND two+three* three'
+  ! fts5: syntax error near """"
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE a MATCH 'one OR ^ three* one+été' LIMIT 3
+  [1,"<one>..","<one> three: <one>.."]
+  [2,"<one>..","<one> two three"]
+  [4,"..<one>..","three, <one>: three.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'NEAR(zz + été abc ab, 0) OR (abc t OR t *)'
+  [1,"..<three>..","runs on two One abc: runs: three, one three, runs #841896097"]
+  [2,"..<two>..","x-y three one twofold. running One one. runs, #3089159830"]
+  [3,"<t> ",null]
+  [4,"..<three>..","été t. runs three, One runs: ab. running. a.b. #2014689854"]
+  [5,"<twofold>..","on: two. four three running t été, t, bcd one #2760349569"]
+  [6,"..<t>..","three on "]
+  [9,"..<two>..","t twofold two five one, one. "]
+  [12,"..<t>..","a.b runs x-y "]
+  [15,"..<three>..","runs, One running, "]
+  [16,"..<twofold>..","four ab two. t t: abc. two bcd "]
+  [17,"<two>..","two on, One: One, One two, twofold twofold ab "]
+  [18,"<three>..","one three. runs, "]
+  [20,"..<t>..","été t ab two. One one. abc "]
+  [21,"<t>..","one. two One. running: one ab on. running abc two #1744114428"]
+== 55: fts5(a, b, c, prefix="1 2")
+SELECT rowid, bm25(t), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 't' LIMIT 3
+  [1,"-1.5351901767e-6","two: t one on: twofold on, bcd one abc: two. #3380199195"]
+  [5,"-1.1243693792e-6","One été, one, on one: One, a.b "]
+  [7,"-1.3720556745e-6","t: three "]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 1, '[', ']') FROM t WHERE a MATCH 'one *' LIMIT 3
+  [1,"two: t one on: twofold on, bcd one abc: two. #3380199195","two: t one on: twofold on, bcd one abc: two. #3380199195"]
+  [5,"One été, one, on one: One, a.b ","One été, one, on one: One, a.b "]
+  [6,"abc three: ","abc three: "]
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'NEAR(ab two, 0)'
+  [6,"abc three: ","twofold, running one "]
+  [9,"ab: bcd. t. abc. one t été. on two running. one #2721171321",null]
+  [20,"été one One, running été twofold twofold on, #1785202777","..<ab> <two> abc.."]
+  [33,"t two. one on, été, one bcd. two ","..<two> <ab>. été.."]
+  [34,"two: three two [two] [ab] ","<two>. <ab>, running "]
+  [39,"ab: abc. two, two abc: three: [two] [ab] ","on été: One.."]
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'NEAR("x-y" three) NOT (one) AND (one*) NOT (été)' ORDER BY rank
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'five + run NOT b : zz'
+SELECT rowid, rank, bm25(t) FROM t WHERE t MATCH '("one two"*) AND zz* t+running+"one two"* t * run'
+SELECT rowid, highlight(t, 1, '[', ']'), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'running+zz' ORDER BY rank, rowid DESC
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '^ running + two' ORDER BY rowid DESC
+  [33,"-2.0564128507e+0","<running, two> twofold, One, three "]
+  [19,"-1.2612511964e+0","<running, two>: t one "]
+  [18,"-3.9967967294e+0","<running. two>: on: on ab.."]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH 'abc' ORDER BY rank, rowid DESC
+  [39,"ab: abc. two, two abc: three: two ab ","..<abc>.."]
+  [6,"abc three: ","<abc>.."]
+  [26,"three: one ab running ab, one running. abc ","..<abc> "]
+  [32,"running. été t One, one. one bcd one: on, #1954995755","..<abc>.."]
+  [1,"two: t one on: twofold on, bcd one abc: two. #3380199195","..<abc>.."]
+  [28,"ab on, running two two. three on, été, t, #1960788960","..<abc>.."]
+  [9,"ab: bcd. t. abc. one t été. on two running. one #1719777619","..<abc>.."]
+  [22,"two t, a.b. abc x-y three, on runs One, two on #3911406492","..<abc>.."]
+  [16,"running a.b One on. one. twofold, twofold. #13223953","..<abc>.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), bm25(t, 3.0, 0.5) FROM t WHERE b MATCH 'three + "a.b"' ORDER BY rowid DESC
+  [16,"..three <three, a.b> abc..","-1.1266464602e+0"]
+SELECT rowid, bm25(t, 3.0, 0.5), bm25(t) FROM t WHERE b MATCH 'three+one OR été* AND * running+t* OR (t "one two")'
+  ! fts5: syntax error near "*"
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE a MATCH '{a b} : ab* two + running+ab'
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 1, '', '', '~', 64) FROM t WHERE b MATCH 't' ORDER BY rank, rowid DESC
+  [28,"..three on, été, <t>, running..","ab on, running two two. three on, été, t, #1960788960"]
+  [1,"..<t>, One two, on <t>..","two: t one on: twofold on, bcd one abc: two. #3380199195"]
+  [27,"running running, two One <t>..","running running, two One t, One: t "]
+  [25,"one, <t>: <t>, one on..","one, t: t, one on, one running. one: one, t, #2497753035"]
+  [24,"three: runs on. <t> ","three: runs on. t "]
+  [22,"two <t>, a.b. abc..","two t, a.b. abc x-y three, on runs One, two on #3911406492"]
+  [9,"..one <t> été. on two..","ab: bcd. t. abc. one t été. on two running. one #1719777619"]
+  [36,"..two runs, <t>, ","twofold one two one a.b one. two runs, t, "]
+  [33,"<t> two. one on, été..","t two. one on, été, one bcd. two "]
+  [19,"running, two: <t> one ","running, two: t one "]
+  [7,"<t>: three ","t: three "]
+  [32,"..été <t> One, one. one..","running. été t One, one. one bcd one: on, #1954995755"]
+SELECT rowid, bm25(t), bm25(t) FROM t WHERE t MATCH 'five "two three one"' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 1, '[', ']') FROM t WHERE a MATCH 'run'
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'NEAR(two "x-y", 0) NOT zz' ORDER BY rank, rowid DESC
+  [40,"two. three ab: three, ","-5.5097751332e-1"]
+  [28,"ab on, running two two. three on, été, t, #1960788960","-2.5406935178e-1"]
+  [25,"one, t: t, one on, one running. one: one, t, #2497753035","-3.4803868455e-1"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 0, '<', '>') FROM t WHERE a MATCH 'two* NOT running+one OR on OR "two three one" "x-y" NOT "one two" NOT zz two' ORDER BY rank
+  [7,"t: three ","t running One abc. two, <on> running. ab three #3787372486"]
+  [18,null,"running. <two>: <on>: <on> ab one. t "]
+  [39,"ab: abc. two, two abc: three: two ab ","<on> été: One ab, running <on> <on>, <two> running "]
+  [40,"two. three ab: three, ","<two> one: runs, <on>. <two> runs. <on>. "]
+  [23,"runs runs running One: ","<on>. three, abc: three abc three: runs "]
+  [38,"runs one, three. ","One <on>, <twofold> x-y one, <twofold> abc one "]
+  [20,"été one One, running été twofold twofold on, #1785202777","t t: bcd, two three a.b, t: twofold, two <on> #1415955535"]
+  [16,"running a.b One on. one. twofold, twofold. #13223953","bcd: One one <two>. <twofold> <on> <on> "]
+  [32,"running. été t One, one. one bcd one: on, #1954995755","ab, x-y four, bcd. <on> one runs. bcd t. <on>, #367989553"]
+  [33,"t two. one on, été, one bcd. two ","running <twofold>: One three, <two> ab. été: #1349481174"]
+  [25,"one, t: t, one on, one running. one: one, t, #2497753035","three <two>, running runs <two> abc x-y <on> "]
+  [1,"two: t one on: twofold on, bcd one abc: two. #3380199195","<on>: ab abc: runs four runs runs runs one "]
+  [34,"two: three two two ab ","<two>. ab, running "]
+  [24,"three: runs on. t ","<two>, four one running. "]
+  [12,"running ","one one ab three: <two> "]
+  [11,"One One three, twofold on one three three on: ","one <two> three"]
+  [5,"One été, one, on one: One, a.b ","one <two> three"]
+  [35,"running: one, three running x-y running, a.b. two on, ","<twofold>: t a.b running runs four runs abc "]
+  [36,"twofold one two one a.b one. two runs, t, ","One, one, été <twofold>: three. runs "]
+  [19,"running, two: t one ","one <two> three"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE b MATCH '(running+on) running'
+  ! fts5: syntax error near "running"
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '^ running + ab OR ^ t + "x-y" abc NOT on NOT three AND NEAR(run "one two"+"one two", 5) OR b + t+three + t "two three one" NOT zz' ORDER BY rank
+SELECT rowid, rank, snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'NEAR(three one, 6)' ORDER BY rowid DESC
+  [38,"-2.5480303219e-6","One on, twofold.."]
+  [37,"-3.3810572079e-6","..running <three> <one>, "]
+  [36,"-3.3987709089e-6","<One>, <one>, été.."]
+  [35,"-2.1072970195e-6","twofold: t a.."]
+  [33,"-3.1616787763e-6","..<One> <three>, two.."]
+  [32,"-3.2814598503e-6","..<one>: <three>. t.."]
+  [30,"-2.9392201835e-6",""]
+  [29,"-2.5480303219e-6","one "]
+  [28,"-2.9403082889e-6",null]
+  [26,"-3.6508664412e-6","..<three> <One> <three>.."]
+  [22,"-3.1871262004e-6","bcd abc <three>.."]
+  [20,"-2.9412497486e-6","..<One>, <three>: <one>.."]
+  [19,"-3.2494453249e-6","<one> two <three>"]
+  [17,"-2.9392201835e-6",""]
+  [16,"-3.1771851391e-6","bcd: One one.."]
+  [12,"-3.4753139716e-6","..<one> ab <three>.."]
+  [11,"-3.6227748575e-6","<one> two <three>"]
+  [10,"-3.4942423820e-6","running, a.b.."]
+  [9,"-2.9331183941e-6",null]
+  [7,"-2.8866073070e-6","..<three> <one> <three>.."]
+  [5,"-2.2487387585e-6","<one> two <three>"]
+  [1,"-3.0799499130e-6","on: ab abc.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'été' ORDER BY rank
+  [5,"..<été>..","One <été>, one, on one.."]
+  [20,"<été>..","<été> one One, running <été>.."]
+  [33,"..<été>..","..one on, <été>, one bcd.."]
+  [19,"..<été>..","..t <été> "]
+  [28,"..<été>..","..three on, <été>, t, running.."]
+  [37,"..<été>. ","three One: one, running. <été>. "]
+  [16,"..<été>..","..running <été>: <été> on two.."]
+  [36,"..<été>..","One, one, <été> twofold: three.."]
+  [39,"..<été>..","on <été>: One ab, running.."]
+  [32,"..<été>..","running. <été> t One, one.."]
+  [9,"..<été>..","..one t <été>. on two.."]
+  [22,"..<été>: ","abc three <été>: "]
+  [1,"..<été>..","..runs <été>, t twofold x.."]
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'two'
+  [1,"-1.6044535861e-6","<two>.."]
+  [5,"-1.6680767979e-6","..<two>.."]
+  [6,"-1.5756551141e-6","<two>.."]
+  [7,"-1.3720556745e-6","..<two>.."]
+  [9,"-1.7811421906e-6","..<two>.."]
+  [10,"-1.2879396985e-6","<two>.."]
+  [11,"-1.5394549140e-6","..<two>.."]
+  [12,"-1.2740151609e-6","..<two> "]
+  [16,"-1.6709995518e-6","..<two>.."]
+  [17,"-1.4696100917e-6","..<two>.."]
+  [18,"-1.6740692358e-6","..<two>.."]
+  [19,"-1.4944606414e-6","..<two>.."]
+  [20,"-1.2765136187e-6","..<two>.."]
+  [21,"-1.5370314843e-6","<two>.."]
+  [22,"-1.4109065887e-6","<two>.."]
+  [24,"-1.8747371308e-6","<two>.."]
+  [25,"-1.6621271077e-6","..<two>.."]
+  [26,"-1.0373368410e-6","..<two>.."]
+  [27,"-1.1243693792e-6","..<two>.."]
+  [28,"-1.5957041130e-6","..<two>.."]
+  [29,"-1.2740151609e-6","..<two>.."]
+  [30,"-1.4696100917e-6","..<two> "]
+  [32,"-1.3336802394e-6","..<two>.."]
+  [33,"-1.6446619074e-6","..<two>.."]
+  [34,"-1.9286990876e-6","<two>.."]
+  [35,"-1.0536485098e-6","..<two>.."]
+  [36,"-1.6016247461e-6","..<two>.."]
+  [37,"-1.2052668704e-6","<two>.."]
+  [39,"-1.8537202785e-6","..<two>.."]
+  [40,"-1.8113874288e-6","<two>.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE b MATCH '{a b} : été + "x-y"' ORDER BY rank
+  [28,"..x..",null]
+SELECT rowid, rank, snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'two' ORDER BY rank, rowid DESC
+  [34,"-1.9286990876e-6","<two>.."]
+  [24,"-1.8747371308e-6","<two>.."]
+  [39,"-1.8537202785e-6","..<two>.."]
+  [40,"-1.8113874288e-6","<two>.."]
+  [9,"-1.7811421906e-6","..<two>.."]
+  [18,"-1.6740692358e-6","..<two>.."]
+  [16,"-1.6709995518e-6","..<two>.."]
+  [5,"-1.6680767979e-6","..<two>.."]
+  [25,"-1.6621271077e-6","..<two>.."]
+  [33,"-1.6446619074e-6","..<two>.."]
+  [1,"-1.6044535861e-6","<two>.."]
+  [36,"-1.6016247461e-6","..<two>.."]
+  [28,"-1.5957041130e-6","..<two>.."]
+  [6,"-1.5756551141e-6","<two>.."]
+  [11,"-1.5394549140e-6","..<two>.."]
+  [21,"-1.5370314843e-6","<two>.."]
+  [19,"-1.4944606414e-6","..<two>.."]
+  [30,"-1.4696100917e-6","..<two> "]
+  [17,"-1.4696100917e-6","..<two>.."]
+  [22,"-1.4109065887e-6","<two>.."]
+  [7,"-1.3720556745e-6","..<two>.."]
+  [32,"-1.3336802394e-6","..<two>.."]
+  [10,"-1.2879396985e-6","<two>.."]
+  [20,"-1.2765136187e-6","..<two>.."]
+  [29,"-1.2740151609e-6","..<two>.."]
+  [12,"-1.2740151609e-6","..<two> "]
+  [37,"-1.2052668704e-6","<two>.."]
+  [27,"-1.1243693792e-6","..<two>.."]
+  [35,"-1.0536485098e-6","..<two>.."]
+  [26,"-1.0373368410e-6","..<two>.."]
+SELECT rowid, highlight(t, 0, '<', '>'), rank FROM t WHERE a MATCH '"' LIMIT 3
+  ! unterminated string
+SELECT rowid, highlight(t, 1, '[', ']'), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'run+zz'
+SELECT rowid, bm25(t, 3.0, 0.5), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'NEAR(run running)' ORDER BY rank, rowid DESC
+SELECT rowid, bm25(t), bm25(t) FROM t WHERE b MATCH 'one' LIMIT 3
+  [1,"-1.5351901767e-6","-1.5351901767e-6"]
+  [5,"-1.7753918088e-6","-1.7753918088e-6"]
+  [9,"-1.8245645258e-6","-1.8245645258e-6"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), rank FROM t WHERE b MATCH 't running' LIMIT 3
+  [1,"..<running> three, on, <t> three..","-9.0236549289e-1"]
+  [9,"..<t> été. on two <running>..","-7.0931704425e-1"]
+  [19,"<running>, two: <t> one ","-5.3516866257e-1"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t, 3.0, 0.5) FROM t WHERE a MATCH '^été running' ORDER BY rowid DESC
+== 81: fts5(a, b UNINDEXED, columnsize=0)
+SELECT rowid, highlight(t, 0, '<', '>'), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'three + run' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'NEAR(three three + ab *, 4)' ORDER BY rank
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH '-a : run OR "one two"* "x-y" AND NEAR(one three, 4) OR a : (^ two) three OR "two three one" AND running OR "two three one" + ab+abc*'
+  ! fts5: syntax error near "three"
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'three * OR ^ ""*'
+  [3,"one two <three>","..<three>"]
+  [5,"..x-y été running <three>..","..<three>.."]
+  [10,"one two <three>","..<three>"]
+  [11,"a.b one <three> t..","..<three>.."]
+  [13,"..<three> <three> running <three> One..","..<three>.."]
+  [14,"<three>, twofold <three> twofold, two..","<three>.."]
+  [15,"<three> running, bcd, running runs..","<three>.."]
+  [16,"bcd two, running t <three> ","..<three> "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'NEAR(ab ""+t+running+"two three one", 2)' ORDER BY rowid DESC
+SELECT rowid, rank, bm25(t) FROM t WHERE t MATCH 'abc'
+  [5,"-8.0307845153e-1","-8.0307845153e-1"]
+  [11,"-6.0244140359e-1","-6.0244140359e-1"]
+  [13,"-1.2060773374e+0","-1.2060773374e+0"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), rank FROM t WHERE t MATCH 'NEAR(on t+"x-y", 3) OR "x-y" NOT NEAR(two run, 6) OR running run + zz' ORDER BY rank, rowid DESC
+  [5,"<on> One. <x>..","-2.0235095931e+0"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), bm25(t) FROM t WHERE b MATCH 'two' ORDER BY rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), highlight(t, 0, '<', '>') FROM t WHERE b MATCH 'zz : (NEAR(zz * two+t, 3)) AND ab'
+  ! no such column: zz
+SELECT rowid, highlight(t, 1, '[', ']'), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'zz+b'
+SELECT rowid, rank, bm25(t) FROM t WHERE t MATCH 'run' ORDER BY rank
+SELECT rowid, bm25(t), rank FROM t WHERE t MATCH '"one two" + three*' ORDER BY rank
+  [3,"-2.1908206742e+0","-2.1908206742e+0"]
+  [10,"-2.1908206742e+0","-2.1908206742e+0"]
+SELECT rowid, bm25(t, 3.0, 0.5), rank FROM t WHERE t MATCH 'three' ORDER BY rowid DESC
+  [16,"-1.7898706897e-6","-1.3037676609e-6"]
+  [15,"-1.6510934394e-6","-1.1014588859e-6"]
+  [14,"-1.9502935421e-6","-1.5894736842e-6"]
+  [13,"-1.7586024352e-6","-1.2550056668e-6"]
+  [11,"-1.4647266314e-6","-8.7790697674e-7"]
+  [10,"-1.8683914511e-6","-1.4356093345e-6"]
+  [5,"-1.6480218281e-6","-1.0973655958e-6"]
+  [3,"-1.8683914511e-6","-1.4356093345e-6"]
+SELECT rowid, highlight(t, 1, '[', ']'), highlight(t, 0, '<', '>') FROM t WHERE b MATCH 'two + one NOT ^run+zz *' ORDER BY rank
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '^three'
+  [14,"-2.4256263350e+0","<three>, twofold three twofold, two.."]
+  [15,"-2.5196615508e+0","<three> running, bcd, running runs.."]
+SELECT rowid, bm25(t, 3.0, 0.5), highlight(t, 0, '<', '>') FROM t WHERE a MATCH 'one three+three' ORDER BY rowid DESC
+  [13,"-1.6753353808e+0","running bcd runs: <one> abc: twofold runs <one>, #3482592130"]
+  [5,"-1.4349181143e+0","on <One>. x-y été running three t: t on running #1763269551"]
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE a MATCH '(été *)' ORDER BY rank, rowid DESC
+  [15,"three One, one. a.b, ","..running runs <été>, ab: ab.."]
+  [13,"running: abc twofold: bcd, abc ","..on <été>: t t: abc.."]
+  [11,"","..a.b <été>: one runs.."]
+  [5,"été two t two two one ","..x-y <été> running three.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), bm25(t) FROM t WHERE b MATCH 'on AND on*' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 1, '', '', '~', 64), rank FROM t WHERE t MATCH 'NEAR(t t, 6)' ORDER BY rank
+  [4,null,"-1.3164557421e+0"]
+  [13,"running: abc twofold: bcd, abc ","-1.1953435549e+0"]
+  [16,"a.b: runs a.b two t: abc été three. ","-1.1351072470e+0"]
+  [11,"","-9.5580081475e-1"]
+  [5,"été two t two two one ","-6.3642936856e-1"]
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE a MATCH 'abc' ORDER BY rank, rowid DESC
+  [13,"..one <abc>: twofold..","..one <abc>: twofold.."]
+  [5,"..on <abc> running..","..on <abc> running.."]
+  [11,"..t, <abc>. one..","..t, <abc>. one.."]
+SELECT rowid, rank, snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'one'
+  [3,"-1.4356093345e-6","twofold. été, été. runs: "]
+  [5,"-1.4643231032e-6","été two t two two one "]
+  [10,"-1.4356093345e-6","runs. ab t. two twofold bcd. été one four. one #1850273248"]
+  [11,"-1.5381664241e-6",""]
+  [13,"-1.5381664241e-6","running: abc twofold: bcd, abc "]
+  [14,"-1.0221538462e-6",null]
+  [15,"-1.1014588859e-6","three One, one. a.b, "]
+SELECT rowid, bm25(t, 3.0, 0.5), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH '(one AND ^ three "x-y") OR (on) NOT one t + ab zz'
+  [4,"-1.4273986446e+0","t. <on>. "]
+  [5,"-1.4080670739e+0","..t <on> running.."]
+  [11,"-1.3140530666e+0","..One <on> runs.."]
+  [13,"-1.3140530666e+0","..<on> <on> one.."]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), rank FROM t WHERE t MATCH '"one two"' ORDER BY rank, rowid DESC
+  [10,"<one two> three","-1.0727079701e+0"]
+  [3,"<one two> three","-1.0727079701e+0"]
+  [14,"..bcd, runs, <one. two>. running ","-7.6376807473e-1"]
+  [11,"..abc. <one, two>: One on..","-4.0974682121e-1"]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'two abc'
+  [5,"..t on running <two> ab..","été two t two two one "]
+  [11,"..t, <abc>. one, <two>: One..",""]
+  [13,"..t: <abc>. <two>: <abc> three..","running: abc twofold: bcd, abc "]
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'NEAR(on+on "x-y", 3)' ORDER BY rowid DESC
+SELECT rowid, highlight(t, 1, '[', ']'), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'NEAR(three running "one two", 6) AND "two three one"' ORDER BY rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t, 3.0, 0.5) FROM t WHERE a MATCH '-a : two + "x-y" OR NEAR(three running *)' ORDER BY rank
+  [15,"<three> <running>, bcd..","-2.6995111309e-1"]
+  [5,"..<three> <running> one..","-2.6966399083e-1"]
+  [16,"..<running> t <three> ","-2.5613379557e-1"]
+  [11,"..<three> t <running>..","-2.3588353679e-1"]
+  [14,"<three>, twofold <three>..","-2.2745697545e-1"]
+  [13,"..<three> <three> <running>..","-1.5710056976e-1"]
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'one'
+  [3,"-1.4356093345e-6","<one> two three"]
+  [5,"-1.4643231032e-6","on <One>. x-y été.."]
+  [10,"-1.4356093345e-6","<one> two three"]
+  [11,"-1.5381664241e-6","a.b <one> three t.."]
+  [13,"-1.5381664241e-6","..twofold runs <one>, ab on.."]
+  [14,"-1.0221538462e-6","..bcd, runs, <one>. two. running "]
+  [15,"-1.1014588859e-6","..runs été, ab: ab: <One> "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'NEAR(ab+one abc) AND ^ zz' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 1, '', '', '~', 64), bm25(t, 3.0, 0.5) FROM t WHERE b MATCH '^one OR one+running* abc * AND three' ORDER BY rank
+== 89: fts3(a, b)
+SELECT rowid, hex(matchinfo(t, 'xyb')), hex(matchinfo(t, 'pcs')) FROM t WHERE a MATCH '(t OR two* NEAR/0 zz NEAR/1 one)' LIMIT 3
+  [3,"#821643997","04000000020000000100000000000000"]
+  [4,"#3624884576","04000000020000000100000000000000"]
+  [9,"#863840952","04000000020000000100000000000000"]
+SELECT rowid, snippet(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE b MATCH 't' ORDER BY rowid DESC
+  [26,"three: one on on, two running two <b>t<\/b> ","#2401017474"]
+  [22,"three on running running four, on: <b>t<\/b>, One #392529458","#4118324169"]
+  [21,"<b>t<\/b> two été. on. ","#2401017474"]
+  [19,"three <b>t<\/b> ab one one: one ","#2401017474"]
+  [17,"One. a.b: <b>t<\/b>, one on <b>t<\/b> One. one, on #649678668","#2077549588"]
+  [16,"<b>...<\/b>été. runs One, running runs été. #372845989","#2401017474"]
+  [13,"runs, three: on. abc <b>t<\/b> three running, one on ","#2401017474"]
+  [5,"runs twofold on: on runs <b>t<\/b> ","#2401017474"]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE a MATCH 'a:one NEAR/5 x-y NOT one AND three* OR ""* AND ""* run' LIMIT 3
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH 'on four'
+  ! unrecognized matchinfo request: l
+SELECT rowid, snippet(t), hex(matchinfo(t, 'ysbx')) FROM t WHERE a MATCH 'zz two' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH '^one abc' LIMIT 3
+  [3,"02000000020000000100000001000000","02000000020000000100000001000000"]
+  [4,"02000000020000000100000001000000","02000000020000000100000001000000"]
+  [7,"02000000020000000200000000000000","02000000020000000200000000000000"]
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 'one'
+  [3,"#3412333943","..<one>. <one>: <one> bcd. <one>.."]
+  [4,"#2465724215","..abc <one>: t <one>, <One>.."]
+  [7,"#233051578","..ab, <One>, abc runs: <one>.."]
+  [9,"#2406514114","..ab, two <one>, t runs.."]
+  [11,"#3362634854","twofold. on, <one> "]
+  [12,"#4007994233","..running été, <One> <One> running.."]
+  [13,"#3362634854","..three: twofold three. t <one>, "]
+  [16,"#1190155659","..été. <One> t <one>. <one>.."]
+  [17,"#522520043","..<one> on t <One>. <one>.."]
+  [18,"#2851660509","..two: <One>. two <one> two.."]
+  [19,"#2946404808","..t ab <one> <one>: <one> "]
+  [20,"#2406514114","runs <One>. "]
+  [21,"#233051578","<One>. bcd <One> bcd: three.."]
+  [22,"#2179844574","..t <one> <One> <one> t.."]
+  [23,"#2705692660","<One> two twofold: abc. ab.."]
+  [24,"#2851660509","..<One>: runs. runs bcd <One>.."]
+  [26,"#793805806","three: <one> on on, two.."]
+SELECT rowid, hex(matchinfo(t)), offsets(t) FROM t WHERE b MATCH '(five AND ab AND one AND zz NEAR/2 "one two")'
+SELECT rowid, hex(matchinfo(t, 'ysbx')), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE b MATCH 't'
+  [5,"#2401017474","..runs <t> "]
+  [13,"#2401017474","..abc <t>.."]
+  [16,"#2401017474","..One <t>.."]
+  [17,"#2077549588","..b: <t>.."]
+  [19,"#2401017474","three <t>.."]
+  [21,"#2401017474","<t> two.."]
+  [22,"#4118324169","..on: <t>.."]
+  [26,"#2401017474","..two <t> "]
+SELECT rowid, hex(matchinfo(t, 'ysbx')), hex(matchinfo(t, 'xyb')) FROM t WHERE b MATCH '^one AND two OR running OR running NOT three NOT ("two three one") NOT four AND two NOT one OR run'
+  [3,"#1157239813","#318300047"]
+  [8,"#534597432","#1672387715"]
+  [11,"#797894860","#2006773185"]
+  [12,"#797894860","#2006773185"]
+  [13,"#1638531406","#3462034561"]
+  [16,"#2218153060","#3197325096"]
+  [17,"#1039871326","#3018455926"]
+  [18,"#2074571482","#78101846"]
+  [22,"#1464042451","#2183889996"]
+  [23,"#3811824596","#3811986118"]
+  [26,"#1646958118","#2868759375"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'one NEAR x-y* AND ""'
+SELECT rowid, hex(matchinfo(t, 'xyb')), snippet(t, '<', '>', '..', -1, 5) FROM t WHERE t MATCH 't* OR "tw* three" OR running NOT abc OR zz AND three NOT on AND running OR ^one'
+  [2,"#1721000977","<two> on. <running>, bcd <two>.."]
+  [3,"#4200422785","..<two> <three>..<One>. <running>..<two> <three>.."]
+  [4,"#3577102780","..<twofold> <one> <three>. <one>: <running>.."]
+  [5,"#2392601918","<two>: <three> "]
+  [7,"#456250950","..<running>, <three>, <running>..ab, <One>, abc.."]
+  [8,"#135599992","<three>, ..<running>. "]
+  [9,"#955597045","..<two> <one>, <t> runs <three>.."]
+  [11,"#3939477309","..<two> <three>, <three>..<twofold>. on, <one> "]
+  [12,"#780777737","..<two> <running>, <one>..<three>: <three> été.."]
+  [13,"#1115432771","..<three> <running>, <one>..<three>: <twofold> <three>.."]
+  [14,"#2008824446","<t> <two>. "]
+  [16,"#202282762","..<two>, <one> <three>..runs <One>, <running>.."]
+  [17,"#2685752750","..<running>. <One>: on: <three>. <one>.."]
+  [18,"#1013549733","..<one> runs: <three> <three>. <running>.."]
+  [19,"#3411254671","..<running>: <two>: <three>..<One> <two>: <three>.."]
+  [20,"#1672836917","runs <One>. "]
+  [21,"#2271116080","..<three>, <one> <twofold> <two> <running>. "]
+  [22,"#1093207238","..<two>, <running> <One> <three> <running>.."]
+  [23,"#125912109","..abc. <one> <two>: <three>: <running>.."]
+  [24,"#1427317302","..<running> <three>..<twofold>, <three>..<one> <three>.."]
+  [25,"#3749776752","<three> <t> <t> ab. bcd.."]
+  [26,"#1183002295","..<two> <running> <two>..<three>: <one> on.."]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'on'
+  [2,"01000000020000000100000000000000","01000000020000000100000000000000"]
+  [3,"01000000020000000100000000000000","01000000020000000100000000000000"]
+  [4,"01000000020000000100000000000000","01000000020000000100000000000000"]
+  [5,"01000000020000000000000001000000","01000000020000000000000001000000"]
+  [7,"01000000020000000100000000000000","01000000020000000100000000000000"]
+  [11,"01000000020000000100000001000000","01000000020000000100000001000000"]
+  [12,"01000000020000000100000001000000","01000000020000000100000001000000"]
+  [13,"01000000020000000000000001000000","01000000020000000000000001000000"]
+  [14,"01000000020000000000000001000000","01000000020000000000000001000000"]
+  [16,"01000000020000000000000001000000","01000000020000000000000001000000"]
+  [17,"01000000020000000100000001000000","01000000020000000100000001000000"]
+  [18,"01000000020000000100000001000000","01000000020000000100000001000000"]
+  [19,"01000000020000000100000000000000","01000000020000000100000000000000"]
+  [21,"01000000020000000000000001000000","01000000020000000000000001000000"]
+  [22,"01000000020000000100000001000000","01000000020000000100000001000000"]
+  [23,"01000000020000000000000001000000","01000000020000000000000001000000"]
+  [24,"01000000020000000100000000000000","01000000020000000100000000000000"]
+  [25,"01000000020000000000000001000000","01000000020000000000000001000000"]
+  [26,"01000000020000000000000001000000","01000000020000000000000001000000"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'l')) FROM t WHERE t MATCH '"one two" ^one'
+  ! unrecognized matchinfo request: l
+SELECT rowid, hex(matchinfo(t, 'pcs')), offsets(t) FROM t WHERE t MATCH 'a:one' ORDER BY rowid DESC
+  [24,"01000000020000000100000000000000","0 0 152 3 0 0 172 3 0 0 202 3 0 0 212 3 0 0 222 3 #3178739034"]
+  [23,"01000000020000000100000000000000","0 0 0 3 0 0 31 3"]
+  [22,"01000000020000000100000000000000","0 0 27 3 0 0 51 3 0 0 103 3 0 0 107 3 0 0 111 3 0 0 143 3 0 0 213 3"]
+  [21,"01000000020000000100000000000000","0 0 0 3 0 0 9 3 0 0 25 3"]
+  [20,"01000000020000000100000000000000","0 0 5 3"]
+  [19,"01000000020000000100000000000000","0 0 0 3 0 0 5 3 0 0 63 3 0 0 139 3 0 0 143 3 0 0 173 3"]
+  [18,"01000000020000000100000000000000","0 0 7 3 0 0 32 3 0 0 41 3 0 0 80 3 0 0 111 3 0 0 #3126889518"]
+  [17,"01000000020000000100000000000000","0 0 3 3 0 0 12 3 0 0 24 3 0 0 28 3 0 0 55 3 0 0 #3787089262"]
+  [16,"01000000020000000100000000000000","0 0 0 3"]
+  [13,"01000000020000000100000000000000","0 0 27 3"]
+  [12,"01000000020000000100000000000000","0 0 30 3 0 0 34 3 0 0 54 3 0 0 78 3 0 0 142 3 0 0 #3039050372"]
+  [11,"01000000020000000100000000000000","0 0 13 3"]
+  [9,"01000000020000000100000000000000","0 0 19 3"]
+  [7,"01000000020000000100000000000000","0 0 56 3 0 0 71 3 0 0 83 3"]
+  [4,"01000000020000000100000000000000","0 0 81 3 0 0 92 3 0 0 114 3 0 0 121 3 0 0 126 3 0 0 136 3"]
+  [3,"01000000020000000100000000000000","0 0 26 3 0 0 97 3 0 0 125 3 0 0 130 3 0 0 135 3 0 #947645871"]
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 't été' ORDER BY rowid
+  [3,"#320751630","#1832720820"]
+  [9,"#2522593096","#3581639676"]
+  [12,"#768649959","#3702904067"]
+  [16,"#899439188","#3858452457"]
+  [17,"#3844604021","#3239308186"]
+  [18,"#3253493444","#1672883486"]
+  [21,"#1132028777","#1411160191"]
+  [22,"#148953509","#1992383111"]
+  [24,"#3064152115","#3369952681"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), offsets(t) FROM t WHERE t MATCH '(two été) one NOT three NEAR/5 five AND été NEAR t NEAR/1 zz' ORDER BY rowid DESC
+SELECT rowid, hex(matchinfo(t, 'ysbx')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH '"^one two"' ORDER BY rowid DESC
+  [23,"#835099690","<One> <two> twofold.."]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'ysbx')) FROM t WHERE b MATCH 'run OR on' ORDER BY rowid
+  [5,"two: three ","#3237287175"]
+  [11,"twofold. on, one ","#1897054865"]
+  [12,"twofold a.b..","#1897054865"]
+  [13,"ab three: twofold..","#3237287175"]
+  [14,"t two. ","#1897054865"]
+  [16,"One ","#2947045493"]
+  [17,"on one on..","#3383520252"]
+  [18,"été: One, on..","#1897054865"]
+  [21,"One. bcd One..","#1897054865"]
+  [22,"t abc: two..","#387379480"]
+  [23,"One two twofold..","#3237287175"]
+  [25,"three t t..","#1897054865"]
+  [26,null,"#3237287175"]
+SELECT rowid, snippet(t, '<', '>', '..', 0, -3), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'running' LIMIT 3
+  [2,"..on. <running>, bcd..","#851715309"]
+  [3,"..One. <running>, runs..","#3404286504"]
+  [4,"..one: <running>. on..","#851715309"]
+SELECT rowid, hex(matchinfo(t, 'na')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'one'
+  ! unrecognized matchinfo request: n
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'l')) FROM t WHERE b MATCH 'ab NEAR t*' ORDER BY rowid DESC
+  ! unrecognized matchinfo request: l
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH 'two on' ORDER BY rowid DESC
+  [26,"..<on>, <two>..",null]
+  [24,"runs. bcd, ","..<two> <on> <two>.."]
+  [23,"..<on>. <on>..","One <two> twofold.."]
+  [22,"..<on>..<two>..","..<two> <two> <on>.."]
+  [21,"..<two>..<on>. ","..twofold <two> running. "]
+  [19,"three t..","..<on> one <on>..<two> running <two>.."]
+  [18,"..running: <on>..","..one <two> <on>.."]
+  [17,"..<on>..<two>..","..<two> twofold. <on>.."]
+  [16,"..<two> <on>..","One "]
+  [14,"<on>. ","t <two>. "]
+  [12,"..<two>..<on>..","..running. <on> <two>.."]
+  [11,"..<two>..<on>..","twofold. <on>, one "]
+  [7,null,"<on>: <two> bcd.."]
+  [5,"..<on>: <on>..","<two>: three "]
+  [4,"abc, twofold: ","..one <two>: <on>.."]
+  [3,"..ab <two>..","..ab, <two> <two>..three <on>, running.."]
+  [2,"..y, <two> ","<two> <on>. running.."]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), offsets(t) FROM t WHERE t MATCH '^one NOT zz*' ORDER BY rowid
+  [3,"..<one>. <one>: <one> bcd. <one>..","0 0 26 3 0 0 97 3 0 0 125 3 0 0 130 3 0 0 135 3 0 #1443510345"]
+  [4,"..abc <one>: t <one>, <One>..","0 0 81 3 0 0 92 3 0 0 114 3 0 0 121 3 0 0 126 3 0 0 136 3"]
+  [7,"..ab, <One>, abc runs: <one>..","0 0 56 3 0 0 71 3 0 0 83 3"]
+  [9,"..ab, two <one>, t runs..","0 0 19 3"]
+  [11,"twofold. on, <one> ","0 0 13 3 1 0 45 3"]
+  [12,"..running été, <One> <One> running..","0 0 30 3 0 0 34 3 0 0 54 3 0 0 78 3 0 0 142 3 0 0 #182985967"]
+  [13,"..three: twofold three. t <one>, ","0 0 27 3 1 0 38 3"]
+  [16,"..été. <One> t <one>. <one>..","0 0 0 3 1 0 28 3 1 0 53 3 1 0 59 3 1 0 64 3 1 0 #801892882"]
+  [17,"..<one> on t <One>. <one>..","0 0 3 3 0 0 12 3 0 0 24 3 0 0 28 3 0 0 55 3 0 0 #1786230805"]
+  [18,"..two: <One>. two <one> two..","0 0 7 3 0 0 32 3 0 0 41 3 0 0 80 3 0 0 111 3 0 0 #3126889518"]
+  [19,"..t ab <one> <one>: <one> ","0 0 0 3 0 0 5 3 0 0 63 3 0 0 139 3 0 0 143 3 0 0 #3108258128"]
+  [20,"runs <One>. ","0 0 5 3"]
+  [21,"<One>. bcd <One> bcd: three..","0 0 0 3 0 0 9 3 0 0 25 3"]
+  [22,"..t <one> <One> <one> t..","0 0 27 3 0 0 51 3 0 0 103 3 0 0 107 3 0 0 111 3 0 #1761616248"]
+  [23,"<One> two twofold: abc. ab..","0 0 0 3 0 0 31 3 1 0 0 3 1 0 33 3"]
+  [24,"..<One>: runs. runs bcd <One>..","0 0 152 3 0 0 172 3 0 0 202 3 0 0 212 3 0 0 222 3 #3178739034"]
+  [26,"three: <one> on on, two..","1 0 7 3"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), snippet(t, '<', '>', '..', 1, 2) FROM t WHERE t MATCH 'abc x-y' LIMIT 3
+  [3,"running. ab..","running. ab.."]
+  [4,"<abc>, twofold: ","<abc>, twofold: "]
+  [7,null,null]
+SELECT rowid, snippet(t, '<', '>', '..', -1, 5), hex(matchinfo(t, 'na')) FROM t WHERE a MATCH 'running'
+  ! unrecognized matchinfo request: n
+SELECT rowid, hex(matchinfo(t, 'pcx')), hex(matchinfo(t, 'pcs')) FROM t WHERE t MATCH 'b:two'
+  [2,"0100000002000000000000000000000000000000010000000E00000009000000","01000000020000000000000001000000"]
+  [3,"0100000002000000000000000000000000000000010000000E00000009000000","01000000020000000000000001000000"]
+  [11,"0100000002000000000000000000000000000000010000000E00000009000000","01000000020000000000000001000000"]
+  [12,"0100000002000000000000000000000000000000010000000E00000009000000","01000000020000000000000001000000"]
+  [16,"0100000002000000000000000000000000000000030000000E00000009000000","01000000020000000000000001000000"]
+  [17,"0100000002000000000000000000000000000000020000000E00000009000000","01000000020000000000000001000000"]
+  [21,"0100000002000000000000000000000000000000010000000E00000009000000","01000000020000000000000001000000"]
+  [22,"0100000002000000000000000000000000000000020000000E00000009000000","01000000020000000000000001000000"]
+  [26,"0100000002000000000000000000000000000000020000000E00000009000000","01000000020000000000000001000000"]
+SELECT rowid, snippet(t, '<', '>', '..', 1, 2), hex(matchinfo(t, 'l')) FROM t WHERE a MATCH 'running NEAR/2 "tw* three"' ORDER BY rowid
+  ! unrecognized matchinfo request: l
+SELECT rowid, hex(matchinfo(t, 'pcs')), snippet(t, '<', '>', '..', 0, -3) FROM t WHERE t MATCH 'ab' LIMIT 3
+  [3,"01000000020000000100000001000000","..<ab>, three, <ab>.."]
+  [4,"01000000020000000100000000000000","..abc. <ab>. two.."]
+  [6,"01000000020000000100000000000000","<ab> "]
+SELECT rowid, hex(matchinfo(t, 'pcs')), hex(matchinfo(t, 'ysbx')) FROM t WHERE t MATCH 'zz*'
+== 123: fts5(a, b UNINDEXED, columnsize=0)
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH 'one'
+  [2,"<one>. three t: t t t ","<one>. three t: t t.."]
+SELECT rowid, bm25(t), bm25(t) FROM t WHERE b MATCH 'running *' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 1, '', '', '~', 64), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'NEAR(four * abc ab, 0) AND on OR (été*) AND "one two" OR ^three' ORDER BY rank, rowid DESC
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'zz : one'
+  ! no such column: zz
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE t MATCH '"two three one"'
+SELECT rowid, bm25(t), highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'four + "" + on AND three on OR "a" : (ab) OR ^ abc'
+SELECT rowid, bm25(t, 3.0, 0.5), highlight(t, 0, '<', '>') FROM t WHERE b MATCH 'abc'
+SELECT rowid, rank, snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH 'on on NOT abc OR zz AND "a" : ab five OR abc' ORDER BY rank
+SELECT rowid, bm25(t), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE b MATCH 'running'
+SELECT rowid, rank, rank FROM t WHERE b MATCH 'ab *'
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH '^on'
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 't'
+  [2,"..<t> <t> <t> ","..<t> <t> <t> "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, -1, '<', '>', '..', 1) FROM t WHERE t MATCH '""' ORDER BY rank
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH 'running * NOT ^ two three OR run+on' LIMIT 3
+SELECT rowid, snippet(t, 1, '', '', '~', 64), snippet(t, 0, '<', '>', '..', 3) FROM t WHERE t MATCH '^abc * AND ab * AND NEAR(five+two+three run, 2)'
+SELECT rowid, snippet(t, -1, '<', '>', '..', 1), snippet(t, 1, '', '', '~', 64) FROM t WHERE a MATCH 'run OR two' ORDER BY rank
+  [3,"..<two> ","twofold. runs. running. two: runs, t, one. été three. "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), snippet(t, 1, '', '', '~', 64) FROM t WHERE b MATCH 'abc OR running' ORDER BY rowid DESC
+SELECT rowid, highlight(t, 0, '<', '>'), rank FROM t WHERE b MATCH '{a b} : (one AND ^ four+on)' ORDER BY rowid DESC
+SELECT rowid, highlight(t, 0, '<', '>'), highlight(t, 0, '<', '>') FROM t WHERE t MATCH 'run'
+SELECT rowid, highlight(t, 0, '<', '>'), bm25(t) FROM t WHERE t MATCH 'abc'
+SELECT rowid, snippet(t, 0, '<', '>', '..', 3), bm25(t) FROM t WHERE t MATCH 'two' ORDER BY rowid DESC
+  [3,"..x-y: <two> ","-9.6949152542e-7"]
+SELECT rowid, highlight(t, 1, '[', ']'), snippet(t, 1, '', '', '~', 64) FROM t WHERE t MATCH 'on AND été* AND (three) AND "two three one" OR ^ running AND running OR ^ one *' LIMIT 3
+  [2,null,null]
+SELECT rowid, bm25(t), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '^ ""'
+SELECT rowid, highlight(t, 1, '[', ']'), highlight(t, 1, '[', ']') FROM t WHERE b MATCH 'on on running NOT (été) OR ^ ""'
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, 1, '', '', '~', 64) FROM t WHERE b MATCH 'run' ORDER BY rank, rowid DESC
+SELECT rowid, highlight(t, 0, '<', '>'), snippet(t, -1, '<', '>', '..', 5) FROM t WHERE b MATCH 't' ORDER BY rank
+SELECT rowid, rank, highlight(t, 1, '[', ']') FROM t WHERE t MATCH 'two AND two OR abc+été + on * AND "" AND t + t OR "one two" two*'
+  [3,"-1.9389830508e-6","twofold. runs. running. two: runs, t, one. été three. "]
+SELECT rowid, snippet(t, -1, '<', '>', '..', 5), bm25(t, 3.0, 0.5) FROM t WHERE t MATCH 'one' ORDER BY rank, rowid DESC
+  [2,"<one>. three t: t t..","-1.5977653631e-6"]
+SELECT rowid, highlight(t, 1, '[', ']'), rank FROM t WHERE a MATCH 'run' LIMIT 3
+SELECT rowid, highlight(t, 1, '[', ']'), highlight(t, 0, '<', '>') FROM t WHERE t MATCH '"a" : (three)' ORDER BY rowid DESC
+  [2,null,"one. <three> t: t t t "]

@@ -9,26 +9,36 @@
 //! Writes the index of an FTS5 table as `SQLite` does: `v_data` has the words, `v_idx` with which
 //! word each page begins, `v_docsize` how many words each row has, and `v_config` the settings.
 
+pub(crate) mod auxiliary;
+pub(crate) mod expr;
 mod format;
+mod hits;
 mod index;
 mod segment;
+mod tombstone;
+mod walk;
 
-use crate::fts::definition::{Content, Definition};
+use crate::fts::definition::{Content, Definition, Detail};
+use crate::fts::search::{Hits, Order, Query};
 use crate::fts::tokenize::Tokenizer;
 use crate::fts::{FtsIndex, Op, Shadow};
-use format::{get, put, Structure, AVERAGES, STRUCTURE};
+use format::{get, put, Structure, AVERAGES};
 use index::Config;
 use segment::Words;
+use std::rc::Rc;
 use turso_core::Value;
 
 pub(crate) use crate::fts::Result;
+pub(crate) use format::STRUCTURE;
+pub(crate) use index::{read_columns, read_places, Entries};
+pub(crate) use segment::Entry;
 
 /// The version of the format that `v_config` has.
 const VERSION: i64 = 4;
 /// `FTS5_MAX_TOKEN_SIZE`
 const LONGEST_WORD: usize = 32768;
 
-fn damaged<T>() -> Result<T> {
+pub(crate) fn damaged<T>() -> Result<T> {
     Err("database disk image is malformed".to_string())
 }
 
@@ -41,6 +51,8 @@ pub(crate) trait Store {
     /// is, and one more if it has an index of a long list.
     fn add_page(&mut self, segment: u32, word: &[u8], page: i64) -> Result<()>;
     fn delete_pages(&mut self, segment: u32) -> Result<()>;
+    /// The page of a segment where a word can begin.
+    fn page_of(&mut self, segment: u32, word: &[u8]) -> Result<u32>;
 }
 
 impl Store for &Shadow {
@@ -79,34 +91,54 @@ impl Store for &Shadow {
         self.run(sql, &[Value::from_i64(segment.into())])?;
         Ok(())
     }
+
+    fn page_of(&mut self, segment: u32, word: &[u8]) -> Result<u32> {
+        let sql = "SELECT pgno FROM {idx} WHERE segid=?1 AND term<=?2 ORDER BY term DESC LIMIT 1";
+        let values = [Value::from_i64(segment.into()), Value::Blob(word.to_vec())];
+        let row = self.run(sql, &values)?;
+        let page = row.and_then(|row| row.first()?.as_int()).unwrap_or(0);
+        Ok(u32::try_from(page >> 1).unwrap_or(0))
+    }
 }
 
 /// An FTS5 table as its `CREATE VIRTUAL TABLE` has it.
 #[derive(Debug, Clone)]
 pub(crate) struct Table {
+    pub columns: Vec<String>,
     /// Of each column whether its words are in the index.
     is_indexed: Vec<bool>,
     /// How many characters the words of the other indexes have.
     prefixes: Vec<usize>,
     tokenizer: Tokenizer,
     has_sizes: bool,
-    /// Whether the texts are in a table of the application.
+    pub detail: Detail,
+    /// Whether the texts are in a table of the application, or nowhere.
     is_external: bool,
+    is_contentless: bool,
+    /// Whether rows can go though their texts are nowhere.
+    deletes: bool,
 }
 
 impl Table {
     pub fn new(made: &Definition) -> Option<Self> {
         Some(Table {
+            columns: made.columns.clone(),
             is_indexed: made.is_indexed.clone(),
             prefixes: made.prefixes.clone(),
             tokenizer: Tokenizer::of_fts5(&made.tokenizer)?,
             has_sizes: made.has_sizes,
+            detail: made.detail,
             is_external: made.content != Content::Own,
+            is_contentless: made.content == Content::None,
+            deletes: made.deletes,
         })
     }
 
-    fn config(shadow: &Shadow) -> Result<Config> {
-        let mut config = Config::default();
+    fn config(&self, shadow: &Shadow) -> Result<Config> {
+        let mut config = Config {
+            detail: self.detail,
+            ..Config::default()
+        };
         for row in shadow.rows("SELECT k, v FROM {config}")? {
             let [key, value] = &row[..] else {
                 continue;
@@ -131,6 +163,11 @@ impl Table {
                 "usermerge" => {
                     config.usermerge = within(2..=16).unwrap_or(config.usermerge);
                 }
+                "deletemerge" => match number {
+                    Some(n @ 0..=100) => config.deletemerge = n as u64,
+                    Some(101..) => config.deletemerge = 0,
+                    _ => {}
+                },
                 "crisismerge" => match number {
                     None => {}
                     Some(..=1) => config.crisismerge = 16,
@@ -219,6 +256,7 @@ impl Table {
         // The settings stay, and so does their number.
         let empty = Structure {
             cookie,
+            next_origin: u64::from(self.deletes),
             ..Structure::default()
         };
         store.set_block(STRUCTURE, &empty.write())?;
@@ -229,7 +267,7 @@ impl Table {
 
     /// `PRAGMA integrity_check` of it. (`sqlite3Fts5StorageIntegrity()`)
     fn check(&self, shadow: &Shadow) -> Result<()> {
-        let mut words = Words::default();
+        let mut words = Words::new(self.detail);
         let mut totals = vec![0; self.is_indexed.len() + 1];
         let mut expected = std::collections::BTreeSet::new();
         for op in shadow.content()? {
@@ -253,8 +291,9 @@ impl Table {
                 id: 1,
                 first: 1,
                 last,
+                ..format::Segment::default()
             };
-            let mut reader = segment::Reader::new(segment);
+            let mut reader = segment::Reader::new(segment, self.detail);
             while reader.next(&mut made)?.is_some() {
                 let entry = reader.take().unwrap_or_default();
                 expected.insert((entry.word, entry.rowid, entry.places));
@@ -262,7 +301,7 @@ impl Table {
         }
         let mut is_right = true;
         let mut store = shadow;
-        index::entries(&mut store, |entry| {
+        index::entries(&mut store, self.detail, |entry| {
             let key = (entry.word.clone(), entry.rowid, entry.places.clone());
             is_right &= expected.remove(&key);
         })?;
@@ -303,7 +342,10 @@ impl FtsIndex for Table {
             ));
         }
         if self.has_sizes {
-            all.push("CREATE TABLE {docsize}(id INTEGER PRIMARY KEY, sz BLOB)".to_string());
+            let origin = if self.deletes { ", origin INTEGER" } else { "" };
+            all.push(format!(
+                "CREATE TABLE {{docsize}}(id INTEGER PRIMARY KEY, sz BLOB{origin})"
+            ));
         }
         all.push("CREATE TABLE {config}(k PRIMARY KEY, v) WITHOUT ROWID".to_string());
         all
@@ -317,22 +359,46 @@ impl FtsIndex for Table {
     /// (`fts5StorageNewRowid()`)
     fn new_id(&self, shadow: &Shadow, highest: i64) -> Result<i64> {
         if !self.has_sizes {
-            return Err("datatype mismatch".to_string());
+            return Err(crate::fts::MISMATCH.to_string());
         }
         let row = shadow.run("SELECT max(id) FROM {docsize}", &[])?;
         let last = row.and_then(|row| row.first()?.as_int()).unwrap_or(0);
         Ok(last.max(highest).saturating_add(1))
     }
 
+    fn search(
+        &self,
+        shadow: &Shadow,
+        has_index: bool,
+        queries: &[Query],
+        order: &Order,
+        _language: i64,
+    ) -> Result<Rc<dyn Hits>> {
+        Ok(Rc::new(hits::Found::new(
+            self, shadow, has_index, queries, order,
+        )?))
+    }
+
+    fn refuses(&self, name: &str, is_update: bool) -> Option<String> {
+        let what = if is_update { "UPDATE" } else { "DELETE from" };
+        let is_refused = self.is_contentless && !self.deletes;
+        is_refused.then(|| format!("cannot {what} contentless fts5 table: {name}"))
+    }
+
+    fn deletes_at_once(&self) -> bool {
+        self.deletes
+    }
+
     fn can_delete(&self) -> bool {
-        self.is_external
+        self.is_external && !self.deletes
     }
 
     fn apply(&self, shadow: &Shadow, ops: &[Op]) -> Result<()> {
-        let config = Self::config(shadow)?;
+        let config = self.config(shadow)?;
         let mut totals = self.totals(shadow)?;
-        let mut words = Words::default();
+        let mut words = Words::new(self.detail);
         let mut last: Option<(i64, bool)> = None;
+        let (mut rows, mut deletes) = (0, 0);
         let mut store = shadow;
         for op in ops {
             // (sqlite3Fts5IndexBeginWrite())
@@ -340,12 +406,33 @@ impl FtsIndex for Table {
                 op.rowid < rowid || (op.rowid == rowid && !was_deleted)
             });
             if is_behind || words.bytes > config.hash_size {
-                index::add(&mut store, &config, std::mem::take(&mut words))?;
+                index::add(&mut store, &config, words.take(), (rows, deletes))?;
+                (rows, deletes) = (0, 0);
             }
             last = Some((op.rowid, op.is_deleted));
+            let id = Value::from_i64(op.rowid);
+            if self.deletes && op.is_deleted {
+                let sql = "SELECT origin FROM {docsize} WHERE id=?1";
+                let row = shadow.run(sql, std::slice::from_ref(&id))?;
+                let origin = row.and_then(|row| row.first()?.as_int()).unwrap_or(0);
+                if origin != 0 {
+                    let (count, last) =
+                        index::delete(&mut store, &config, origin as u64, op.rowid)?;
+                    deletes += count;
+                    shadow.last_block.set(last);
+                }
+                shadow.run("DELETE FROM {docsize} WHERE id=?1", &[id])?;
+                continue;
+            }
             let sizes = self.add(op, &mut words, &mut totals)?;
+            rows += u64::from(!op.is_deleted);
+            if self.deletes {
+                let origin = index::next_origin(&mut store)? as i64;
+                let values = [id, Value::Blob(sizes), Value::from_i64(origin)];
+                shadow.run("REPLACE INTO {docsize} VALUES(?1,?2,?3)", &values)?;
+                continue;
+            }
             if self.has_sizes {
-                let id = Value::from_i64(op.rowid);
                 if op.is_deleted {
                     shadow.run("DELETE FROM {docsize} WHERE id=?1", &[id])?;
                 } else {
@@ -358,29 +445,38 @@ impl FtsIndex for Table {
             return damaged();
         }
         Self::save_totals(shadow, &totals)?;
-        index::add(&mut store, &config, words)
+        index::add(&mut store, &config, words, (rows, deletes))
     }
 
     fn command(&self, shadow: &Shadow, command: &str, value: &Value) -> Result<bool> {
         let mut store = shadow;
         let is = |name: &str| command.eq_ignore_ascii_case(name);
+        if is("rebuild") && self.is_contentless {
+            let why = "'rebuild' may not be used with a contentless fts5 table";
+            return Err(why.to_string());
+        }
+        if is("delete") && self.deletes {
+            let why = "'delete' may not be used with a contentless_delete=1 table";
+            return Err(why.to_string());
+        }
         if is("rebuild") {
             self.clear(shadow)?;
             self.apply(shadow, &shadow.content()?)?;
         } else if is("optimize") {
-            index::optimize(&mut store, &Self::config(shadow)?)?;
+            index::optimize(&mut store, &self.config(shadow)?)?;
         } else if is("merge") {
             index::merge(
                 &mut store,
-                &Self::config(shadow)?,
+                &self.config(shadow)?,
                 value.as_int().unwrap_or(0),
             )?;
         } else if is("integrity-check") {
             // The texts of another table are compared only if the statement asks for it.
-            if !self.is_external || value.as_int().is_some_and(|n| n != 0) {
+            let is_asked = value.as_int().is_some_and(|n| n != 0);
+            if !self.is_external || (is_asked && !self.is_contentless) {
                 self.check(shadow)?;
             } else {
-                index::entries(&mut store, |_| {})?;
+                index::entries(&mut store, self.detail, |_| {})?;
             }
         } else if is("flush") {
             // What waits is written before each command.
@@ -411,6 +507,7 @@ impl Table {
             "automerge" => number.is_some_and(|n| (0..=64).contains(&n)),
             "usermerge" => number.is_some_and(|n| (2..=16).contains(&n)),
             "crisismerge" => number.is_some_and(|n| n >= 0),
+            "deletemerge" => number.is_some(),
             "secure-delete" => number.is_some_and(|n| n >= 0),
             "rank" => !matches!(value, Value::Null),
             _ => false,
@@ -462,6 +559,12 @@ impl Store for Memory {
         self.pages.retain(|(of, ..)| *of != segment);
         Ok(())
     }
+
+    fn page_of(&mut self, segment: u32, word: &[u8]) -> Result<u32> {
+        let pages = self.pages.iter().filter(|(of, ..)| *of == segment);
+        let page = pages.take_while(|(_, first, _)| first.as_slice() <= word);
+        Ok(page.last().map_or(0, |(.., page)| (page >> 1) as u32))
+    }
 }
 
 #[cfg(test)]
@@ -475,7 +578,7 @@ mod tests {
 
     fn all(store: &mut Memory) -> Expected {
         let mut found = Expected::new();
-        index::entries(store, |entry: &Entry| {
+        index::entries(store, Detail::Full, |entry: &Entry| {
             let (mut at, mut position, mut places) = (0, 0, Vec::new());
             while at < entry.places.len() {
                 position += get(&entry.places, &mut at).expect("sound") as u32 - 2;
@@ -523,7 +626,7 @@ mod tests {
                     break;
                 }
             }
-            index::add(&mut store, &config, words).expect("added");
+            index::add(&mut store, &config, words, (0, 0)).expect("added");
             assert_eq!(all(&mut store), expected, "step {step}");
         }
         index::optimize(&mut store, &config).expect("optimized");
@@ -543,11 +646,13 @@ mod tests {
         let mut store = Memory::default();
         let last = words.write(&mut store, 7, 200).expect("written");
         assert!(store.pages[0].2 & 1 == 1 && store.pages.len() == 2);
-        let mut reader = Reader::new(Segment {
+        let segment = Segment {
             id: 7,
             first: 1,
             last,
-        });
+            ..Segment::default()
+        };
+        let mut reader = Reader::new(segment, Detail::Full);
         let mut count = 0;
         while let Some(entry) = reader.next(&mut store).expect("sound") {
             count += 1;

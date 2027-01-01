@@ -42,6 +42,37 @@ const ORDERED: [&str; 4] = [
 ];
 const AGGREGATES: [&str; 6] = ["count", "sum", "total", "avg", "min", "max"];
 
+/// Whether `e` has an aggregate of its query.
+pub(crate) fn aggregates(rules: &Rules, e: &Expr) -> bool {
+    let mut is_found = false;
+    let _ = walk_expr(e, &mut |part: &Expr| {
+        is_found |= is_aggregate(rules, part, &AGGREGATES) || is_aggregate(rules, part, &ORDERED);
+        Ok(WalkControl::Continue)
+    });
+    is_found
+}
+
+/// Whether `e` is a call of one of `names` or of an aggregate of the application.
+fn is_aggregate(rules: &Rules, e: &Expr, names: &[&str]) -> bool {
+    match e {
+        Expr::FunctionCall {
+            name,
+            args,
+            filter_over,
+            ..
+        } => {
+            let name = name.as_str();
+            let single =
+                !matches!(name.to_ascii_lowercase().as_str(), "min" | "max") || args.len() == 1;
+            filter_over.over_clause.is_none()
+                && ((single && names.iter().any(|n| name.eq_ignore_ascii_case(n)))
+                    || rules.has_aggregate(name, args.len()))
+        }
+        Expr::FunctionCallStar { filter_over, .. } => filter_over.over_clause.is_none(),
+        _ => false,
+    }
+}
+
 /// Gives the queries of `stmt` `SQLite`'s order; whether there was any to
 /// give it to.
 pub(crate) fn in_order(stmt: &mut Stmt, rules: &Rules) -> bool {
@@ -234,23 +265,7 @@ impl Order<'_> {
     }
 
     fn is_aggregate(&self, e: &Expr, names: &[&str]) -> bool {
-        match e {
-            Expr::FunctionCall {
-                name,
-                args,
-                filter_over,
-                ..
-            } => {
-                let name = name.as_str();
-                let single =
-                    !matches!(name.to_ascii_lowercase().as_str(), "min" | "max") || args.len() == 1;
-                filter_over.over_clause.is_none()
-                    && ((single && names.iter().any(|n| name.eq_ignore_ascii_case(n)))
-                        || self.rules.has_aggregate(name, args.len()))
-            }
-            Expr::FunctionCallStar { filter_over, .. } => filter_over.over_clause.is_none(),
-            _ => false,
-        }
+        is_aggregate(self.rules, e, names)
     }
 
     /// The tables of `from`, if they are all ordinary ones.

@@ -18,6 +18,9 @@ const MOST_PREFIXES: usize = 31;
 /// `MAX_NPREFIX`
 const LONGEST_PREFIX: u64 = 10_000_000;
 
+/// The hidden column for the language of a row in a table without `languageid=`.
+pub(crate) const NO_LANGUAGE: &str = "__langid";
+
 /// Where the texts of the rows are.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) enum Content {
@@ -28,6 +31,15 @@ pub(crate) enum Content {
     None,
     /// In a table of the application.
     Table(String),
+}
+
+/// What an FTS5 index has of each word in a row: its places, the columns it is in, or neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Detail {
+    #[default]
+    Full,
+    Columns,
+    None,
 }
 
 /// A full-text table.
@@ -44,8 +56,16 @@ pub(crate) struct Definition {
     pub content_rowid: Option<String>,
     /// Whether it has `v_docsize`.
     pub has_sizes: bool,
+    pub detail: Detail,
+    /// Whether rows can go though their texts are nowhere: `contentless_delete=1`.
+    pub deletes: bool,
     /// Whether the lists of an FTS4 table begin with the highest id.
     pub descends: bool,
+    /// The column with the number of the language of a row: `languageid=`.
+    pub language: Option<String>,
+    /// The functions that the texts go through to `v_content` and back: `compress=` and
+    /// `uncompress=`.
+    pub packs: Option<(String, String)>,
     /// The names of `notindexed=`.
     left_out: Vec<String>,
     /// What it has that we can't write.
@@ -172,7 +192,8 @@ impl Definition {
         let has_columns = !names.is_empty();
         names.extend(of_table.iter().map(|name| name.to_ascii_lowercase()));
         if module != VTabEngine::Fts5 {
-            names.push("__langid".to_string());
+            let language = made.language.as_deref().unwrap_or(NO_LANGUAGE);
+            names.push(language.to_ascii_lowercase());
         }
         let count = names.len();
         names.sort_unstable();
@@ -193,7 +214,6 @@ impl Definition {
         if name.eq_ignore_ascii_case("rank") {
             return Err(format!("reserved fts5 table name: {name}"));
         }
-        let mut deletes = false;
         for arg in args {
             let wrong = || format!("parse error in \"{arg}\"");
             let (first, is_quoted, rest) = word(arg).ok_or_else(wrong)?;
@@ -213,7 +233,7 @@ impl Definition {
             };
             if value.is_some() {
                 let value = second.unwrap_or_default();
-                made.option(&first, &value, &mut deletes)?;
+                made.option(&first, &value)?;
                 continue;
             }
             if ["rank", "rowid"]
@@ -231,7 +251,7 @@ impl Definition {
             made.columns.push(first);
             made.is_indexed.push(second.is_none());
         }
-        if deletes {
+        if made.deletes {
             if made.content != Content::None {
                 return Err("contentless_delete=1 requires a contentless table".to_string());
             }
@@ -243,7 +263,7 @@ impl Definition {
     }
 
     /// `fts5ConfigParseSpecial()`
-    fn option(&mut self, name: &str, value: &str, deletes: &mut bool) -> Result<(), String> {
+    fn option(&mut self, name: &str, value: &str) -> Result<(), String> {
         // (Any beginning of a name will do.)
         let given = name.to_ascii_lowercase();
         let is = |option: &str| option.starts_with(&given);
@@ -278,10 +298,7 @@ impl Definition {
                 table => Content::Table(table.to_string()),
             };
         } else if is("contentless_delete") {
-            *deletes = flag("contentless_delete", value)?;
-            if *deletes {
-                self.unknown = Some("it has the option contentless_delete=1".to_string());
-            }
+            self.deletes = flag("contentless_delete", value)?;
         } else if is("content_rowid") {
             if self.content_rowid.is_some() {
                 return Err("multiple content_rowid=... directives".to_string());
@@ -291,11 +308,14 @@ impl Definition {
             self.has_sizes = flag("columnsize", value)?;
         } else if is("detail") {
             let value = value.to_ascii_lowercase();
-            let all = ["none", "full", "columns"];
-            let mut of = all.iter().filter(|name| name.starts_with(&value));
+            let all = [
+                ("none", Detail::None),
+                ("full", Detail::Full),
+                ("columns", Detail::Columns),
+            ];
+            let mut of = all.iter().filter(|(name, _)| name.starts_with(&value));
             match (of.next(), of.next()) {
-                (Some(&"full"), None) => {}
-                (Some(other), None) => self.unknown = Some(format!("it has detail={other}")),
+                (Some((_, detail)), None) => self.detail = *detail,
                 _ => return Err("malformed detail=... directive".to_string()),
             }
         } else if is("tokendata") {
@@ -340,7 +360,7 @@ impl Definition {
             has_sizes: is_fts4,
             ..Definition::default()
         };
-        let (mut left_out, mut packs, mut unpacks) = (Vec::new(), false, false);
+        let (mut left_out, mut pack, mut unpack) = (Vec::new(), None, None);
         let mut prefixes = String::new();
         for arg in args {
             let after = arg
@@ -365,8 +385,8 @@ impl Definition {
                     made.has_sizes = false;
                 }
                 "prefix" => prefixes = value,
-                "compress" => packs = true,
-                "uncompress" => unpacks = true,
+                "compress" => pack = Some(value),
+                "uncompress" => unpack = Some(value),
                 "order" => {
                     made.descends = value.eq_ignore_ascii_case("desc");
                     if !made.descends && !value.eq_ignore_ascii_case("asc") {
@@ -379,16 +399,21 @@ impl Definition {
                         _ => Content::Table(value),
                     }
                 }
-                "languageid" => made.unknown = Some(format!("it has languageid={value}")),
+                "languageid" => made.language = Some(value),
                 "notindexed" => left_out.push(value),
                 _ => return Err(format!("unrecognized parameter: {arg}")),
             }
         }
         if made.content != Content::Own {
-            (packs, unpacks) = (false, false);
+            (pack, unpack) = (None, None);
         }
-        if made.columns.is_empty() && !matches!(made.content, Content::Table(_)) {
-            made.columns.push("content".to_string());
+        if made.columns.is_empty() {
+            match made.content {
+                Content::Own => made.columns.push("content".to_string()),
+                // (The columns would be those of a table without a name.)
+                Content::None => return Err("no such table: main.".to_string()),
+                Content::Table(_) => {}
+            }
         }
         made.read_old_prefixes(&prefixes)
             .ok_or_else(|| format!("error parsing prefix parameter: {prefixes}"))?;
@@ -401,20 +426,25 @@ impl Definition {
         if let Some(name) = missing.filter(|_| !made.columns.is_empty()) {
             return Err(format!("no such column: {name}"));
         }
-        if packs != unpacks {
-            let missing = if packs { "uncompress" } else { "compress" };
-            return Err(format!("missing {missing} parameter in fts4 constructor"));
-        }
-        if packs {
-            made.unknown = Some("it has the option compress=".to_string());
-        }
+        made.packs = match (pack, unpack) {
+            (Some(pack), Some(unpack)) => Some((pack, unpack)),
+            (None, None) => None,
+            (pack, _) => {
+                let missing = pack.map_or("compress", |_| "uncompress");
+                return Err(format!("missing {missing} parameter in fts4 constructor"));
+            }
+        };
         Ok(made)
     }
 
     /// A table without columns of its own gets those of the table with its texts.
     pub fn take_columns(&mut self, columns: Vec<String>) {
         if self.columns.is_empty() {
-            self.columns = columns;
+            let is_language = |c: &String| {
+                let language = self.language.iter();
+                language.into_iter().any(|l| l.eq_ignore_ascii_case(c))
+            };
+            self.columns = columns.into_iter().filter(|c| !is_language(c)).collect();
         }
         if self.is_indexed.len() < self.columns.len() {
             let is = |column: &String| self.left_out.iter().any(|l| l.eq_ignore_ascii_case(column));

@@ -338,10 +338,15 @@ pub(super) struct Reader {
 
 impl Reader {
     pub fn new(store: &mut dyn Store, root: &Root) -> Result<Self> {
+        Self::at(store, root, root.start)
+    }
+
+    /// Begins with a leaf.
+    fn at(store: &mut dyn Store, root: &Root, first: i64) -> Result<Self> {
         let mut reader = Self {
             leaf: Vec::new(),
             at: 0,
-            next: root.start,
+            next: first,
             last: root.last_leaf,
             word: Some(Vec::new()),
             list: Vec::new(),
@@ -399,8 +404,7 @@ impl Reader {
 }
 
 /// Calls `each` with every word of the segments, of which the newest is the first, and with its
-/// list: of a row that is in several of them it has what the newest one says.
-/// (`sqlite3Fts3SegReaderStep()`)
+/// list.
 pub(super) fn merge(
     store: &mut dyn Store,
     newest_first: &[Root],
@@ -408,31 +412,135 @@ pub(super) fn merge(
     leaves_out_deleted: bool,
     mut each: impl FnMut(&mut dyn Store, &[u8], &[u8]) -> Result<()>,
 ) -> Result<()> {
-    let mut readers = Vec::new();
-    for root in newest_first {
-        readers.push(Reader::new(store, root)?);
+    let mut merged = Merged::from(store, newest_first, descends, b"")?;
+    while let Some((word, mut rows)) = merged.next(store)? {
+        rows.retain(|(_, places)| !leaves_out_deleted || !places.is_empty());
+        if !rows.is_empty() {
+            each(store, &word, &list_of(&rows, descends))?;
+        }
     }
-    while let Some(word) = readers.iter().filter_map(|r| r.word.clone()).min() {
+    Ok(())
+}
+
+/// Reads the words of several segments: of a row that is in several of them it has what the newest
+/// one says. (`sqlite3Fts3SegReaderStep()`)
+pub(super) struct Merged {
+    readers: Vec<Reader>,
+    descends: bool,
+}
+
+impl Merged {
+    /// Begins with the first word that isn't before `word`.
+    pub fn from(
+        store: &mut dyn Store,
+        newest_first: &[Root],
+        descends: bool,
+        word: &[u8],
+    ) -> Result<Self> {
+        let mut readers = Vec::new();
+        for root in newest_first {
+            let mut reader = if word.is_empty() || root.start == 0 {
+                Reader::new(store, root)?
+            } else {
+                let leaf = leaf_of(store, root, word)?;
+                Reader::at(store, root, leaf)?
+            };
+            while reader.word.as_ref().is_some_and(|here| &here[..] < word) {
+                reader.advance(store)?;
+            }
+            readers.push(reader);
+        }
+        Ok(Self { readers, descends })
+    }
+
+    /// The next word with its rows, also those that it is no longer in.
+    pub fn next(&mut self, store: &mut dyn Store) -> Result<Option<(Vec<u8>, Vec<Row>)>> {
+        let Some(word) = self.readers.iter().filter_map(|r| r.word.clone()).min() else {
+            return Ok(None);
+        };
         let mut rows: BTreeMap<i64, Vec<u8>> = BTreeMap::new();
-        for reader in &mut readers {
+        for reader in &mut self.readers {
             if reader.word.as_ref() != Some(&word) {
                 continue;
             }
-            for (id, places) in rows_of(&reader.list, descends)? {
+            for (id, places) in rows_of(&reader.list, self.descends)? {
                 rows.entry(id).or_insert(places);
             }
             reader.advance(store)?;
         }
-        let kept = rows
-            .into_iter()
-            .filter(|(_, places)| !leaves_out_deleted || !places.is_empty());
-        let mut kept: Vec<Row> = kept.collect();
-        if descends {
-            kept.reverse();
+        let mut rows: Vec<Row> = rows.into_iter().collect();
+        if self.descends {
+            rows.reverse();
         }
-        if !kept.is_empty() {
-            each(store, &word, &list_of(&kept, descends))?;
+        Ok(Some((word, rows)))
+    }
+}
+
+/// The leaf where `word` is, if it is in the segment. (`fts3SelectLeaf()`)
+fn leaf_of(store: &mut dyn Store, root: &Root, word: &[u8]) -> Result<i64> {
+    let mut node = root.root.clone();
+    loop {
+        let mut at = 0;
+        let height = get(&node, &mut at)?;
+        if height == 0 {
+            return Ok(root.start);
         }
+        let mut child = get(&node, &mut at)?;
+        let mut here: Vec<u8> = Vec::new();
+        let mut is_first = true;
+        while at < node.len() {
+            let mut size = || usize::try_from(get(&node, &mut at)?).or_else(|_| damaged());
+            let same = if is_first { 0 } else { size()? };
+            let rest = size()?;
+            is_first = false;
+            let new = at.checked_add(rest).and_then(|end| node.get(at..end));
+            let Some(new) = new.filter(|_| same <= here.len()) else {
+                return damaged();
+            };
+            here.truncate(same);
+            here.extend_from_slice(new);
+            at += rest;
+            if here.as_slice() > word {
+                break;
+            }
+            child += 1;
+        }
+        if height == 1 {
+            return Ok(child);
+        }
+        node = match store.block(child)? {
+            Some(node) => node,
+            None => return damaged(),
+        };
+    }
+}
+
+/// Calls `each` with the lists of the words that are `word`, or that begin with it if
+/// `is_prefix`.
+pub(super) fn find(
+    store: &mut dyn Store,
+    root: &Root,
+    (word, is_prefix): (&[u8], bool),
+    each: &mut dyn FnMut(&[u8], &[u8]) -> Result<()>,
+) -> Result<()> {
+    let leaf = if root.start == 0 {
+        0
+    } else {
+        leaf_of(store, root, word)?
+    };
+    let mut reader = Reader::at(store, root, leaf)?;
+    while let Some(here) = &reader.word {
+        let is_it = if is_prefix {
+            here.starts_with(word)
+        } else {
+            here == word
+        };
+        if is_it {
+            each(here, &reader.list)?;
+        } else if here.as_slice() > word {
+            return Ok(());
+        }
+        reader.advance(store)?;
     }
     Ok(())
 }

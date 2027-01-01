@@ -317,7 +317,7 @@ $queries = ['SELECT a FROM t',
 - [x] Port the estimate: `estimateTableWidth()`, `estimateIndexWidth()` and the width part of `sqlite3AffinityType()`, as `BTreeTable::row_width() -> u32` and `Index::row_width() -> u32`.
 - [x] Use it for kind 4 as `whereLoopAddBtree()` does, then fix kinds 1 to 3 (one commit in the engine for all: they share the choice of the index).
 
-What is left: 3 of the 760 queries, and 403 of the 5,544 in `gaps/order_without_order_by_more`, a harder test that is new (two indexes, `ANALYZE`, `DISTINCT` of two columns, joins, `WITHOUT ROWID`). In all of them the engine finds another index cheaper than C does. Phase F has the step that ends this.
+What this left, 3 of the 760 queries and 403 of 5,544 in `gaps/order_without_order_by_more`, is done since: see task 15.
 
 ---
 
@@ -327,7 +327,7 @@ Today a search goes through all rows of `<name>_content` and looks at the words.
 
 **Decision:** we write C's index in C's format, and go on searching as today. That solves both items with the smaller half of the work. Reading the index, which would also make searches fast, is a later step.
 
-**Done**, but for what "Still to do" lists at the end of this phase. The tests haven't been run as a suite yet: that is phase F.
+**Done.** What this phase left is tasks 17 and 18.
 
 ### Task 9: FTS5
 
@@ -339,7 +339,7 @@ Today a search goes through all rows of `<name>_content` and looks at the words.
 - **How it hangs together:** triggers that only the schema in memory has note each row that comes or goes. Before the transaction commits, a new hook of the engine (`ConnectionHooks::before_commit`) writes their words to the index, through the trait `FtsIndex`.
 - **A merge** goes to its end. C does it in pieces, a few pages with each write.
 - **`content=` with the name of a table** works too, with the command `delete`.
-- **Without an index C can read:** tables with `content=''`, `contentless_delete=1` or `detail=` other than `full`. We make and search them as before the plan. Those C made are refused for writing, with the reason.
+- **Tables with `content=''`, `contentless_delete=1` or another `detail=` than `full`** came with task 18.
 
 **Checked on the way:** C and we took turns with one file, 20 rounds of random changes for each of 11 kinds of tables. After each round C's `integrity-check` has to pass, and both have to find the same rows for 20 searches. Our existing tables, which have no index, get one at their first write.
 
@@ -349,13 +349,7 @@ Today a search goes through all rows of `<name>_content` and looks at the words.
 
 - **Tables:** `_content`, `_segments` and `_segdir`; for FTS4 also `_docsize` and `_stat`.
 - **Differences from FTS5:** the format of the word lists, the `simple` and `porter` tokenizers, `prefix=` and `order=`.
-- **Without an index C can read:** tables with `languageid=` or `compress=`, and `content=""`.
-
-**Still to do**, each for itself, and none of it in this plan's time:
-
-- **Searches with the index.** A search still goes through all rows: 25 ms for 20,000 rows, where C takes 0.2 to 0.6 ms. Our reading of the search text is also simpler than C's: no `NEAR`, no `^`, no `{a b}:`, and no error for a mistake in it. A port of `fts5_expr.c` and `fts3_expr.c` with `bm25()`, `snippet()` and `matchinfo()` repairs both, and then tables with `content=''` work too. About 3 hours.
-- `detail=none` and `detail=column`, `contentless_delete=1`, `languageid=`, `compress=`: about 1 hour together, after the searches.
-- The modules `fts5vocab`, `fts4aux` and `fts3tokenize`, which we don't have: about 1 hour.
+- **Tables with `languageid=`, `compress=` or `content=""`**, and the searches with the index, came with tasks 17 and 18.
 
 ---
 
@@ -426,16 +420,12 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 | prepared select by key | 35,212, 20.5 µs | 35,101, 19.9 µs | 11,136, 7.4 µs |
 | `querySingle()` | 77,618, 47 µs | 21,316, 10 µs | 18,999, 6.8 µs |
 
-- [x] The costs of C for `DISTINCT`, `min()` and `max()` on one table (`optimizer/distinct_scan.rs` in the engine), so that both take the same index. `order_without_order_by` differs in 3 of 760 queries and `order_without_order_by_more` in 248 of 5,544. What is left are lists with `IN` on the second column of an index, tables of a few rows after `ANALYZE`, joins, and `OR`.
+- [x] The costs of C for `DISTINCT`, `min()` and `max()` on one table, so that both take the same index. Task 15 put a port of C's planner in its place.
 - [x] `INSERT` with integers and texts, and a select of a UTF-8 database: no more than 1% above before. The insert takes 19,225 instructions (before 20,149, C 6,063), a select of 100,000 rows 345 M (before 345 M, 0.1% less; C 312 M).
 - [x] The 760 queries of task 8 and 120 more, on 50,000 rows: 15.7 s in all, before 412 s, C 9.8 s. By instructions, two kinds of query are more than 10% slower than before: `SELECT DISTINCT b,a FROM t WHERE a>1000` (41%) and a join of `t` with itself by its `INTEGER PRIMARY KEY` (31%). Both read the index that C reads, which the order of C's rows needs.
 - [x] Upstream's open reports on damaged files, beginning with [#14577](https://github.com/tursodatabase/turso/issues/14577): the examples of #14577, #14387, #14509, #14117, #11291, #14548, #12728 and #11661 give what C gives (`gaps/reports_upstream`). Two faults were ours and are repaired: a page count in the header that isn't valid was believed, and `PRAGMA index_list` called a `UNIQUE` with another collation the index of the `PRIMARY KEY`.
 
-**Found here, and not repaired:**
-
-- A schema row without SQL (#14381): C opens the file and the first query fails; ours refuses to open it.
-- `a IN (SELECT b FROM t)` copies the values to a table of its own where C reads an index on `b` that is there: up to 13 times C's time.
-- Still over twice C's time: a select of a subquery, and `group_concat()`.
+**Found here:** still over twice C's time are a select of a subquery, and `group_concat()` (task 16). The two other faults are repaired (tasks 13 and 14).
 
 **Finish**
 
@@ -451,16 +441,20 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 
 Every item gets a test with C's output, and a commit in the engine where the change is there. The times are my own working time with builds.
 
-- [ ] **Task 13: `a IN (SELECT b FROM t)`** reads an index on `b`, or the table for its rowid, as `sqlite3FindInIndex()` does. About 30 minutes.
-- [ ] **Task 14: small faults.** About 45 minutes.
-  - a schema row without SQL (#14381): the file opens, and the first query fails
-  - an index whose own `COLLATE` names a collation of the application (`gaps/collation_in_schema`)
-  - `OR FAIL` and `OR ROLLBACK` for R*Tree tables (`gaps/rtree_or_fail`)
-  - a `DELETE` or `UPDATE` in a damaged file changes as many rows as C's before it stops
-- [ ] **Task 15: row order.** The 3 of 760 and 248 of 5,544 queries that read another index than C. About 2 hours.
+- [x] **Task 13: `a IN (SELECT b FROM t)`** reads an index on `b`, or the table for its rowid, as `sqlite3FindInIndex()` does (`gaps/in_operator_reads_index`).
+- [ ] **Task 14: small faults.**
+  - [x] a schema row without SQL (#14381): the file opens, and the first query fails. All other damage to a schema as well (`gaps/damaged_schemas`), but for `VACUUM` in 2 of its cases
+  - [x] an index whose own `COLLATE` names a collation of the application (`gaps/collation_in_schema`)
+  - [x] `OR FAIL` and `OR ROLLBACK` for R*Tree tables (`gaps/rtree_or_fail`)
+  - [x] `PRAGMA integrity_check` and `quick_check` say what C says
+  - [ ] a `DELETE` or `UPDATE` in a damaged file changes as many rows as C's before it stops, and what is in pages that were freed (`gaps/damaged_files`: 91 of 3,532 lines)
+- [x] **Task 15: row order.** The engine has a port of C's planner (`where.c`) and merges subqueries as `flattenSubquery()` does. None of 43,400 random queries gives its rows in another order (`gaps/order_of_random_queries`, `order_of_subqueries`, `merged_subqueries`, `like_reads_index`), and none of the 760 and 5,544 above.
+  - [ ] The authorizer is asked about the queries in a query after all their names, as C does it.
 - [ ] **Task 16: prepared statements.** A select takes 3 times as many instructions as C, an insert too. Also `group_concat()` and a select of a subquery. About 2 hours.
-- [ ] **Task 17: full-text searches with the index,** with C's language for searches, `bm25()`, `snippet()`, `matchinfo()` and tables with `content=''`. About 3 hours.
-- [ ] **Task 18: the other full-text options and modules:** `detail=none` and `column`, `contentless_delete=1`, `languageid=`, `compress=`; `fts5vocab`, `fts4aux` and `fts3tokenize`. About 2 hours.
+- [x] **Task 17: full-text searches with the index,** with C's language for searches, `bm25()`, `snippet()`, `matchinfo()` and tables with `content=''`.
+- [x] **Task 18: the other full-text options and modules:** `detail=none` and `column`, `contentless_delete=1`, `languageid=`, `compress=`; `fts5vocab`, `fts4aux` and `fts3tokenize`.
+
+**C's results that we don't give, because C is wrong there:** `x COLLATE NOCASE = 'a' OR x COLLATE BINARY = 'Z'` loses a row in 3.45.1, `NOT IN` with a NULL finds rows over a `DESC` index, and some searches in an FTS5 table with `detail=column` crash it.
 
 ---
 

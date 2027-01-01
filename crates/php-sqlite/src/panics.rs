@@ -19,7 +19,7 @@ use turso_core::LimboError;
 pub(crate) const FAULT: &str = "the database engine failed: ";
 
 /// The text of a malformed page.
-const MALFORMED: &str = "database disk image is malformed";
+pub(crate) const MALFORMED: &str = "database disk image is malformed";
 
 /// What the engine says of a row to be deleted that its index lacks.
 const NOT_IN_INDEX: &str = "IdxDelete: no matching index entry";
@@ -83,6 +83,21 @@ const DAMAGE: [&str; 55] = [
     "Invalid Text value",
     NOT_IN_INDEX,
 ];
+
+/// Whether a damage that [`is_damage`] knows is in the record of a row.
+pub(crate) fn is_row_damage(message: &str) -> bool {
+    const OF_ROW: [&str; 8] = [
+        "column ",
+        "record ",
+        "Record ",
+        "an index entry does not end",
+        "Data section too small",
+        "Invalid serial type",
+        "Reserved serial type",
+        "Payload too small",
+    ];
+    OF_ROW.iter().any(|begin| message.starts_with(begin))
+}
 
 /// Whether `message`, of an error the engine calls corrupt, is about a damaged
 /// page. It says corrupt of sound files too where it can't do what `SQLite`

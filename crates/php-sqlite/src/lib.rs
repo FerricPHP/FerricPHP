@@ -75,6 +75,7 @@ pub mod row_template;
 mod rtree;
 mod rtree_sql;
 mod savepoints;
+mod search_sql;
 mod sorter;
 pub mod sqlite3;
 mod texts;

@@ -57,12 +57,25 @@ pub(crate) fn get_u32(from: &[u8], at: &mut usize) -> Result<u32> {
     u32::try_from(get(from, at)?).or_else(|_| damaged())
 }
 
+/// What the structure of a table with `contentless_delete=1` has after its first four bytes.
+/// (`FTS5_STRUCTURE_V2`)
+const VERSION_2: [u8; 4] = [0xff, 0, 0, 1];
+
 /// A b-tree of words: the pages `first` to `last`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Segment {
     pub id: u32,
     pub first: u32,
     pub last: u32,
+    /// Which writes the words come from, in a table with `contentless_delete=1`: `v_docsize` has
+    /// the number of the write of each row.
+    pub first_origin: u64,
+    pub last_origin: u64,
+    /// How many pages the hash table of the rows that are gone has.
+    pub tombstone_pages: u32,
+    pub tombstones: u64,
+    /// How many rows were written.
+    pub entries: u64,
 }
 
 impl Segment {
@@ -87,6 +100,8 @@ pub(crate) struct Structure {
     /// How many pages were written.
     pub written: u64,
     pub levels: Vec<Level>,
+    /// The number of the next write, or 0 in a table without `contentless_delete=1`.
+    pub next_origin: u64,
 }
 
 impl Structure {
@@ -95,10 +110,8 @@ impl Structure {
         let Some((cookie, rest)) = data.split_first_chunk::<4>() else {
             return damaged();
         };
-        if rest.starts_with(&[0xff, 0, 0, 1]) {
-            return Err("its table has contentless_delete=1".to_string());
-        }
-        let at = &mut 4;
+        let has_origins = rest.starts_with(&VERSION_2);
+        let at = &mut if has_origins { 8 } else { 4 };
         let (levels, mut segments) = (get(data, at)?, get(data, at)?);
         if levels > MOST_SEGMENTS as u64 || segments > MOST_SEGMENTS as u64 {
             return damaged();
@@ -107,6 +120,7 @@ impl Structure {
             cookie: u32::from_be_bytes(*cookie),
             written: get(data, at)?,
             levels: Vec::new(),
+            next_origin: u64::from(has_origins),
         };
         for _ in 0..levels {
             let (merging, count) = (get(data, at)?, get(data, at)?);
@@ -123,11 +137,21 @@ impl Structure {
                 segments: Vec::new(),
             };
             for _ in 0..count {
-                let segment = Segment {
+                let mut segment = Segment {
                     id: get_u32(data, at)?,
                     first: get_u32(data, at)?,
                     last: get_u32(data, at)?,
+                    ..Segment::default()
                 };
+                if has_origins {
+                    segment.first_origin = get(data, at)?;
+                    segment.last_origin = get(data, at)?;
+                    segment.tombstone_pages = get_u32(data, at)?;
+                    segment.tombstones = get(data, at)?;
+                    segment.entries = get(data, at)?;
+                    let next = segment.last_origin.saturating_add(1);
+                    structure.next_origin = structure.next_origin.max(next);
+                }
                 if segment.last < segment.first || segment.last > i32::MAX as u32 {
                     return damaged();
                 }
@@ -144,6 +168,9 @@ impl Structure {
     /// `fts5StructureWrite()`
     pub fn write(&self) -> Vec<u8> {
         let mut to = self.cookie.to_be_bytes().to_vec();
+        if self.next_origin > 0 {
+            to.extend(VERSION_2);
+        }
         put(&mut to, self.levels.len() as u64);
         put(&mut to, self.segments() as u64);
         put(&mut to, self.written);
@@ -153,6 +180,17 @@ impl Structure {
             for segment in &level.segments {
                 for n in [segment.id, segment.first, segment.last] {
                     put(&mut to, u64::from(n));
+                }
+                if self.next_origin > 0 {
+                    for n in [
+                        segment.first_origin,
+                        segment.last_origin,
+                        u64::from(segment.tombstone_pages),
+                        segment.tombstones,
+                        segment.entries,
+                    ] {
+                        put(&mut to, n);
+                    }
                 }
             }
         }

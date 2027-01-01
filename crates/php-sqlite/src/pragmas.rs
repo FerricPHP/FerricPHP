@@ -8,6 +8,7 @@
 use crate::collations;
 use crate::dialect::{self, find_all, COMPILE_OPTIONS};
 use crate::ffi::step_blocking;
+use crate::fts::search;
 use crate::{compat, rewrite, texts};
 use std::sync::{Arc, OnceLock};
 use turso_core as tc;
@@ -207,6 +208,17 @@ pub(crate) fn tables() -> tc::Result<&'static [Named]> {
     made.push((
         Arc::from("sqlite_stmt"),
         Arc::new(Table::Virtual(Arc::new(sqlite_stmt))),
+    ));
+    let found = tc::VirtualTable::new_internal(
+        search::ROWS.to_string(),
+        &search::Rows::columns(),
+        VTabKind::TableValuedFunction,
+        Arc::new(RwLock::new(search::Rows)),
+        SqliteIdentRules::get(),
+    )?;
+    made.push((
+        Arc::from(search::ROWS),
+        Arc::new(Table::Virtual(Arc::new(found))),
     ));
     Ok(TABLES.get_or_init(|| made))
 }
@@ -474,6 +486,7 @@ impl InternalVirtualTable for PragmaTable {
             args: [None, None],
             rows: Vec::new(),
             at: 0,
+            rowid: 0,
         })))
     }
 
@@ -541,16 +554,19 @@ struct Cursor {
     args: [Option<String>; 2],
     rows: Vec<Row>,
     at: usize,
+    /// It goes on when the rows are read anew. (`pragmaVtabNext()`)
+    rowid: i64,
 }
 
 impl InternalVirtualTableCursor for Cursor {
     fn next(&mut self) -> Result<bool, LimboError> {
         self.at += 1;
+        self.rowid += 1;
         Ok(self.at < self.rows.len())
     }
 
     fn rowid(&self) -> i64 {
-        i64::try_from(self.at).map_or(i64::MAX, |n| n + 1)
+        self.rowid
     }
 
     fn column(&self, column: usize) -> Result<Value, LimboError> {
@@ -588,6 +604,7 @@ impl InternalVirtualTableCursor for Cursor {
             };
         }
         self.at = 0;
+        self.rowid += 1;
         let [arg, schema] = &self.args;
         self.rows = rows(&self.conn, self.pragma, arg.as_deref(), schema.as_deref())?;
         Ok(!self.rows.is_empty())

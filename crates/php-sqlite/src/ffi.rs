@@ -102,6 +102,8 @@ const SQLITE_SCHEMA: i32 = 17;
 pub(crate) const SQLITE_TOOBIG: i32 = 18;
 /// `SQLITE_CONSTRAINT`.
 pub(crate) const SQLITE_CONSTRAINT: i32 = 19;
+/// `SQLITE_MISMATCH`.
+const SQLITE_MISMATCH: i32 = 20;
 /// `SQLITE_MISUSE`.
 pub(crate) const SQLITE_MISUSE: i32 = 21;
 /// `SQLITE_NOLFS`.
@@ -399,6 +401,11 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
             return (SQLITE_CORRUPT, Some(m.clone().into_bytes()));
         }
         LimboError::SqlError(m) if m == crate::rtree::LOCKED => return (SQLITE_LOCKED, None),
+        LimboError::SqlError(m) if m == crate::fts::CONSTRAINT => {
+            return (SQLITE_CONSTRAINT, None);
+        }
+        LimboError::SqlError(m) if m == crate::fts::ABORT => return (SQLITE_ABORT, None),
+        LimboError::SqlError(m) if m == crate::fts::MISMATCH => return (SQLITE_MISMATCH, None),
         _ => {}
     }
     if let Some(code) = io_error_code(&err) {
@@ -595,20 +602,6 @@ fn is_end_tx(sql: &[u8]) -> bool {
     };
     let rest = after_keyword(rest, b"transaction").unwrap_or(rest);
     after_keyword(rest, b"to").is_none()
-}
-
-/// Whether `sql` is `PRAGMA [schema.]integrity_check` or `quick_check`.
-fn is_integrity_pragma(sql: &[u8]) -> bool {
-    let Some(rest) = after_keyword(sql, b"pragma") else {
-        return false;
-    };
-    let toks = compat::tokens(rest);
-    let name = match toks.as_slice() {
-        [_, dot, n, ..] if dot.is(rest, ".") => n.name(rest),
-        [n, ..] => n.name(rest),
-        _ => return false,
-    };
-    name.eq_ignore_ascii_case("integrity_check") || name.eq_ignore_ascii_case("quick_check")
 }
 
 /// Whether `sql` is a `SELECT ... FROM ...` without a top-level `ORDER BY`,
@@ -2221,6 +2214,9 @@ impl compat::Settings for Connection {
             }
         }
         self.rules.set_case_sensitive_like(on);
+        if let Some(engine) = self.engine() {
+            engine.set_like_rules(self.rules.like_rules());
+        }
     }
 
     fn set_secure_delete(&self, mode: i64) {
@@ -2707,6 +2703,7 @@ fn open_engine(
 ) -> Result<Arc<tc::Database>, OpenError> {
     // A text may have any bytes ([`crate::rawtext`]).
     tc::raw_text::enable();
+    tc::set_collation_finder(collations::find);
     let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(dialect::PhpDialect::new());
     if let Some(shared) = &target.shared {
         tc::Database::open_shared_memory(shared, dialect).map_err(OpenError::of)
@@ -2901,7 +2898,9 @@ impl Need {
                 // engine begins to read `main` with a savepoint.
                 tc::Insn::Savepoint { .. } if db == tc::MAIN_DB_ID => need = Need::Read,
                 tc::Insn::Checkpoint { .. } | tc::Insn::VacuumInto { .. } => need = Need::Read,
-                tc::Insn::VOpen { cursor_id } if !is_rtree(stmt, *cursor_id) => need = Need::Read,
+                tc::Insn::VOpen { cursor_id, .. } if !is_rtree(stmt, *cursor_id) => {
+                    need = Need::Read
+                }
                 // `rtreecheck()` reads by itself, its first argument may be
                 // another database than `main`.
                 tc::Insn::Function { func, .. }
@@ -3073,7 +3072,7 @@ fn leaves_main_alone(stmt: &tc::Statement) -> bool {
             {
                 return false;
             }
-            Insn::VOpen { cursor_id } if !is_rtree(stmt, *cursor_id) => return false,
+            Insn::VOpen { cursor_id, .. } if !is_rtree(stmt, *cursor_id) => return false,
             Insn::Savepoint { .. }
             | Insn::AutoCommit { .. }
             | Insn::Program { .. }
@@ -3219,6 +3218,38 @@ fn refused(why: Refusal) -> (i32, Vec<u8>) {
         }
     };
     (code, errstr(code))
+}
+
+/// The pragmas that read the schema. (`PragFlg_NeedSchema`)
+const NEED_SCHEMA: [&str; 21] = [
+    "auto_vacuum",
+    "cache_size",
+    "default_cache_size",
+    "foreign_key_check",
+    "foreign_key_list",
+    "incremental_vacuum",
+    "index_info",
+    "index_list",
+    "index_xinfo",
+    "integrity_check",
+    "journal_mode",
+    "max_page_count",
+    "optimize",
+    "page_count",
+    "quick_check",
+    "stats",
+    "synchronous",
+    "table_info",
+    "table_list",
+    "table_xinfo",
+    "wal_checkpoint",
+];
+
+/// `SQLite`'s message on the schema of database `db`, if it is not sound.
+fn malformed_in(conn: &tc::Connection, db: usize) -> Option<Vec<u8>> {
+    conn.with_schema(db, |schema| {
+        schema.malformed().map(|m| m.as_bytes().to_vec())
+    })
 }
 
 /// What a statement does to a savepoint.
@@ -4162,6 +4193,7 @@ impl Connection {
             Stmt::CreateVirtualTable(t) => {
                 let module = t.module_name.as_str();
                 let ours = crate::rtree::is_module(module)
+                    || crate::fts::listing::is_module(module)
                     || crate::vtabs::VTabEngine::from_module(module).is_some();
                 return ours.then(|| own(&t.tbl_name).unwrap_or("main".to_string()));
             }
@@ -4171,6 +4203,9 @@ impl Connection {
         };
         let (db, name) = (own(name), name.name.as_str());
         if let Some((db, _)) = crate::rtree::named(&self.engine()?, db.as_deref(), name) {
+            return Some(db);
+        }
+        if let Some((db, _)) = crate::fts::listing::named(&self.engine()?, db.as_deref(), name) {
             return Some(db);
         }
         let _ = self.rules.vtab_meta(db.as_deref(), name)?;
@@ -4203,6 +4238,8 @@ impl Connection {
             (table.name, Vec::from(shadows))
         } else if let Some(meta) = self.rules.vtab_meta(Some(db), given) {
             (meta.name.clone(), meta.shadow_table_names())
+        } else if let Some((_, name)) = crate::fts::listing::named(&conn, Some(db), given) {
+            (name, Vec::new())
         } else if *if_exists {
             return Ok(Vec::new());
         } else {
@@ -4286,8 +4323,10 @@ impl Connection {
             return Err(e);
         }
         let writes = |made: &tc::ast::CreateVirtualTable| {
-            let module = crate::vtabs::VTabEngine::from_module(made.module_name.as_str());
+            let name = made.module_name.as_str();
+            let module = crate::vtabs::VTabEngine::from_module(name);
             module.is_none_or(|module| module == crate::vtabs::VTabEngine::Fts5)
+                && !crate::fts::listing::is_module(name)
         };
         if matches!(&stmt, Stmt::CreateVirtualTable(made) if writes(made)) {
             // (In SQLite the last statement of that wrote the root node, or a setting.)
@@ -5202,6 +5241,28 @@ impl Connection {
                 file.state.cover(false);
                 file.settle(&conn, runs);
             }
+            if !runs && crate::fts::any() {
+                for (database, name) in crate::fts::optimize_later(&conn) {
+                    self.optimize(&conn, &database, &name);
+                }
+            }
+        }
+    }
+
+    /// Does what `optimize()` of FTS3 has found to do in a statement that only read.
+    fn optimize(&self, conn: &Arc<tc::Connection>, database: &str, name: &str) {
+        let alone = conn.get_auto_commit();
+        if alone && self.transaction("BEGIN IMMEDIATE").is_err() {
+            return;
+        }
+        let (rowid, changes) = (conn.last_insert_rowid(), conn.changes());
+        conn.start_nested();
+        let made = crate::fts::optimize(conn, database, name);
+        conn.end_nested();
+        conn.update_last_rowid(rowid);
+        conn.set_changes(changes);
+        if alone {
+            let _ = self.transaction(if made.is_ok() { "COMMIT" } else { "ROLLBACK" });
         }
     }
 
@@ -5529,7 +5590,7 @@ impl Connection {
             (SQLITE_CANTOPEN, why.into_bytes())
         };
         // The schemas that no statement has read yet are read first.
-        if let Some(why) = self.look(true) {
+        if let Some(why) = self.look(true).or_else(|| self.malformed(&conn, b"")) {
             return Err(why);
         }
         prepare_file(&mut target).map_err(|_| cannot())?;
@@ -5560,9 +5621,13 @@ impl Connection {
             journal: Cell::new(JOURNAL_DELETE),
             helper: Some(helper),
         };
-        let attached = self
-            .take(&opened, Need::Read)
-            .and_then(|()| self.attach_opened(&conn, &target.path, &opened.name, &opened.state));
+        let attached = self.take(&opened, Need::Read).and_then(|()| {
+            let its_own = opened.helper.as_ref().filter(|_| !self.writes_schema());
+            if let Some(message) = its_own.and_then(|helper| malformed_in(helper, tc::MAIN_DB_ID)) {
+                return Err((SQLITE_CORRUPT, message));
+            }
+            self.attach_opened(&conn, &target.path, &opened.name, &opened.state)
+        });
         match attached {
             Ok(db) => {
                 opened.db = db;
@@ -5763,6 +5828,11 @@ impl Connection {
             text = format!("table {table} has {rest}");
         }
         let sql = String::from_utf8_lossy(sql);
+        // (`SQLite` reads the texts with a statement of its own.)
+        let missing = text.strip_prefix("no such function: ");
+        if missing.is_some_and(|name| !sql.contains(name) && self.rules.packs_with(name)) {
+            text = "SQL logic error".to_string();
+        }
         // The engine refuses a trigger that writes to any virtual table.
         let unsafe_use = text.strip_prefix("unsafe use of virtual table \"");
         let table = unsafe_use.and_then(|rest| rest.strip_suffix('"'));
@@ -6186,6 +6256,26 @@ impl Connection {
         Some((Instead::Sql(compat::NOTHING.to_string()), used))
     }
 
+    /// Whether `PRAGMA writable_schema` is on and counts.
+    fn writes_schema(&self) -> bool {
+        self.writable_schema.get() && !self.defensive.get()
+    }
+
+    /// Why `sql` can't be prepared if it needs the schema and that of a database
+    /// has a row that is not sound (`sqlite3ReadSchema()`).
+    fn malformed(&self, conn: &tc::Connection, sql: &[u8]) -> Option<(i32, Vec<u8>)> {
+        let files = self.files.borrow();
+        let message = files.iter().find_map(|f| malformed_in(conn, f.db))?;
+        let is_other = pragma_name(sql).is_some_and(|(_, name)| {
+            let mut all = NEED_SCHEMA.iter();
+            !all.any(|pragma| pragma.eq_ignore_ascii_case(&name))
+        });
+        if self.writes_schema() || is_transaction(sql) || is_other {
+            return None;
+        }
+        Some((SQLITE_CORRUPT, message))
+    }
+
     /// Notes why a file could not be read.
     fn locked_out(&self, (code, message): (i32, Vec<u8>)) -> i32 {
         self.set_error(code, Some(message));
@@ -6375,6 +6465,25 @@ impl Connection {
         // known while somebody writes to the file.
         let _settled = self.settled();
         let unread = look.then(|| self.look_for(sql)).flatten();
+        // (`VACUUM` sets `SQLITE_WriteSchema`, and the schema is read again.)
+        let unread = unread.or_else(|| {
+            let vacuums = starts_with_keyword(sql, b"vacuum");
+            if !vacuums {
+                return self.malformed(&conn, sql);
+            }
+            let files = self.files.borrow();
+            let mut schemas = files.iter();
+            let is_damaged = |f: &Opened| conn.with_schema(f.db, tc::schema::Schema::is_damaged);
+            schemas
+                .any(is_damaged)
+                .then(|| (SQLITE_CORRUPT, errstr(SQLITE_CORRUPT)))
+        });
+        if let Some(why) = unread
+            .clone()
+            .filter(|_| starts_with_keyword(sql, b"vacuum"))
+        {
+            return Err(self.locked_out(why));
+        }
         let asked = self.authorize(sql)?;
         let words = Look::at(sql);
         // A statement that is not to run as it is has no other effect either.
@@ -7041,12 +7150,11 @@ impl Connection {
         let undone = begun.is_some_and(|b| b.alone || b.within.is_some());
         let texts = self.schema_texts(change.database.as_deref(), false);
         let mut texts = texts.into_iter().flatten();
-        // Of an index it can't keep it would write what stands for it.
-        let refused = texts.find_map(|(_, [_, name, sql])| {
-            collations::changes_text("ALTER TABLE", &name, &sql)
-                .or_else(|| (!undone && collations::count(&sql) > 0).then(collations::unsupported))
-        });
-        refused.map_or(Ok(()), Err)
+        let refused = !undone && texts.any(|(_, [_, _, sql])| collations::count(&sql) > 0);
+        if refused {
+            return Err(collations::unsupported());
+        }
+        Ok(())
     }
 
     /// Runs `sql`, which begins or ends a transaction: every one this crate
@@ -7441,6 +7549,7 @@ impl Connection {
         if all.is_empty() {
             drop(functions);
             self.rules.count_like();
+            conn.set_like_rules(self.rules.like_rules());
             let removed = Arc::make_mut(&mut conn.syms.write().functions)
                 .remove(&key)
                 .is_some();
@@ -7453,6 +7562,7 @@ impl Connection {
         functions.insert(key.clone(), Rc::clone(&all));
         drop(functions);
         self.rules.count_like();
+        conn.set_like_rules(self.rules.like_rules());
         let made = if matches!(*all[0].1, UserFunction::Scalar(_)) {
             tc::ExternalFunc::new_native_scalar(
                 key.clone(),
@@ -7813,13 +7923,6 @@ impl Connection {
         }
         if self.rules.readings.any() {
             return refuse("cannot VACUUM - SQL statements in progress".to_string());
-        }
-        let texts = collations::any().then(|| self.schema_texts(Some(&name), false));
-        let mut texts = texts.flatten().into_iter().flatten();
-        let own =
-            texts.find_map(|(_, [_, name, sql])| collations::changes_text("VACUUM", &name, &sql));
-        if let Some(e) = own {
-            return Err(self.error_in(e, sql));
         }
         let main = name.eq_ignore_ascii_case("main");
         let in_memory = if main {
@@ -9064,17 +9167,6 @@ impl RawStatement {
                 // It has no rows for the caller, and its transaction ends here.
                 res = self.conn.stepped(stmt);
             }
-            if let Err(ref err) = res {
-                if self.state.get() == StepState::Ready
-                    && is_integrity_pragma(self.text())
-                    && (matches!(err, LimboError::Corrupt(_))
-                        || err.sqlite_extended_result_code() & 0xff == SQLITE_CORRUPT)
-                {
-                    let rows = vec![vec![tc::Value::build_text(err.to_string())]];
-                    *self.buffered.borrow_mut() = Some(BufferedRows::new(&self.conn, rows));
-                    res = Ok(true);
-                }
-            }
             res
         };
         self.conn.rules.running.set(outer);
@@ -9098,6 +9190,7 @@ impl RawStatement {
         if res.is_ok() && !self.leaves_others {
             self.conn.note_attach_or_detach(self.text());
         }
+        let is_of_row = matches!(&res, Err(LimboError::Corrupt(why)) if panics::is_row_damage(why));
         let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
         if let (Some(change), Some(begun)) = (&self.change, begun) {
             if res.is_err() {
@@ -9105,9 +9198,9 @@ impl RawStatement {
             }
             res = self.conn.end_change(change, &begun, res);
         }
-        if matches!(&res, Err((code, _)) if code & 0xff == SQLITE_CORRUPT) {
-            // The program of these pragmas goes on with a last row then
-            // (`P3` of its `OP_Init`).
+        if is_of_row && matches!(&res, Err((code, _)) if code & 0xff == SQLITE_CORRUPT) {
+            // The program of these pragmas goes on with a last row when a column can't be
+            // read (`P3` of its `OP_Init`).
             if let Some(name) = check_name(self.text()) {
                 let text = text_of(&errstr(SQLITE_CORRUPT));
                 let row = self
@@ -10476,7 +10569,7 @@ mod tests {
     /// The file is `SQLite`'s: two indexes of `t` name a collation the column
     /// doesn't have, and the key of `w`, a table without rowid, has NOCASE.
     #[test]
-    fn what_is_sorted_by_another_collation_is_not_written() {
+    fn what_is_sorted_by_another_collation_is_written() {
         struct Ci;
         impl CollationFunction for Ci {
             fn compare(&self, a: &[u8], b: &[u8]) -> i32 {
@@ -10491,33 +10584,17 @@ mod tests {
         let db = Connection::open(file, 0x2).unwrap();
         db.create_collation(b"ci", Some(Box::new(Ci)));
         assert_eq!(rows_of(&db, "SELECT count(*) FROM t"), "5");
-        let read_only = "can only be read: its index";
-        let changes = "is not possible in this database: the";
-        for (sql, why) in [
-            ("INSERT INTO t(a) VALUES ('d')", read_only),
-            ("REPLACE INTO t(id, a) VALUES (1, 'd')", read_only),
-            ("UPDATE t SET a = 'd' WHERE id = 1", read_only),
-            ("DELETE FROM t WHERE id = 1", read_only),
-            ("REINDEX", read_only),
-            ("PRAGMA integrity_check", read_only),
-            ("VACUUM", changes),
-            ("ALTER TABLE u ADD COLUMN z", changes),
-            (
-                "CREATE INDEX j ON t(a COLLATE ci)",
-                "not supported in indexes",
-            ),
+        for sql in [
+            "UPDATE t SET a = 'd' WHERE id = 1",
+            "REINDEX",
+            "VACUUM",
+            "CREATE INDEX j ON t(a COLLATE ci)",
+            "DROP INDEX j",
         ] {
-            let rc = db
-                .prepare(sql.as_bytes())
-                .map_or_else(|rc| rc, |s| s.step());
-            assert_eq!(rc, SQLITE_ERROR, "{sql}");
-            let message = String::from_utf8_lossy(&db.errmsg()).into_owned();
-            assert!(message.contains(why), "{sql}: {message}");
-            // Nothing of it is left open.
-            assert!(db.get_autocommit(), "{sql}");
+            let stmt = db.prepare(sql.as_bytes()).expect(sql);
+            assert_eq!(stmt.step(), SQLITE_DONE, "{sql}");
         }
-        assert_eq!(std::fs::read(&path).unwrap(), own);
-        // One of the engine's own collations is no reason.
+        assert_eq!(rows_of(&db, "PRAGMA integrity_check"), "ok");
         assert_eq!(rows_of(&db, "SELECT count(*) FROM w"), "4");
         for sql in [
             "DROP INDEX i",

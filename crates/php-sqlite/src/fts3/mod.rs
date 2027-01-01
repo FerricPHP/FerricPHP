@@ -13,13 +13,19 @@
 //! The segments of a level become one of the next when there are 16. `SQLite` can also merge them
 //! in pieces, for the commands `merge` and `automerge`; here a merge goes to its end.
 
+mod expr;
+mod hits;
 mod segment;
+mod snippet;
+mod walk;
 
 use crate::fts::definition::{Content, Definition};
+use crate::fts::search::{integer_of, text_value, Hits, Order, Query};
 use crate::fts::tokenize::Tokenizer;
 use crate::fts::{FtsIndex, Op, Shadow};
 use segment::{get, put, Root, Words, Writer};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use turso_core::Value;
 
 use crate::fts::Result;
@@ -81,8 +87,10 @@ pub(crate) struct Table {
     is_fts4: bool,
     has_sizes: bool,
     descends: bool,
-    /// Whether the texts are in a table of the application.
+    has_languages: bool,
+    /// Whether the texts are in a table of the application, or nowhere.
     is_external: bool,
+    is_contentless: bool,
 }
 
 impl Table {
@@ -96,7 +104,9 @@ impl Table {
             is_fts4,
             has_sizes: made.has_sizes,
             descends: made.descends,
+            has_languages: made.language.is_some(),
             is_external: made.content != Content::Own,
+            is_contentless: made.content == Content::None,
         })
     }
 
@@ -269,14 +279,38 @@ impl Table {
         Ok(())
     }
 
+    /// The first level of an index. Each language has its own ones. (`getAbsLevel()`)
+    fn level(&self, language: i64, index: usize) -> i64 {
+        (language * self.prefixes.len() as i64 + index as i64) * LEVELS
+    }
+
+    /// (`langidFromSelect()`)
+    fn language_of(&self, op: &Op) -> i64 {
+        let value = op.texts.get(self.columns.len());
+        let value = value.filter(|_| self.has_languages);
+        value.map_or(0, |text| {
+            i64::from(integer_of(&text_value(Some(text.clone()))) as i32)
+        })
+    }
+
+    /// The first levels of all indexes of all languages. (`SQL_SELECT_ALL_LANGID`)
+    fn levels(&self, shadow: &Shadow) -> Result<Vec<i64>> {
+        let sql = "SELECT 0 UNION SELECT level / (1024 * ?1) FROM {segdir}";
+        let count = self.prefixes.len();
+        let rows = shadow.rows_with(sql, &[Value::from_i64(count as i64)])?;
+        let languages = rows.iter().filter_map(|row| row.first()?.as_int());
+        let of = |language| (0..count).map(move |index| self.level(language, index));
+        Ok(languages.flat_map(of).collect())
+    }
+
     /// Writes the words of each index as a segment of level 0. (`sqlite3Fts3PendingTermsFlush()`)
-    fn flush(&self, shadow: &Shadow, words: &mut [Words]) -> Result<()> {
+    fn flush(&self, shadow: &Shadow, words: &mut [Words], language: i64) -> Result<()> {
         for (i, words) in words.iter_mut().enumerate() {
             let words = std::mem::take(words);
             if words.is_empty() {
                 continue;
             }
-            let level = i as i64 * LEVELS;
+            let level = self.level(language, i);
             let at = self.free_place(shadow, level)?;
             let mut store = shadow;
             let mut writer = Writer::new(&mut store, Self::node_size(shadow)?)?;
@@ -354,14 +388,21 @@ impl Table {
 
     /// `fts3DoIntegrityCheck()`
     fn check(&self, shadow: &Shadow) -> Result<()> {
-        let mut words = self.no_words();
+        let mut all: BTreeMap<i64, Words> = BTreeMap::new();
+        let levels = self.levels(shadow)?;
+        all.extend(levels.into_iter().map(|level| (level, Words::default())));
+        let mut words: BTreeMap<i64, Vec<Words>> = BTreeMap::new();
         for op in shadow.content()? {
-            self.add(&op, &mut words);
+            let of = words.entry(self.language_of(&op));
+            self.add(&op, of.or_insert_with(|| self.no_words()));
         }
-        for (i, words) in words.into_iter().enumerate() {
+        for (language, words) in words {
+            let of = words.into_iter().enumerate();
+            all.extend(of.map(|(i, words)| (self.level(language, i), words)));
+        }
+        for (first, words) in all {
             let expected: BTreeMap<_, _> = words.lists(self.descends).collect();
             let mut found = BTreeMap::new();
-            let first = i as i64 * LEVELS;
             let all = Self::segments(shadow, first, first + LEVELS - 1)?;
             let mut store = shadow;
             segment::merge(&mut store, &all, self.descends, true, |_, word, list| {
@@ -375,10 +416,19 @@ impl Table {
         Ok(())
     }
 
+    /// Whether an index has more than one segment.
+    fn can_be_optimized(&self, shadow: &Shadow) -> Result<bool> {
+        for first in self.levels(shadow)? {
+            if Self::segments(shadow, first, first + LEVELS - 1)?.len() > 1 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Makes one segment of all that an index has. (`fts3DoOptimize()`)
     fn optimize(&self, shadow: &Shadow) -> Result<()> {
-        for i in 0..self.prefixes.len() {
-            let first = i as i64 * LEVELS;
+        for first in self.levels(shadow)? {
             let all = Self::segments(shadow, first, first + LEVELS - 1)?;
             if all.len() > 1 {
                 let highest = Self::highest(shadow, first)?;
@@ -387,6 +437,64 @@ impl Table {
             }
         }
         Ok(())
+    }
+}
+
+/// Counts for each word how many rows have it, and how often, for `fts4aux`.
+pub(crate) struct Counts {
+    shadow: Shadow,
+    merged: segment::Merged,
+}
+
+/// A word, and of all columns and then of each one how many rows have it and how often.
+type Counted = (Vec<u8>, Vec<(i64, i64)>);
+
+impl Counts {
+    /// Begins with the first word that isn't before `word`. (`fts4aux` doesn't know how many
+    /// indexes the table has, and which way its lists go, and `SQLite` finds other words where that
+    /// counts.)
+    pub fn new(shadow: Shadow, language: i64, word: &[u8]) -> Result<Self> {
+        let first = language * LEVELS;
+        let all = Table::segments(&shadow, first, first + LEVELS - 1)?;
+        let merged = segment::Merged::from(&mut &shadow, &all, false, word)?;
+        Ok(Self { shadow, merged })
+    }
+
+    /// (`fts3auxNextMethod()`)
+    pub fn next(&mut self) -> Result<Option<Counted>> {
+        while let Some((word, rows)) = self.merged.next(&mut &self.shadow)? {
+            let rows = rows.iter().filter(|(_, places)| !places.is_empty());
+            let mut counts = vec![(0, 0); 2];
+            let mut is_there = false;
+            for (_, places) in rows {
+                is_there = true;
+                counts[0].0 += 1;
+                let (mut at, mut column, mut is_first) = (0, 1, true);
+                while at < places.len() {
+                    let number = get(places, &mut at)?;
+                    if std::mem::take(&mut is_first) && number > 1 {
+                        counts[1].0 += 1;
+                    }
+                    if number != 1 {
+                        counts[column].1 += 1;
+                        counts[0].1 += 1;
+                        continue;
+                    }
+                    column = match usize::try_from(get(places, &mut at)? as i32) {
+                        Ok(column @ 1..) => column + 1,
+                        _ => return damaged(),
+                    };
+                    if counts.len() <= column {
+                        counts.resize(column + 1, (0, 0));
+                    }
+                    counts[column].0 += 1;
+                }
+            }
+            if is_there {
+                return Ok(Some((word, counts)));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -410,8 +518,9 @@ impl FtsIndex for Table {
         let names = self.columns.iter().enumerate();
         let names = names.map(|(i, name)| format!(", 'c{i}{}'", name.replace('\'', "''")));
         let names: String = names.collect();
+        let language = if self.has_languages { ", langid" } else { "" };
         let mut all = vec![
-            format!("CREATE TABLE {{content}}(docid INTEGER PRIMARY KEY{names})"),
+            format!("CREATE TABLE {{content}}(docid INTEGER PRIMARY KEY{names}{language})"),
             "CREATE TABLE {segments}(blockid INTEGER PRIMARY KEY, block BLOB)".to_string(),
             "CREATE TABLE {segdir}(level INTEGER,idx INTEGER,start_block INTEGER,\
              leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))"
@@ -430,7 +539,7 @@ impl FtsIndex for Table {
     }
 
     fn new_id(&self, _: &Shadow, _: i64) -> Result<i64> {
-        Err("constraint failed".to_string())
+        Err(crate::fts::CONSTRAINT.to_string())
     }
 
     fn begin(&self, _: &Shadow) -> Result<bool> {
@@ -451,7 +560,11 @@ impl FtsIndex for Table {
         // none at some time.
         let added = ops.iter().filter(|op| !op.is_deleted).count() as i64;
         let sql = "SELECT count(*) FROM (SELECT 1 FROM {content} LIMIT ?1)";
-        let now = number(shadow.run(sql, &[Value::from_i64(added + 1)])?).unwrap_or(0);
+        let now = if self.is_external {
+            0
+        } else {
+            number(shadow.run(sql, &[Value::from_i64(added + 1)])?).unwrap_or(0)
+        };
         let mut rows = now - added + (ops.len() as i64 - added);
         // (One whose texts are elsewhere never counts as empty.)
         let counts = now <= added && !self.is_external;
@@ -463,13 +576,19 @@ impl FtsIndex for Table {
         };
         let mut words = self.no_words();
         let mut last: Option<(i64, bool)> = None;
+        let mut language = 0;
         for op in ops {
             // (fts3PendingTermsDocid())
             let is_behind = last
                 .is_some_and(|(id, was_deleted)| op.rowid < id || (op.rowid == id && !was_deleted));
-            if is_behind || words.iter().map(|w| w.bytes).sum::<usize>() > MOST_WAITING {
-                self.flush(shadow, &mut words)?;
+            let of_row = self.language_of(op);
+            if is_behind
+                || of_row != language
+                || words.iter().map(|w| w.bytes).sum::<usize>() > MOST_WAITING
+            {
+                self.flush(shadow, &mut words, language)?;
             }
+            language = of_row;
             last = Some((op.rowid, op.is_deleted));
             let sizes = self.add(op, &mut words);
             rows += if op.is_deleted { -1 } else { 1 };
@@ -504,12 +623,30 @@ impl FtsIndex for Table {
         if self.is_fts4 {
             shadow.run("REPLACE INTO {stat} VALUES(0,?1)", &[blob(&totals)])?;
         }
-        self.flush(shadow, &mut words)
+        self.flush(shadow, &mut words, language)
+    }
+
+    fn search(
+        &self,
+        shadow: &Shadow,
+        has_index: bool,
+        queries: &[Query],
+        order: &Order,
+        language: i64,
+    ) -> Result<Rc<dyn Hits>> {
+        Ok(Rc::new(hits::Answer::new(
+            self,
+            shadow,
+            has_index,
+            queries,
+            (order.descends(), language),
+        )?))
     }
 
     fn command(&self, shadow: &Shadow, command: &str, _: &Value) -> Result<bool> {
         let command = command.to_ascii_lowercase();
         match command.as_str() {
+            "rebuild" | "integrity-check" if self.is_contentless => return Ok(false),
             "optimize" => self.optimize(shadow)?,
             "rebuild" => {
                 self.clear(shadow)?;

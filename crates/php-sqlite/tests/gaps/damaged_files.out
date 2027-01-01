@@ -1,0 +1,3532 @@
+== 1
+PRAGMA integrity_check:
+  ["*** in database main ***\nMultiple uses for byte 448 of page 22"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nMultiple uses for byte 448 of page 22"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nMultiple uses for byte 448 of page 22"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nMultiple uses for byte 448 of page 22"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  14 rows, 1397718057, 11 database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 2
+PRAGMA integrity_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 3
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 7 page 33: btreeInitPage() returns error code 11\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 7 page 33: btreeInitPage() returns error code 11\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 7 page 33: btreeInitPage() returns error code 11\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 7 page 33: btreeInitPage() returns error code 11"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ! database disk image is malformed
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  ! database disk image is malformed
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 4
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA integrity_check(t):
+  ["row 18 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ! database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 5
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 260\nTree 3 page 15 cell 3: Failed to read ptrmap key=218103808\nTree 3 page 15 cell 3: invalid page number 218103808\nPage 21: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 260\nTree 3 page 15 cell 3: Failed to read ptrmap key=218103808\nTree 3 page 15 cell 3: invalid page number 218103808\nPage 21: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: size is 4 but should be 260\nTree 3 page 15 cell 3: Failed to read ptrmap key=218103808\nTree 3 page 15 cell 3: invalid page number 218103808"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 3 page 15 cell 3: Failed to read ptrmap key=218103808\nTree 3 page 15 cell 3: invalid page number 218103808"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  17 rows, 2135910695, 11 database disk image is malformed
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 6
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 6"]
+  ["row 7 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 6"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: size is 4 but should be 6"]
+  ["row 7 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 7
+PRAGMA integrity_check:
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 8
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11\nPage 11: never used\nPage 12: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11\nPage 11: never used\nPage 12: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11\nPage 11: never used\nPage 12: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  ! database disk image is malformed
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  ! database disk image is malformed
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 9
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 7 page 34 cell 11: Extends off end of page\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  ["row 19 missing from index wv"]
+  ["row 21 missing from index wv"]
+  ["row 23 missing from index wv"]
+  ["row 25 missing from index wv"]
+  ["row 27 missing from index wv"]
+  ["row 29 missing from index wv"]
+  ["row 31 missing from index wv"]
+  ["row 34 missing from index wv"]
+  ["row 36 missing from index wv"]
+  ["row 38 missing from index wv"]
+  ["row 41 missing from index wv"]
+  ["row 43 missing from index wv"]
+  ["row 45 missing from index wv"]
+  14 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 7 page 34 cell 11: Extends off end of page\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 7 page 34 cell 11: Extends off end of page\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 7 page 34 cell 11: Extends off end of page"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ! database disk image is malformed
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  28 rows, 4240386258, 11 database disk image is malformed
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 10
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: invalid page number 83886106\nTree 2 page 2: free space corruption\nTree 4 page 31: free space corruption\nPage 11: never used\nPage 12: never used\nPage 13: never used\nPage 14: never used\nPage 19: never used\nPage 20: never used\nPage 25: never used\nPage 26: never used\nPage 27: never used\nPage 28: never used\nPage 29: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: invalid page number 83886106\nTree 2 page 2: free space corruption\nTree 4 page 31: free space corruption\nPage 11: never used\nPage 12: never used\nPage 13: never used\nPage 14: never used\nPage 19: never used\nPage 20: never used\nPage 25: never used\nPage 26: never used\nPage 27: never used\nPage 28: never used\nPage 29: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: invalid page number 83886106\nTree 2 page 2: free space corruption\nTree 4 page 31: free space corruption"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 2 page 2: free space corruption\nTree 4 page 31: free space corruption"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 11
+PRAGMA integrity_check:
+  ["row 9 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 9 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 9 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3567524227, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 12
+PRAGMA integrity_check:
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 13
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 3 page 3: btreeInitPage() returns error code 11\nPage 12: never used\nPage 13: never used\nPage 14: never used\nPage 15: never used\nPage 20: never used\nPage 21: never used\nPage 26: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 3 page 3: btreeInitPage() returns error code 11\nPage 12: never used\nPage 13: never used\nPage 14: never used\nPage 15: never used\nPage 20: never used\nPage 21: never used\nPage 26: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 3 page 3: btreeInitPage() returns error code 11\nPage 12: never used\nPage 13: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 3 page 3: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  ! database disk image is malformed
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  ! database disk image is malformed
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 14
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 5: free space corruption\nPage 21: never used\nPage 22: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 5: free space corruption\nPage 21: never used\nPage 22: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 5: free space corruption\nPage 21: never used\nPage 22: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 5 page 5: free space corruption"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 15
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 8 page 25: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 8 page 25: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 8 page 25: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  13 rows, 2925470363, 11 database disk image is malformed
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 16
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 7 page 24: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 7 page 24: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 7 page 24: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  13 rows, 2925470363, 11 database disk image is malformed
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 17
+PRAGMA integrity_check:
+  ["row 18 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 18 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 18 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 18
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 2308"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 2308"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: size is 4 but should be 2308"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 19
+PRAGMA integrity_check:
+  ["row 17 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 17 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 17 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3179349462, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 20
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA integrity_check(t):
+  ["row 9 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 5 page 21: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ! database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 21
+PRAGMA integrity_check:
+  ["*** in database main ***\nmax rootpage (8) disagrees with header (67108872)"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nmax rootpage (8) disagrees with header (67108872)"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nmax rootpage (8) disagrees with header (67108872)"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 22
+PRAGMA integrity_check:
+  ["*** in database main ***\nincremental_vacuum enabled with a max rootpage of zero"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nincremental_vacuum enabled with a max rootpage of zero"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nincremental_vacuum enabled with a max rootpage of zero"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 23
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 32 cell 16: Offset 182 out of range 197..508"]
+  ["row 31 missing from index tcd"]
+  ["row 32 missing from index tcd"]
+  3 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 32 cell 16: Offset 182 out of range 197..508"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 32 cell 16: Offset 182 out of range 197..508"]
+  ["row 31 missing from index tcd"]
+  ["row 32 missing from index tcd"]
+  3 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 5 page 32 cell 16: Offset 182 out of range 197..508"]
+  ["row 31 missing from index tcd"]
+  ["row 32 missing from index tcd"]
+  3 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,5740]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 24
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 117440516\nTree 3 page 34: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 117440516\nTree 3 page 34: btreeInitPage() returns error code 11"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: size is 4 but should be 117440516\nTree 3 page 34: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 3 page 34: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  27 rows, 2434687918, 11 database disk image is malformed
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 25
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: freelist leaf count too big on page 27\nFreelist: invalid page number 167855872\nTree 8 page 25 cell 12: Extends off end of page\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: freelist leaf count too big on page 27\nFreelist: invalid page number 167855872\nTree 8 page 25 cell 12: Extends off end of page\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: freelist leaf count too big on page 27\nFreelist: invalid page number 167855872\nTree 8 page 25 cell 12: Extends off end of page"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  25 rows, 3990747524, 11 database disk image is malformed
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 26
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: invalid page number 538\nPage 26: never used\nPage 27: never used\nPage 28: never used\nPage 29: never used"]
+  ["row 7 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: invalid page number 538\nPage 26: never used\nPage 27: never used\nPage 28: never used\nPage 29: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: invalid page number 538\nPage 26: never used\nPage 27: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 27
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: invalid page number 100663323\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: invalid page number 100663323\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: invalid page number 100663323\nPage 27: never used\nPage 28: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 28
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 2 page 14 cell 3: overflow list length is 1 but should be 2\nTree 2 page 13 cell 12: Rowid 19 out of order\nMultiple uses for byte 140 of page 13\nPage 20: never used"]
+  ["row 7 missing from index tb"]
+  ["NULL value in t.c"]
+  ["row 14 missing from index tcd"]
+  ["row 14 missing from index tb"]
+  5 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 2 page 14 cell 3: overflow list length is 1 but should be 2\nTree 2 page 13 cell 12: Rowid 19 out of order\nMultiple uses for byte 140 of page 13\nPage 20: never used"]
+  ["NULL value in t.c"]
+  2 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 2 page 14 cell 3: overflow list length is 1 but should be 2\nTree 2 page 13 cell 12: Rowid 19 out of order\nMultiple uses for byte 140 of page 13"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 2 page 14 cell 3: overflow list length is 1 but should be 2\nTree 2 page 13 cell 12: Rowid 19 out of order\nMultiple uses for byte 140 of page 13"]
+  ["row 7 missing from index tb"]
+  ["NULL value in t.c"]
+  ["row 14 missing from index tcd"]
+  ["row 14 missing from index tb"]
+  5 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  17 rows, 1628710904, 11 database disk image is malformed
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 29
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: invalid page number 393243\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: invalid page number 393243\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: invalid page number 393243\nPage 27: never used\nPage 28: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 30
+PRAGMA integrity_check:
+  ["*** in database main ***\nMultiple uses for byte 500 of page 30\nFragmentation of 8 bytes reported as 0 on page 30"]
+  ["row 1 missing from index tcd"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nMultiple uses for byte 500 of page 30\nFragmentation of 8 bytes reported as 0 on page 30"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nMultiple uses for byte 500 of page 30\nFragmentation of 8 bytes reported as 0 on page 30"]
+  ["row 1 missing from index tcd"]
+  2 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nMultiple uses for byte 500 of page 30\nFragmentation of 8 bytes reported as 0 on page 30"]
+  ["row 1 missing from index tcd"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6062]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 31
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 32 cell 14: Extends off end of page"]
+  ["row 18 missing from index tcd"]
+  ["row 18 missing from index tb"]
+  3 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 32 cell 14: Extends off end of page"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 32 cell 14: Extends off end of page"]
+  ["row 18 missing from index tcd"]
+  ["row 18 missing from index tb"]
+  3 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 5 page 32 cell 14: Extends off end of page"]
+  ["row 18 missing from index tcd"]
+  ["row 18 missing from index tb"]
+  3 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  ! database disk image is malformed
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2695757557, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 32
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: Failed to read ptrmap key=26\nFreelist: Failed to read ptrmap key=27\nFreelist: Failed to read ptrmap key=28\nFreelist: Failed to read ptrmap key=29\nmax rootpage (7) disagrees with header (6)\nFailed to read ptrmap key=7\nTree 7 page 7 right child: Failed to read ptrmap key=24\nTree 7 page 7 right child: Failed to read ptrmap key=23\nFailed to read ptrmap key=6\nTree 6 page 6 right child: Failed to read ptrmap key=33\nTree 6 page 6 right child: Failed to read ptrmap key=32\nFailed to read ptrmap key=5\nTree 5 page 5 right child: Failed to read ptrmap key=22\nTree 5 page 22 cell 3: Failed to read ptrmap key=19\nTree 5 page 22 cell 3: Failed to read ptrmap key=20\nTree 5 page 5 right child: Failed to read ptrmap key=21\nFailed to read ptrmap key=2\nTree 2 page 2 right child: Failed to read ptrmap key=25\nTree 2 page 2 right child: Failed to read ptrmap key=14\nTree 2 page 14 cell 3: Failed to read ptrmap key=19\nTree 2 page 14 cell 3: 2nd reference to page 19\nTree 2 page 2 right child: Failed to read ptrmap key=13\nTree 2 page 13 cell 8: Failed to read ptrmap key=11\nTree 2 page 13 cell 8: Failed to read ptrmap key=12\nBad ptr map entry key=4 expected=(1,0) got=(1,4127195136)\nTree 4 page 4 right child: Failed to read ptrmap key=31\nTree 4 page 4 right child: Failed to read ptrmap key=30\nBad ptr map entry key=3 expected=(1,0) got=(5,2)\nTree 3 page 3 right child: Failed to read ptrmap key=34\nTree 3 page 3 right child: Failed to read ptrmap key=16\nTree 3 page 16 cell 0: Failed to read ptrmap key=9\nTree 3 page 16 cell 0: Failed to read ptrmap key=10\nTree 3 page 3 right child: Failed to read ptrmap key=15\nTree 3 page 15 cell 0: Failed to read ptrmap key=17\nTree 3 page 15 cell 0: Failed to read ptrmap key=18\nTree 1 page 1 right child: Failed to read ptrmap key=8\nPage 2: pointer map referenced"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: Failed to read ptrmap key=26\nFreelist: Failed to read ptrmap key=27\nFreelist: Failed to read ptrmap key=28\nFreelist: Failed to read ptrmap key=29\nmax rootpage (7) disagrees with header (6)\nFailed to read ptrmap key=7\nTree 7 page 7 right child: Failed to read ptrmap key=24\nTree 7 page 7 right child: Failed to read ptrmap key=23\nFailed to read ptrmap key=6\nTree 6 page 6 right child: Failed to read ptrmap key=33\nTree 6 page 6 right child: Failed to read ptrmap key=32\nFailed to read ptrmap key=5\nTree 5 page 5 right child: Failed to read ptrmap key=22\nTree 5 page 22 cell 3: Failed to read ptrmap key=19\nTree 5 page 22 cell 3: Failed to read ptrmap key=20\nTree 5 page 5 right child: Failed to read ptrmap key=21\nFailed to read ptrmap key=2\nTree 2 page 2 right child: Failed to read ptrmap key=25\nTree 2 page 2 right child: Failed to read ptrmap key=14\nTree 2 page 14 cell 3: Failed to read ptrmap key=19\nTree 2 page 14 cell 3: 2nd reference to page 19\nTree 2 page 2 right child: Failed to read ptrmap key=13\nTree 2 page 13 cell 8: Failed to read ptrmap key=11\nTree 2 page 13 cell 8: Failed to read ptrmap key=12\nBad ptr map entry key=4 expected=(1,0) got=(1,4127195136)\nTree 4 page 4 right child: Failed to read ptrmap key=31\nTree 4 page 4 right child: Failed to read ptrmap key=30\nBad ptr map entry key=3 expected=(1,0) got=(5,2)\nTree 3 page 3 right child: Failed to read ptrmap key=34\nTree 3 page 3 right child: Failed to read ptrmap key=16\nTree 3 page 16 cell 0: Failed to read ptrmap key=9\nTree 3 page 16 cell 0: Failed to read ptrmap key=10\nTree 3 page 3 right child: Failed to read ptrmap key=15\nTree 3 page 15 cell 0: Failed to read ptrmap key=17\nTree 3 page 15 cell 0: Failed to read ptrmap key=18\nTree 1 page 1 right child: Failed to read ptrmap key=8\nPage 2: pointer map referenced"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: Failed to read ptrmap key=26\nFreelist: Failed to read ptrmap key=27\nFreelist: Failed to read ptrmap key=28"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 2 page 2 right child: Failed to read ptrmap key=25\nTree 2 page 2 right child: Failed to read ptrmap key=14\nTree 2 page 14 cell 3: Failed to read ptrmap key=19\nTree 2 page 14 cell 3: Failed to read ptrmap key=20\nTree 2 page 2 right child: Failed to read ptrmap key=13\nTree 2 page 13 cell 8: Failed to read ptrmap key=11\nTree 2 page 13 cell 8: Failed to read ptrmap key=12\nTree 4 page 4 right child: Failed to read ptrmap key=31\nTree 4 page 4 right child: Failed to read ptrmap key=30\nTree 3 page 3 right child: Failed to read ptrmap key=34\nTree 3 page 3 right child: Failed to read ptrmap key=16\nTree 3 page 16 cell 0: Failed to read ptrmap key=9\nTree 3 page 16 cell 0: Failed to read ptrmap key=10\nTree 3 page 3 right child: Failed to read ptrmap key=15\nTree 3 page 15 cell 0: Failed to read ptrmap key=17\nTree 3 page 15 cell 0: Failed to read ptrmap key=18"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 6 page 6 right child: Failed to read ptrmap key=33\nTree 6 page 6 right child: Failed to read ptrmap key=32\nTree 5 page 5 right child: Failed to read ptrmap key=22\nTree 5 page 22 cell 3: Failed to read ptrmap key=19\nTree 5 page 22 cell 3: Failed to read ptrmap key=20\nTree 5 page 5 right child: Failed to read ptrmap key=21"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  26 rows, 1552482220, 11 database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 33
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 4 page 4 right child: Failed to read ptrmap key=37411\nTree 4 page 4 right child: invalid page number 37411\nPage 35: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 4 page 4 right child: Failed to read ptrmap key=37411\nTree 4 page 4 right child: invalid page number 37411\nPage 35: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 4 page 4 right child: Failed to read ptrmap key=37411\nTree 4 page 4 right child: invalid page number 37411\nPage 35: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 4 right child: Failed to read ptrmap key=37411\nTree 4 page 4 right child: invalid page number 37411"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  27 rows, 2434687918, 11 database disk image is malformed
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 34
+PRAGMA integrity_check:
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 35
+PRAGMA integrity_check:
+  ["row 7 missing from index tb"]
+  ["row 9 missing from index tcd"]
+  ["row 9 missing from index tb"]
+  3 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 7 missing from index tb"]
+  ["row 9 missing from index tcd"]
+  ["row 9 missing from index tb"]
+  3 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  ["row 9 missing from index tcd"]
+  ["row 9 missing from index tb"]
+  3 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 4022469506, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 36
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 5: btreeInitPage() returns error code 11\nTree 2 page 2: free space corruption\nPage 11: never used\nPage 12: never used\nPage 13: never used\nPage 14: never used\nPage 19: never used\nPage 20: never used\nPage 21: never used\nPage 22: never used\nPage 25: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 5: btreeInitPage() returns error code 11\nTree 2 page 2: free space corruption\nPage 11: never used\nPage 12: never used\nPage 13: never used\nPage 14: never used\nPage 19: never used\nPage 20: never used\nPage 21: never used\nPage 22: never used\nPage 25: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 5: btreeInitPage() returns error code 11\nTree 2 page 2: free space corruption\nPage 11: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 2 page 2: free space corruption"]
+  ["row 18 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 5 page 5: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ! database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 37
+PRAGMA integrity_check:
+  ["row 28 missing from index wv"]
+  ["row 7 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 28 missing from index wv"]
+  ["row 7 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 38
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 6 page 32 cell 0: Offset 752 out of range 291..508\nTree 5 page 22 cell 0: invalid page number 1426588437\nMultiple uses for byte 348 of page 22"]
+  ["row 18 missing from index wv"]
+  ["database disk image is malformed"]
+  3 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 6 page 32 cell 0: Offset 752 out of range 291..508\nTree 5 page 22 cell 0: invalid page number 1426588437\nMultiple uses for byte 348 of page 22"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 6 page 32 cell 0: Offset 752 out of range 291..508\nTree 5 page 22 cell 0: invalid page number 1426588437\nMultiple uses for byte 348 of page 22"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 6 page 32 cell 0: Offset 752 out of range 291..508\nTree 5 page 22 cell 0: invalid page number 1426588437\nMultiple uses for byte 348 of page 22"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  26 rows, 1552482220, 11 database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  [5]
+  40 rows, 740574603, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 39
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: invalid page number 100663323\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: invalid page number 100663323\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: invalid page number 100663323\nPage 27: never used\nPage 28: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 40
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11\nPage 11: never used\nPage 12: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11\nPage 11: never used\nPage 12: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11\nPage 11: never used\nPage 12: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 2 page 13: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  ! database disk image is malformed
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  ! database disk image is malformed
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 41
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ! database disk image is malformed
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 42
+PRAGMA integrity_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 43
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 4 page 17 cell 0: invalid page number 218120960\nTree 4 page 16 cell 0: invalid page number 1376256"]
+  ["row 9 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 4 page 17 cell 0: invalid page number 218120960\nTree 4 page 16 cell 0: invalid page number 1376256"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 4 page 17 cell 0: invalid page number 218120960\nTree 4 page 16 cell 0: invalid page number 1376256"]
+  ["row 9 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 17 cell 0: invalid page number 218120960\nTree 4 page 16 cell 0: invalid page number 1376256"]
+  ["row 9 missing from index tb"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 738062429, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 44
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  26 rows, 1552482220, 11 database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 45
+PRAGMA integrity_check:
+  ["*** in database main ***\nBad ptr map entry key=4 expected=(1,0) got=(1,8192)"]
+  ["row 7 missing from index tb"]
+  ["row 20 missing from index tcd"]
+  3 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nBad ptr map entry key=4 expected=(1,0) got=(1,8192)"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nBad ptr map entry key=4 expected=(1,0) got=(1,8192)"]
+  ["row 7 missing from index tb"]
+  ["row 20 missing from index tcd"]
+  3 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  ["row 20 missing from index tcd"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2203451334, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 46
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 30: never used\nPage 31: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 30: never used\nPage 31: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 30: never used\nPage 31: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  ! database disk image is malformed
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  ! database disk image is malformed
+== 47
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 19: never used\nPage 35: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11\nPage 10: never used\nPage 11: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 4: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ! database disk image is malformed
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 48
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 4 page 30: btreeInitPage() returns error code 11\nPage 9: never used\nPage 10: never used\nPage 15: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 34: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 4 page 30: btreeInitPage() returns error code 11\nPage 9: never used\nPage 10: never used\nPage 15: never used\nPage 16: never used\nPage 17: never used\nPage 18: never used\nPage 34: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 4 page 30: btreeInitPage() returns error code 11\nPage 9: never used\nPage 10: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 30: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  ! database disk image is malformed
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  [9]
+  [9.333333333333334]
+  [9.666666666666666]
+  [10]
+  [10.333333333333334]
+  24 rows, 2607399373, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  ! database disk image is malformed
+== 49
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 516\nTree 8 page 8: free space corruption\nPage 24: never used\nPage 25: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 516\nTree 8 page 8: free space corruption\nPage 24: never used\nPage 25: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: size is 4 but should be 516\nTree 8 page 8: free space corruption\nPage 24: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 50
+PRAGMA integrity_check:
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 51
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11\nPage 22: never used\nPage 23: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11\nPage 22: never used\nPage 23: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11\nPage 22: never used\nPage 23: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ! database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 52
+PRAGMA integrity_check:
+  ["row 18 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 18 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 18 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 53
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: Bad ptr map entry key=7 expected=(2,0) got=(1,0)\n2nd reference to page 7\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used\nPage 33: never used\nPage 34: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: Bad ptr map entry key=7 expected=(2,0) got=(1,0)\n2nd reference to page 7\nPage 27: never used\nPage 28: never used\nPage 29: never used\nPage 30: never used\nPage 33: never used\nPage 34: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: Bad ptr map entry key=7 expected=(2,0) got=(1,0)\n2nd reference to page 7\nPage 27: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 7 page 7: btreeInitPage() returns error code 11"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  ! database disk image is malformed
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 54
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11\nPage 9: never used\nPage 10: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11\nPage 9: never used\nPage 10: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11\nPage 9: never used\nPage 10: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 9 missing from index tb"]
+  ["row 10 missing from index tb"]
+  ["row 11 missing from index tb"]
+  ["row 12 missing from index tb"]
+  ["row 13 missing from index tb"]
+  ["row 27 missing from index tb"]
+  ["row 28 missing from index tb"]
+  ["row 29 missing from index tb"]
+  ["row 30 missing from index tb"]
+  ["wrong # of entries in index tb"]
+  10 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 5 page 22: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  50 rows, 3231341692, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  26 rows, 1552482220, 11 database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 55
+PRAGMA integrity_check:
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["row 7 missing from index tb"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 56
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 7 page 23: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 7 page 23: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 7 page 23: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ! database disk image is malformed
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 57
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11\nPage 22: never used\nPage 23: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11\nPage 22: never used\nPage 23: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11\nPage 22: never used\nPage 23: never used"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ! database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 58
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 2308"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: size is 4 but should be 2308"]
+  1 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: size is 4 but should be 2308"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 59
+PRAGMA integrity_check:
+  ["*** in database main ***\nFreelist: Failed to read ptrmap key=107\nFreelist: invalid page number 107\nTree 6 page 22 cell 8: Failed to read ptrmap key=124466224\nTree 6 page 22 cell 8: invalid page number 124466224\nMultiple uses for byte 335 of page 22\nTree 4 page 16: btreeInitPage() returns error code 11\nPage 18: never used\nPage 19: never used\nPage 28: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check:
+  ["*** in database main ***\nFreelist: Failed to read ptrmap key=107\nFreelist: invalid page number 107\nTree 6 page 22 cell 8: Failed to read ptrmap key=124466224\nTree 6 page 22 cell 8: invalid page number 124466224\nMultiple uses for byte 335 of page 22\nTree 4 page 16: btreeInitPage() returns error code 11\nPage 18: never used\nPage 19: never used\nPage 28: never used"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nFreelist: Failed to read ptrmap key=107\nFreelist: invalid page number 107\nTree 6 page 22 cell 8: Failed to read ptrmap key=124466224"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 4 page 16: btreeInitPage() returns error code 11"]
+  1 rows, 0, 11 database disk image is malformed
+PRAGMA quick_check(w):
+  ["*** in database main ***\nTree 6 page 22 cell 8: Failed to read ptrmap key=124466224\nTree 6 page 22 cell 8: invalid page number 124466224\nMultiple uses for byte 335 of page 22"]
+  1 rows, 0, 11 database disk image is malformed
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 2673840715, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ! database disk image is malformed
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  8 rows, 2756579931, 11 database disk image is malformed
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  31 rows, 2125748513, 101 no more rows available
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available
+== 60
+PRAGMA integrity_check:
+  ["*** in database main ***\nTree 7 page 24 cell 15: Rowid 122 out of order\nMultiple uses for byte 399 of page 24\nTree 2 page 13 cell 8: invalid page number 83886080"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+PRAGMA quick_check:
+  ["*** in database main ***\nTree 7 page 24 cell 15: Rowid 122 out of order\nMultiple uses for byte 399 of page 24\nTree 2 page 13 cell 8: invalid page number 83886080"]
+  ["database disk image is malformed"]
+  2 rows, 0, 101 no more rows available
+PRAGMA main.integrity_check(3):
+  ["*** in database main ***\nTree 7 page 24 cell 15: Rowid 122 out of order\nMultiple uses for byte 399 of page 24\nTree 2 page 13 cell 8: invalid page number 83886080"]
+  1 rows, 0, 101 no more rows available
+PRAGMA integrity_check(t):
+  ["*** in database main ***\nTree 2 page 13 cell 8: invalid page number 83886080"]
+  ["row 9 missing from index tcd"]
+  ["row 9 missing from index tb"]
+  3 rows, 0, 101 no more rows available
+PRAGMA quick_check(w):
+  ["ok"]
+  1 rows, 0, 101 no more rows available
+SELECT count(*), sum(c) FROM t:
+  [34,6069]
+  1 rows, 0, 101 no more rows available
+SELECT a, length(b), c, d FROM t:
+  [1,1,7,"x00ff"]
+  [2,2,14,1.5]
+  [4,4,28,null]
+  [5,5,35,"x00ff"]
+  [7,7,49,"q7"]
+  34 rows, 3938393958, 101 no more rows available
+SELECT b FROM t ORDER BY b:
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  ["b"]
+  ["cc"]
+  ["cccccccccccccccccccccccccccc"]
+  ["ddddddddddddddddddddddddddddd"]
+  34 rows, 3783694497, 101 no more rows available
+SELECT k, v FROM w:
+  ["k101",10]
+  ["k111",1]
+  ["k138",10.333333333333334]
+  ["k148",1.3333333333333333]
+  ["k175",10.666666666666666]
+  50 rows, 3835554481, 101 no more rows available
+SELECT v FROM w WHERE v > 3 ORDER BY v:
+  [3.3333333333333335]
+  [3.6666666666666665]
+  [4]
+  [4.333333333333333]
+  [4.666666666666667]
+  41 rows, 181102275, 101 no more rows available
+SELECT x, y FROM u:
+  ["kzkz",0]
+  ["kzkzkz",1]
+  ["kzkzkzkz",2]
+  ["kzkzkzkzkz",3]
+  ["kzkzkzkzkzkz",4]
+  28 rows, 3215861665, 11 database disk image is malformed
+SELECT * FROM t WHERE a = 17:
+  [17,"rrrrrrrrrrrrrrrrr",119,"x00ff"]
+  1 rows, 0, 101 no more rows available
+SELECT a FROM t WHERE c = 21:
+  0 rows, 0, 101 no more rows available

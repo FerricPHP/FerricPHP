@@ -1,0 +1,590 @@
+== fts5(a, b, content='')
+  CREATE VIRTUAL TABLE t USING fts5(a, b, content=''):  (1 10)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts5(a, b, content='')"] ["t_data","CREATE TABLE 't_data'(id INTEGER PRIMARY KEY, block BLOB)"] ["t_idx","CREATE TABLE 't_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] ["t_docsize","CREATE TABLE 't_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"] ["t_config","CREATE TABLE 't_config'(k PRIMARY KEY, v) WITHOUT ROWID"]  (1 10)
+  INSERT INTO t(a, b) VALUES('one two', 'three'):  (1 1)
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL):  (1 7)
+  SELECT rowid FROM t: [1] [5] [7]  (1 7)
+  SELECT * FROM t: [null,null] [null,null] [null,null]  (1 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,null,null] [5,null,null] [7,null,null]  (1 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (1 7)
+  SELECT count(*) FROM t: [3]  (1 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (1 7)
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': [1,-9.64e-7,null,null] [5,-9.64e-7,null,null] [7,-1.145510514,null,null]  (1 7)
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': [-1.145508839]  (1 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5: ! 1 cannot UPDATE contentless fts5 table: t
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 cannot UPDATE contentless fts5 table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part':  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5] [7]  (0 7)
+  DELETE FROM t WHERE rowid=7: ! 1 cannot DELETE from contentless fts5 table: t
+  DELETE FROM t WHERE rowid=99:  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1] [5] [7]  (0 7)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5] [7]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 'rebuild' may not be used with a contentless fts5 table
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one': [5] [7]  (1 0)
+  INSERT INTO t(t) VALUES('delete-all'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one':  (1 0)
+  SELECT id, hex(block) FROM t_data: [1,""] [10,"00000000000000"]  (1 0)
+  SELECT segid, hex(term), pgno FROM t_idx:  (1 0)
+  SELECT * FROM t_docsize:  (1 0)
+  SELECT * FROM t_content: ! 1 no such table: t_content
+== fts5(a, b, content='', columnsize=0)
+  CREATE VIRTUAL TABLE t USING fts5(a, b, content='', columnsize=0):  (1 10)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts5(a, b, content='', columnsize=0)"] ["t_data","CREATE TABLE 't_data'(id INTEGER PRIMARY KEY, block BLOB)"] ["t_idx","CREATE TABLE 't_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] ["t_config","CREATE TABLE 't_config'(k PRIMARY KEY, v) WITHOUT ROWID"]  (1 10)
+  INSERT INTO t(a, b) VALUES('one two', 'three'): ! 20 datatype mismatch
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL):  (1 7)
+  SELECT rowid FROM t: ! 1 t: table does not support scanning
+  SELECT * FROM t: ! 1 t: table does not support scanning
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [5,null,null] [7,null,null]  (1 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5]  (1 7)
+  SELECT count(*) FROM t: ! 1 t: table does not support scanning
+  SELECT rowid FROM t WHERE rowid=5: ! 1 t: table does not support scanning
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': ! 11 database disk image is malformed
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': [-1.798106196]  (1 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5: ! 1 t: table does not support scanning
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 t: table does not support scanning
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part':  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'one': [5] [7]  (0 7)
+  DELETE FROM t WHERE rowid=7: ! 1 t: table does not support scanning
+  DELETE FROM t WHERE rowid=99: ! 1 t: table does not support scanning
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [5] [7]  (0 7)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [5] [7]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 'rebuild' may not be used with a contentless fts5 table
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one': [5] [7]  (1 0)
+  INSERT INTO t(t) VALUES('delete-all'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one':  (1 0)
+  SELECT id, hex(block) FROM t_data: [1,""] [10,"00000000000000"]  (1 0)
+  SELECT segid, hex(term), pgno FROM t_idx:  (1 0)
+  SELECT * FROM t_docsize: ! 1 no such table: t_docsize
+  SELECT * FROM t_content: ! 1 no such table: t_content
+== fts5(a, b, content='', contentless_delete=1)
+  CREATE VIRTUAL TABLE t USING fts5(a, b, content='', contentless_delete=1):  (1 10)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts5(a, b, content='', contentless_delete=1)"] ["t_data","CREATE TABLE 't_data'(id INTEGER PRIMARY KEY, block BLOB)"] ["t_idx","CREATE TABLE 't_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] ["t_docsize","CREATE TABLE 't_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)"] ["t_config","CREATE TABLE 't_config'(k PRIMARY KEY, v) WITHOUT ROWID"]  (1 10)
+  INSERT INTO t(a, b) VALUES('one two', 'three'):  (1 1)
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL):  (1 7)
+  SELECT rowid FROM t: [1] [5] [7]  (1 7)
+  SELECT * FROM t: [null,null] [null,null] [null,null]  (1 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,null,null] [5,null,null] [7,null,null]  (1 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (1 7)
+  SELECT count(*) FROM t: [3]  (1 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (1 7)
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': [1,-9.64e-7,null,null] [5,-9.64e-7,null,null] [7,-1.145510514,null,null]  (1 7)
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': [-1.145508839]  (1 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5:  (1 5)
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 cannot UPDATE a subset of columns on fts5 contentless-delete table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': [5]  (0 5)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [7]  (0 5)
+  DELETE FROM t WHERE rowid=7:  (1 10)
+  DELETE FROM t WHERE rowid=99:  (0 10)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1] [7]  (0 10)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5] [7]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 'rebuild' may not be used with a contentless fts5 table
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'): ! 1 'delete' may not be used with a contentless_delete=1 table
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5] [7]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one':  (1 0)
+  SELECT id, hex(block) FROM t_data: [1,""] [10,"00000000FF000001000000"]  (1 0)
+  SELECT segid, hex(term), pgno FROM t_idx:  (1 0)
+  SELECT * FROM t_docsize:  (1 0)
+  SELECT * FROM t_content: ! 1 no such table: t_content
+== fts5(a, b, content='', detail=none)
+  CREATE VIRTUAL TABLE t USING fts5(a, b, content='', detail=none):  (1 10)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts5(a, b, content='', detail=none)"] ["t_data","CREATE TABLE 't_data'(id INTEGER PRIMARY KEY, block BLOB)"] ["t_idx","CREATE TABLE 't_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] ["t_docsize","CREATE TABLE 't_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"] ["t_config","CREATE TABLE 't_config'(k PRIMARY KEY, v) WITHOUT ROWID"]  (1 10)
+  INSERT INTO t(a, b) VALUES('one two', 'three'):  (1 1)
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL):  (1 7)
+  SELECT rowid FROM t: [1] [5] [7]  (1 7)
+  SELECT * FROM t: [null,null] [null,null] [null,null]  (1 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,null,null] [5,null,null] [7,null,null]  (1 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (1 7)
+  SELECT count(*) FROM t: [3]  (1 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (1 7)
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': [1,-0,null,null] [5,-0,null,null] [7,-0,null,null]  (1 7)
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': [-0]  (1 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5: ! 1 cannot UPDATE contentless fts5 table: t
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 cannot UPDATE contentless fts5 table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part':  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5] [7]  (0 7)
+  DELETE FROM t WHERE rowid=7: ! 1 cannot DELETE from contentless fts5 table: t
+  DELETE FROM t WHERE rowid=99:  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1] [5] [7]  (0 7)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5] [7]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 'rebuild' may not be used with a contentless fts5 table
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one': [5] [7]  (1 0)
+  INSERT INTO t(t) VALUES('delete-all'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one':  (1 0)
+  SELECT id, hex(block) FROM t_data: [1,""] [10,"00000000000000"]  (1 0)
+  SELECT segid, hex(term), pgno FROM t_idx:  (1 0)
+  SELECT * FROM t_docsize:  (1 0)
+  SELECT * FROM t_content: ! 1 no such table: t_content
+== fts5(a, b, content='', prefix='1 2', detail=col, contentless_delete=1)
+  CREATE VIRTUAL TABLE t USING fts5(a, b, content='', prefix='1 2', detail=col, contentless_delete=1):  (1 10)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts5(a, b, content='', prefix='1 2', detail=col, contentless_delete=1)"] ["t_data","CREATE TABLE 't_data'(id INTEGER PRIMARY KEY, block BLOB)"] ["t_idx","CREATE TABLE 't_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] ["t_docsize","CREATE TABLE 't_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)"] ["t_config","CREATE TABLE 't_config'(k PRIMARY KEY, v) WITHOUT ROWID"]  (1 10)
+  INSERT INTO t(a, b) VALUES('one two', 'three'):  (1 1)
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL):  (1 7)
+  SELECT rowid FROM t: [1] [5] [7]  (1 7)
+  SELECT * FROM t: [null,null] [null,null] [null,null]  (1 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,null,null] [5,null,null] [7,null,null]  (1 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (1 7)
+  SELECT count(*) FROM t: [3]  (1 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (1 7)
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': [1,-0,null,null] [5,-0,null,null] [7,-0,null,null]  (1 7)
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': [-0]  (1 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5:  (1 5)
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 cannot UPDATE a subset of columns on fts5 contentless-delete table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': [5]  (0 5)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [7]  (0 5)
+  DELETE FROM t WHERE rowid=7:  (1 10)
+  DELETE FROM t WHERE rowid=99:  (0 10)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1] [7]  (0 10)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5] [7]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 'rebuild' may not be used with a contentless fts5 table
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'): ! 1 'delete' may not be used with a contentless_delete=1 table
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5] [7]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'):  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one':  (1 0)
+  SELECT id, hex(block) FROM t_data: [1,""] [10,"00000000FF000001000000"]  (1 0)
+  SELECT segid, hex(term), pgno FROM t_idx:  (1 0)
+  SELECT * FROM t_docsize:  (1 0)
+  SELECT * FROM t_content: ! 1 no such table: t_content
+== fts5(a, content='', contentless_delete=1, columnsize=0)
+  CREATE VIRTUAL TABLE t USING fts5(a, content='', contentless_delete=1, columnsize=0): ! 1 contentless_delete=1 is incompatible with columnsize=0
+  SELECT name, sql FROM sqlite_schema:  (0 0)
+  INSERT INTO t(a) VALUES('one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(5, 'one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(7, 'two two four'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(7, 'six'): ! 1 no such table: t
+  SELECT rowid FROM t: ! 1 no such table: t
+  SELECT * FROM t: ! 1 no such table: t
+  SELECT rowid, * FROM t WHERE t MATCH 'two': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: ! 1 no such table: t
+  SELECT count(*) FROM t: ! 1 no such table: t
+  SELECT rowid FROM t WHERE rowid=5: ! 1 no such table: t
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': ! 1 no such table: t
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': ! 1 no such table: t
+  UPDATE t SET a='new' WHERE rowid=5: ! 1 no such table: t
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  DELETE FROM t WHERE rowid=7: ! 1 no such table: t
+  DELETE FROM t WHERE rowid=99: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': ! 1 no such table: t
+  REPLACE INTO t(rowid, a) VALUES(5, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('optimize'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('integrity-check'): ! 1 no such table: t
+  INSERT INTO t(t, rowid, a) VALUES('delete', 1, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  SELECT id, hex(block) FROM t_data: ! 1 no such table: t_data
+  SELECT segid, hex(term), pgno FROM t_idx: ! 1 no such table: t_idx
+  SELECT * FROM t_docsize: ! 1 no such table: t_docsize
+  SELECT * FROM t_content: ! 1 no such table: t_content
+== fts5(a, contentless_delete=1)
+  CREATE VIRTUAL TABLE t USING fts5(a, contentless_delete=1): ! 1 contentless_delete=1 requires a contentless table
+  SELECT name, sql FROM sqlite_schema:  (0 0)
+  INSERT INTO t(a) VALUES('one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(5, 'one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(7, 'two two four'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(7, 'six'): ! 1 no such table: t
+  SELECT rowid FROM t: ! 1 no such table: t
+  SELECT * FROM t: ! 1 no such table: t
+  SELECT rowid, * FROM t WHERE t MATCH 'two': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: ! 1 no such table: t
+  SELECT count(*) FROM t: ! 1 no such table: t
+  SELECT rowid FROM t WHERE rowid=5: ! 1 no such table: t
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': ! 1 no such table: t
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': ! 1 no such table: t
+  UPDATE t SET a='new' WHERE rowid=5: ! 1 no such table: t
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  DELETE FROM t WHERE rowid=7: ! 1 no such table: t
+  DELETE FROM t WHERE rowid=99: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': ! 1 no such table: t
+  REPLACE INTO t(rowid, a) VALUES(5, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('optimize'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('integrity-check'): ! 1 no such table: t
+  INSERT INTO t(t, rowid, a) VALUES('delete', 1, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  SELECT id, hex(block) FROM t_data: ! 1 no such table: t_data
+  SELECT segid, hex(term), pgno FROM t_idx: ! 1 no such table: t_idx
+  SELECT * FROM t_docsize: ! 1 no such table: t_docsize
+  SELECT * FROM t_content: ! 1 no such table: t_content
+== fts4(a, b, content='')
+  CREATE VIRTUAL TABLE t USING fts4(a, b, content=''):  (0 0)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts4(a, b, content='')"] ["t_segments","CREATE TABLE 't_segments'(blockid INTEGER PRIMARY KEY, block BLOB)"] ["t_segdir","CREATE TABLE 't_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))"] ["sqlite_autoindex_t_segdir_1",null] ["t_docsize","CREATE TABLE 't_docsize'(docid INTEGER PRIMARY KEY, size BLOB)"] ["t_stat","CREATE TABLE 't_stat'(id INTEGER PRIMARY KEY, value BLOB)"]  (0 0)
+  INSERT INTO t(a, b) VALUES('one two', 'three'): ! 19 constraint failed
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL):  (1 7)
+  SELECT rowid FROM t: ! 1 SQL logic error
+  SELECT * FROM t: ! 1 SQL logic error
+  SELECT rowid, * FROM t WHERE t MATCH 'two': ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5]  (1 7)
+  SELECT count(*) FROM t: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE rowid=5: ! 1 SQL logic error
+  SELECT docid, snippet(t), offsets(t) FROM t WHERE t MATCH 'two OR six': ! 1 SQL logic error
+  SELECT docid, hex(matchinfo(t, 'pcxnal')) FROM t WHERE t MATCH 'two OR six': [5,"02000000020000000100000003000000020000000000000000000000000000000000000001000000010000000000000000000000000000000300000002000000010000000200000001000000"] [7,"02000000020000000200000003000000020000000000000000000000000000000100000001000000010000000000000000000000000000000300000002000000010000000100000000000000"]  (1 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5: ! 1 SQL logic error
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part':  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'one': [5] [7]  (0 7)
+  DELETE FROM t WHERE rowid=7: ! 1 SQL logic error
+  DELETE FROM t WHERE rowid=99: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [5] [7]  (0 7)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [5] [7]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 SQL logic error
+  INSERT INTO t(t) VALUES('integrity-check'): ! 1 SQL logic error
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [5] [7]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [5] [7]  (0 0)
+  SELECT level, idx, hex(root) FROM t_segdir: [0,0,"0004666F75720307040000036F6E65080502000201010200000373697803070200000574687265650505010102000102776F0705030002020300"]  (0 0)
+  SELECT docid, hex(size) FROM t_docsize: [5,"0201"] [7,"0100"]  (0 0)
+  SELECT * FROM t_content: ! 1 no such table: t_content
+  SELECT id, hex(value) FROM t_stat: [0,"0408032A"]  (0 0)
+== fts4(a, b, content='', order=desc, matchinfo=fts3)
+  CREATE VIRTUAL TABLE t USING fts4(a, b, content='', order=desc, matchinfo=fts3):  (0 0)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts4(a, b, content='', order=desc, matchinfo=fts3)"] ["t_segments","CREATE TABLE 't_segments'(blockid INTEGER PRIMARY KEY, block BLOB)"] ["t_segdir","CREATE TABLE 't_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))"] ["sqlite_autoindex_t_segdir_1",null] ["t_stat","CREATE TABLE 't_stat'(id INTEGER PRIMARY KEY, value BLOB)"]  (0 0)
+  INSERT INTO t(a, b) VALUES('one two', 'three'): ! 19 constraint failed
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL):  (1 7)
+  SELECT rowid FROM t: ! 1 SQL logic error
+  SELECT * FROM t: ! 1 SQL logic error
+  SELECT rowid, * FROM t WHERE t MATCH 'two': ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5]  (1 7)
+  SELECT count(*) FROM t: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE rowid=5: ! 1 SQL logic error
+  SELECT docid, snippet(t), offsets(t) FROM t WHERE t MATCH 'two OR six': ! 1 SQL logic error
+  SELECT docid, hex(matchinfo(t, 'pcxnal')) FROM t WHERE t MATCH 'two OR six': ! 1 unrecognized matchinfo request: l
+  UPDATE t SET a='new', b='words' WHERE rowid=5: ! 1 SQL logic error
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part':  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'one': [7] [5]  (0 7)
+  DELETE FROM t WHERE rowid=7: ! 1 SQL logic error
+  DELETE FROM t WHERE rowid=99: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [7] [5]  (0 7)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [7] [5]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 SQL logic error
+  INSERT INTO t(t) VALUES('integrity-check'): ! 1 SQL logic error
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [7] [5]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [7] [5]  (0 0)
+  SELECT level, idx, hex(root) FROM t_segdir: [0,0,"0004666F75720307040000036F6E65080701010200020200000373697803070200000574687265650505010102000102776F0707020300020300"]  (0 0)
+  SELECT docid, hex(size) FROM t_docsize: ! 1 no such table: t_docsize
+  SELECT * FROM t_content: ! 1 no such table: t_content
+  SELECT id, hex(value) FROM t_stat: [0,"0408032A"]  (0 0)
+== fts4(content='')
+  CREATE VIRTUAL TABLE t USING fts4(content=''): ! 1 no such table: main.
+  SELECT name, sql FROM sqlite_schema:  (0 0)
+  INSERT INTO t(content) VALUES('one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, content) VALUES(5, 'one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, content) VALUES(7, 'two two four'): ! 1 no such table: t
+  INSERT INTO t(rowid, content) VALUES(7, 'six'): ! 1 no such table: t
+  SELECT rowid FROM t: ! 1 no such table: t
+  SELECT * FROM t: ! 1 no such table: t
+  SELECT rowid, * FROM t WHERE t MATCH 'two': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: ! 1 no such table: t
+  SELECT count(*) FROM t: ! 1 no such table: t
+  SELECT rowid FROM t WHERE rowid=5: ! 1 no such table: t
+  SELECT docid, snippet(t), offsets(t) FROM t WHERE t MATCH 'two OR six': ! 1 no such table: t
+  SELECT docid, hex(matchinfo(t, 'pcxnal')) FROM t WHERE t MATCH 'two OR six': ! 1 no such table: t
+  UPDATE t SET content='new' WHERE rowid=5: ! 1 no such table: t
+  UPDATE t SET content='part' WHERE rowid=5: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  DELETE FROM t WHERE rowid=7: ! 1 no such table: t
+  DELETE FROM t WHERE rowid=99: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': ! 1 no such table: t
+  REPLACE INTO t(rowid, content) VALUES(5, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('optimize'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('integrity-check'): ! 1 no such table: t
+  INSERT INTO t(t, rowid, content) VALUES('delete', 1, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  SELECT level, idx, hex(root) FROM t_segdir: ! 1 no such table: t_segdir
+  SELECT docid, hex(size) FROM t_docsize: ! 1 no such table: t_docsize
+  SELECT * FROM t_content: ! 1 no such table: t_content
+  SELECT id, hex(value) FROM t_stat: ! 1 no such table: t_stat
+== fts4(a, b, languageid=l)
+  CREATE VIRTUAL TABLE t USING fts4(a, b, languageid=l):  (0 0)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts4(a, b, languageid=l)"] ["t_content","CREATE TABLE 't_content'(docid INTEGER PRIMARY KEY, 'c0a', 'c1b', langid)"] ["t_segments","CREATE TABLE 't_segments'(blockid INTEGER PRIMARY KEY, block BLOB)"] ["t_segdir","CREATE TABLE 't_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))"] ["sqlite_autoindex_t_segdir_1",null] ["t_docsize","CREATE TABLE 't_docsize'(docid INTEGER PRIMARY KEY, size BLOB)"] ["t_stat","CREATE TABLE 't_stat'(id INTEGER PRIMARY KEY, value BLOB)"]  (0 0)
+  INSERT INTO t(a, b) VALUES('one two', 'three'):  (1 1)
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL): ! 19 constraint failed
+  SELECT rowid FROM t: [1] [5] [7]  (0 7)
+  SELECT * FROM t: ["one two","three"] ["one two","three"] ["two two four","one"]  (0 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,"one two","three"] [5,"one two","three"] [7,"two two four","one"]  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (0 7)
+  SELECT count(*) FROM t: [3]  (0 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (0 7)
+  SELECT docid, snippet(t), offsets(t) FROM t WHERE t MATCH 'two OR six': [1,"one <b>two<\/b>","0 0 4 3"] [5,"one <b>two<\/b>","0 0 4 3"] [7,"<b>two<\/b> <b>two<\/b> four","0 0 0 3 0 0 4 3"]  (0 7)
+  SELECT docid, hex(matchinfo(t, 'pcxnal')) FROM t WHERE t MATCH 'two OR six': [1,"02000000020000000100000004000000030000000000000000000000000000000000000000000000000000000000000000000000000000000300000002000000010000000200000001000000"] [5,"02000000020000000100000004000000030000000000000000000000000000000000000000000000000000000000000000000000000000000300000002000000010000000200000001000000"] [7,"02000000020000000200000004000000030000000000000000000000000000000000000000000000000000000000000000000000000000000300000002000000010000000300000001000000"]  (0 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5:  (1 0)
+  UPDATE t SET a='part' WHERE rowid=5:  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': [5]  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [7]  (1 0)
+  DELETE FROM t WHERE rowid=7:  (1 0)
+  DELETE FROM t WHERE rowid=99:  (0 0)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1]  (0 0)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'):  (1 0)
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  INSERT INTO t(docid, a, l) VALUES(20, 'one four', 1):  (1 20)
+  INSERT INTO t(docid, a, l) VALUES(21, 'one nine', 2):  (1 21)
+  INSERT INTO t(docid, a, l) VALUES(22, 'one nine', 'x'):  (1 22)
+  SELECT docid, l FROM t WHERE t MATCH 'one': [1,0] [5,0] [22,0]  (1 22)
+  SELECT docid, l FROM t WHERE t MATCH 'one' AND l=1: [20,1]  (1 22)
+  SELECT docid FROM t WHERE t MATCH 'nine' AND l=2: [21]  (1 22)
+  SELECT docid FROM t WHERE l=2: [21]  (1 22)
+  UPDATE t SET l=3 WHERE docid=20:  (1 0)
+  SELECT docid, l FROM t WHERE t MATCH 'four' AND l=3: [20,3]  (1 0)
+  SELECT docid, l, * FROM t: [1,0,"one two","three"] [5,0,"one two","three"] [20,3,"one four",null] [21,2,"one nine",null] [22,0,"one nine",null]  (1 0)
+  INSERT INTO t(docid, a, l) VALUES(23, 'x', -1): ! 19 constraint failed
+  DELETE FROM t WHERE docid=21:  (1 0)
+  SELECT docid FROM t WHERE t MATCH 'nine' AND l=2:  (1 0)
+  SELECT level, idx FROM t_segdir ORDER BY 1,2: [0,0] [0,1] [1024,0] [1024,1] [2048,0] [2048,1] [3072,0]  (1 0)
+  SELECT * FROM t_content: [1,"one two","three",0] [5,"one two","three",0] [20,"one four",null,3] [22,"one nine",null,0]  (1 0)
+  SELECT level, idx, hex(root) FROM t_segdir: [0,0,"00036F6E6506010200040200000574687265650A010101020004010102000102776F06010300040300"] [1024,0,"0004666F75720314030000036F6E6503140200"] [2048,0,"00046E696E650315030000036F6E6503150200"] [0,1,"00046E696E650316030000036F6E6503160200"] [1024,1,"0004666F757202140000036F6E65021400"] [3072,0,"0004666F75720314030000036F6E6503140200"] [2048,1,"00046E696E6502150000036F6E65021500"]  (1 0)
+  SELECT docid, hex(size) FROM t_docsize: [1,"0201"] [5,"0201"] [20,"0200"] [22,"0200"]  (1 0)
+  SELECT * FROM t_content: [1,"one two","three",0] [5,"one two","three",0] [20,"one four",null,3] [22,"one nine",null,0]  (1 0)
+  SELECT id, hex(value) FROM t_stat: [0,"04080228"]  (1 0)
+== fts4(a, languageid='lang id', content='')
+  CREATE VIRTUAL TABLE t USING fts4(a, languageid='lang id', content=''):  (0 0)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts4(a, languageid='lang id', content='')"] ["t_segments","CREATE TABLE 't_segments'(blockid INTEGER PRIMARY KEY, block BLOB)"] ["t_segdir","CREATE TABLE 't_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))"] ["sqlite_autoindex_t_segdir_1",null] ["t_docsize","CREATE TABLE 't_docsize'(docid INTEGER PRIMARY KEY, size BLOB)"] ["t_stat","CREATE TABLE 't_stat'(id INTEGER PRIMARY KEY, value BLOB)"]  (0 0)
+  INSERT INTO t(a) VALUES('one two'): ! 19 constraint failed
+  INSERT INTO t(rowid, a) VALUES(5, 'one two'):  (1 5)
+  INSERT INTO t(rowid, a) VALUES(7, 'two two four'):  (1 7)
+  INSERT INTO t(rowid, a) VALUES(7, 'six'):  (1 7)
+  SELECT rowid FROM t: ! 1 SQL logic error
+  SELECT * FROM t: ! 1 SQL logic error
+  SELECT rowid, * FROM t WHERE t MATCH 'two': ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5]  (1 7)
+  SELECT count(*) FROM t: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE rowid=5: ! 1 SQL logic error
+  SELECT docid, snippet(t), offsets(t) FROM t WHERE t MATCH 'two OR six': ! 1 SQL logic error
+  SELECT docid, hex(matchinfo(t, 'pcxnal')) FROM t WHERE t MATCH 'two OR six': [5,"0200000001000000010000000300000002000000000000000100000001000000030000000200000002000000"] [7,"0200000001000000020000000300000002000000010000000100000001000000030000000200000001000000"]  (1 7)
+  UPDATE t SET a='new' WHERE rowid=5: ! 1 SQL logic error
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part':  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'one': [5]  (0 7)
+  DELETE FROM t WHERE rowid=7: ! 1 SQL logic error
+  DELETE FROM t WHERE rowid=99: ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [5] [7]  (0 7)
+  REPLACE INTO t(rowid, a) VALUES(5, 'one two'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [5]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 SQL logic error
+  INSERT INTO t(t) VALUES('integrity-check'): ! 1 SQL logic error
+  INSERT INTO t(t, rowid, a) VALUES('delete', 1, 'one two'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [5]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [5]  (0 0)
+  INSERT INTO t(docid, a, "lang id") VALUES(20, 'one four', 1):  (1 20)
+  INSERT INTO t(docid, a, "lang id") VALUES(21, 'one nine', 2):  (1 21)
+  INSERT INTO t(docid, a, "lang id") VALUES(22, 'one nine', 'x'):  (1 22)
+  SELECT docid, "lang id" FROM t WHERE t MATCH 'one': [5,0] [22,0]  (1 22)
+  SELECT docid, "lang id" FROM t WHERE t MATCH 'one' AND "lang id"=1: [20,1]  (1 22)
+  SELECT docid FROM t WHERE t MATCH 'nine' AND "lang id"=2: [21]  (1 22)
+  SELECT docid FROM t WHERE "lang id"=2: ! 1 SQL logic error
+  UPDATE t SET "lang id"=3 WHERE docid=20: ! 1 SQL logic error
+  SELECT docid, "lang id" FROM t WHERE t MATCH 'four' AND "lang id"=3:  (0 22)
+  SELECT docid, "lang id", * FROM t: ! 1 SQL logic error
+  INSERT INTO t(docid, a, "lang id") VALUES(23, 'x', -1): ! 19 constraint failed
+  DELETE FROM t WHERE docid=21: ! 1 SQL logic error
+  SELECT docid FROM t WHERE t MATCH 'nine' AND "lang id"=2: [21]  (0 22)
+  SELECT level, idx FROM t_segdir ORDER BY 1,2: [0,0] [0,1] [1024,0] [2048,0]  (0 22)
+  SELECT * FROM t_content: ! 1 no such table: t_content
+  SELECT level, idx, hex(root) FROM t_segdir: [0,0,"0004666F75720307040000036F6E6503050200000373697803070200000374776F0705030002020300"] [1024,0,"0004666F75720314030000036F6E6503140200"] [2048,0,"00046E696E650315030000036F6E6503150200"] [0,1,"00046E696E650316030000036F6E6503160200"]  (0 22)
+  SELECT docid, hex(size) FROM t_docsize: [5,"02"] [7,"01"] [20,"02"] [21,"02"] [22,"02"]  (0 22)
+  SELECT * FROM t_content: ! 1 no such table: t_content
+  SELECT id, hex(value) FROM t_stat: [0,"070E35"]  (0 22)
+== fts4(a, b, compress=zip, uncompress=unzip)
+  CREATE VIRTUAL TABLE t USING fts4(a, b, compress=zip, uncompress=unzip):  (0 0)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts4(a, b, compress=zip, uncompress=unzip)"] ["t_content","CREATE TABLE 't_content'(docid INTEGER PRIMARY KEY, 'c0a', 'c1b')"] ["t_segments","CREATE TABLE 't_segments'(blockid INTEGER PRIMARY KEY, block BLOB)"] ["t_segdir","CREATE TABLE 't_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))"] ["sqlite_autoindex_t_segdir_1",null] ["t_docsize","CREATE TABLE 't_docsize'(docid INTEGER PRIMARY KEY, size BLOB)"] ["t_stat","CREATE TABLE 't_stat'(id INTEGER PRIMARY KEY, value BLOB)"]  (0 0)
+  INSERT INTO t(a, b) VALUES('one two', 'three'):  (1 1)
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL): ! 19 constraint failed
+  SELECT rowid FROM t: [1] [5] [7]  (0 7)
+  SELECT * FROM t: ["one two","three"] ["one two","three"] ["two two four","one"]  (0 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,"one two","three"] [5,"one two","three"] [7,"two two four","one"]  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (0 7)
+  SELECT count(*) FROM t: [3]  (0 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (0 7)
+  SELECT docid, snippet(t), offsets(t) FROM t WHERE t MATCH 'two OR six': [1,"one <b>two<\/b>","0 0 4 3"] [5,"one <b>two<\/b>","0 0 4 3"] [7,"<b>two<\/b> <b>two<\/b> four","0 0 0 3 0 0 4 3"]  (0 7)
+  SELECT docid, hex(matchinfo(t, 'pcxnal')) FROM t WHERE t MATCH 'two OR six': [1,"02000000020000000100000004000000030000000000000000000000000000000000000000000000000000000000000000000000000000000300000002000000010000000200000001000000"] [5,"02000000020000000100000004000000030000000000000000000000000000000000000000000000000000000000000000000000000000000300000002000000010000000200000001000000"] [7,"02000000020000000200000004000000030000000000000000000000000000000000000000000000000000000000000000000000000000000300000002000000010000000300000001000000"]  (0 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5:  (1 0)
+  UPDATE t SET a='part' WHERE rowid=5:  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': [5]  (1 0)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [7]  (1 0)
+  DELETE FROM t WHERE rowid=7:  (1 0)
+  DELETE FROM t WHERE rowid=99:  (0 0)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1]  (0 0)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'):  (1 0)
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  SELECT level, idx, hex(root) FROM t_segdir: [0,0,"00036F6E6506010200040200000574687265650A010101020004010102000102776F06010300040300"]  (0 0)
+  SELECT docid, hex(size) FROM t_docsize: [1,"0201"] [5,"0201"]  (0 0)
+  SELECT * FROM t_content: [1,"owt eno","eerht"] [5,"owt eno","eerht"]  (0 0)
+  SELECT id, hex(value) FROM t_stat: [0,"02040218"]  (0 0)
+== fts4(a, compress=zip)
+  CREATE VIRTUAL TABLE t USING fts4(a, compress=zip): ! 1 missing uncompress parameter in fts4 constructor
+  SELECT name, sql FROM sqlite_schema:  (0 0)
+  INSERT INTO t(a) VALUES('one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(5, 'one two'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(7, 'two two four'): ! 1 no such table: t
+  INSERT INTO t(rowid, a) VALUES(7, 'six'): ! 1 no such table: t
+  SELECT rowid FROM t: ! 1 no such table: t
+  SELECT * FROM t: ! 1 no such table: t
+  SELECT rowid, * FROM t WHERE t MATCH 'two': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: ! 1 no such table: t
+  SELECT count(*) FROM t: ! 1 no such table: t
+  SELECT rowid FROM t WHERE rowid=5: ! 1 no such table: t
+  SELECT docid, snippet(t), offsets(t) FROM t WHERE t MATCH 'two OR six': ! 1 no such table: t
+  SELECT docid, hex(matchinfo(t, 'pcxnal')) FROM t WHERE t MATCH 'two OR six': ! 1 no such table: t
+  UPDATE t SET a='new' WHERE rowid=5: ! 1 no such table: t
+  UPDATE t SET a='part' WHERE rowid=5: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  DELETE FROM t WHERE rowid=7: ! 1 no such table: t
+  DELETE FROM t WHERE rowid=99: ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': ! 1 no such table: t
+  REPLACE INTO t(rowid, a) VALUES(5, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('optimize'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('rebuild'): ! 1 no such table: t
+  INSERT INTO t(t) VALUES('integrity-check'): ! 1 no such table: t
+  INSERT INTO t(t, rowid, a) VALUES('delete', 1, 'one two'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 no such table: t
+  SELECT rowid FROM t WHERE t MATCH 'one': ! 1 no such table: t
+  SELECT level, idx, hex(root) FROM t_segdir: ! 1 no such table: t_segdir
+  SELECT docid, hex(size) FROM t_docsize: ! 1 no such table: t_docsize
+  SELECT * FROM t_content: ! 1 no such table: t_content
+  SELECT id, hex(value) FROM t_stat: ! 1 no such table: t_stat
+== fts5(a, detail=none)
+  CREATE VIRTUAL TABLE t USING fts5(a, detail=none):  (1 10)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts5(a, detail=none)"] ["t_data","CREATE TABLE 't_data'(id INTEGER PRIMARY KEY, block BLOB)"] ["t_idx","CREATE TABLE 't_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] ["t_content","CREATE TABLE 't_content'(id INTEGER PRIMARY KEY, c0)"] ["t_docsize","CREATE TABLE 't_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"] ["t_config","CREATE TABLE 't_config'(k PRIMARY KEY, v) WITHOUT ROWID"]  (1 10)
+  INSERT INTO t(a) VALUES('one two'):  (1 1)
+  INSERT INTO t(rowid, a) VALUES(5, 'one two'):  (1 5)
+  INSERT INTO t(rowid, a) VALUES(7, 'two two four'):  (1 7)
+  INSERT INTO t(rowid, a) VALUES(7, 'six'): ! 19 constraint failed
+  SELECT rowid FROM t: [1] [5] [7]  (0 7)
+  SELECT * FROM t: ["one two"] ["one two"] ["two two four"]  (0 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,"one two"] [5,"one two"] [7,"two two four"]  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (0 7)
+  SELECT count(*) FROM t: [3]  (0 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (0 7)
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': [1,-1.062e-6,"one <two>","one <two>"] [5,-1.062e-6,"one <two>","one <two>"] [7,-1.273e-6,"<two> <two> four","<two> <two> four"]  (0 7)
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': [-0.457367128]  (0 7)
+  UPDATE t SET a='new' WHERE rowid=5:  (1 5)
+  UPDATE t SET a='part' WHERE rowid=5:  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': [5]  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1]  (1 5)
+  DELETE FROM t WHERE rowid=7:  (1 5)
+  DELETE FROM t WHERE rowid=99:  (0 5)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1]  (0 5)
+  REPLACE INTO t(rowid, a) VALUES(5, 'one two'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'):  (1 0)
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a) VALUES('delete', 1, 'one two'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 'delete-all' may only be used with a contentless or external content fts5 table
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  SELECT id, hex(block) FROM t_data: [1,"0204"] [10,"000000000101010001010101"] [137438953473,"0000001204306F6E650104010374776F01040407"]  (0 0)
+  SELECT segid, hex(term), pgno FROM t_idx: [1,"",2]  (0 0)
+  SELECT * FROM t_docsize: [1,"\u0002"] [5,"\u0002"]  (0 0)
+  SELECT * FROM t_content: [1,"one two"] [5,"one two"]  (0 0)
+== fts5(a, b, detail=column)
+  CREATE VIRTUAL TABLE t USING fts5(a, b, detail=column):  (1 10)
+  SELECT name, sql FROM sqlite_schema: ["t","CREATE VIRTUAL TABLE t USING fts5(a, b, detail=column)"] ["t_data","CREATE TABLE 't_data'(id INTEGER PRIMARY KEY, block BLOB)"] ["t_idx","CREATE TABLE 't_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] ["t_content","CREATE TABLE 't_content'(id INTEGER PRIMARY KEY, c0, c1)"] ["t_docsize","CREATE TABLE 't_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"] ["t_config","CREATE TABLE 't_config'(k PRIMARY KEY, v) WITHOUT ROWID"]  (1 10)
+  INSERT INTO t(a, b) VALUES('one two', 'three'):  (1 1)
+  INSERT INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'two two four', 'one'):  (1 7)
+  INSERT INTO t(rowid, a, b) VALUES(7, 'six', NULL): ! 19 constraint failed
+  SELECT rowid FROM t: [1] [5] [7]  (0 7)
+  SELECT * FROM t: ["one two","three"] ["one two","three"] ["two two four","one"]  (0 7)
+  SELECT rowid, * FROM t WHERE t MATCH 'two': [1,"one two","three"] [5,"one two","three"] [7,"two two four","one"]  (0 7)
+  SELECT rowid FROM t WHERE t MATCH 'two' ORDER BY rowid DESC: [7] [5] [1]  (0 7)
+  SELECT count(*) FROM t: [3]  (0 7)
+  SELECT rowid FROM t WHERE rowid=5: [5]  (0 7)
+  SELECT rowid, rank, highlight(t, 0, '<', '>'), snippet(t, 0, '<', '>', '.', 5) FROM t WHERE t MATCH 'two OR six': [1,-1.043e-6,"one <two>","one <two>"] [5,-1.043e-6,"one <two>","one <two>"] [7,-1.302e-6,"<two> <two> four","<two> <two> four"]  (0 7)
+  SELECT bm25(t) FROM t WHERE t MATCH 'four': [-0.472191753]  (0 7)
+  UPDATE t SET a='new', b='words' WHERE rowid=5:  (1 5)
+  UPDATE t SET a='part' WHERE rowid=5:  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'new OR words OR part': [5]  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [7]  (1 5)
+  DELETE FROM t WHERE rowid=7:  (1 5)
+  DELETE FROM t WHERE rowid=99:  (0 5)
+  SELECT rowid FROM t WHERE t MATCH 'six OR one': [1]  (0 5)
+  REPLACE INTO t(rowid, a, b) VALUES(5, 'one two', 'three'):  (1 5)
+  SELECT rowid FROM t WHERE t MATCH 'one OR new': [1] [5]  (1 5)
+  INSERT INTO t(t) VALUES('optimize'):  (1 0)
+  INSERT INTO t(t) VALUES('rebuild'):  (1 0)
+  INSERT INTO t(t) VALUES('integrity-check'):  (1 0)
+  INSERT INTO t(t, rowid, a, b) VALUES('delete', 1, 'one two', 'three'): ! 1 SQL logic error
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  INSERT INTO t(t) VALUES('delete-all'): ! 1 'delete-all' may only be used with a contentless or external content fts5 table
+  SELECT rowid FROM t WHERE t MATCH 'one': [1] [5]  (0 0)
+  SELECT id, hex(block) FROM t_data: [1,"020402"] [10,"000000000101010001010101"] [137438953473,"0000002604306F6E65010202040202010574687265650102030402030202776F010202040202040B0D"]  (0 0)
+  SELECT segid, hex(term), pgno FROM t_idx: [1,"",2]  (0 0)
+  SELECT * FROM t_docsize: [1,"\u0002\u0001"] [5,"\u0002\u0001"]  (0 0)
+  SELECT * FROM t_content: [1,"one two","three"] [5,"one two","three"]  (0 0)

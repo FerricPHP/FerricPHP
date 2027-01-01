@@ -11,6 +11,7 @@
 
 use super::format::{get, leaf_id, list_index_id, put, Segment};
 use super::{damaged, Result, Store};
+use crate::fts::definition::Detail;
 use std::collections::{BTreeMap, VecDeque};
 
 /// What is bytes of a page that isn't the words: where the first row is, and where the list of
@@ -31,13 +32,25 @@ struct Rows {
     list: usize,
     rowid: i64,
     is_deleted: bool,
-    column: u32,
+    /// Whether the word is in the row now, if the index says no more than that.
+    is_there: bool,
+    column: Option<u32>,
     position: u32,
 }
 
 impl Rows {
-    /// Puts the size of the last list in front of it.
-    fn end_list(&mut self) {
+    /// Puts the size of the last list in front of it. (`fts5HashAddPoslistSize()`)
+    fn end_list(&mut self, detail: Detail) {
+        if detail == Detail::None {
+            if self.is_deleted {
+                self.data.push(0);
+                if self.is_there {
+                    self.data.push(0);
+                }
+            }
+            (self.is_deleted, self.is_there) = (false, false);
+            return;
+        }
         let size = self.data.len() - self.list;
         let mut number = Vec::with_capacity(4);
         put(&mut number, 2 * size as u64 + u64::from(self.is_deleted));
@@ -50,11 +63,25 @@ impl Rows {
 #[derive(Debug, Default)]
 pub(crate) struct Words {
     all: BTreeMap<Vec<u8>, Rows>,
+    detail: Detail,
     /// (As `C` counts them.)
     pub bytes: usize,
 }
 
 impl Words {
+    pub fn new(detail: Detail) -> Self {
+        Self {
+            detail,
+            ..Self::default()
+        }
+    }
+
+    /// Takes the words out.
+    pub fn take(&mut self) -> Self {
+        let detail = self.detail;
+        std::mem::replace(self, Self::new(detail))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
@@ -63,43 +90,59 @@ impl Words {
     /// position) of a row, or notes that it isn't in the row any more. The rows come in their
     /// order, and of one row first what goes. (`sqlite3Fts5HashWrite()`)
     pub fn add(&mut self, word: &[u8], rowid: i64, place: Option<(u32, u32)>) {
+        let detail = self.detail;
+        let first_column = (detail == Detail::Full).then_some(0);
         let Some(rows) = self.all.get_mut(word) else {
             let mut rows = Rows {
                 rowid,
+                column: first_column,
                 ..Rows::default()
             };
             put(&mut rows.data, rowid as u64);
             rows.list = rows.data.len();
             self.bytes += SIZE_OF_ENTRY + word.len() + 1;
-            self.bytes += Self::put_place(&mut rows, place) + rows.list;
+            self.bytes += Self::put_place(&mut rows, place, detail) + rows.list;
             self.all.insert(word.to_vec(), rows);
             return;
         };
         let before = rows.data.len();
         if rows.rowid != rowid {
-            rows.end_list();
+            rows.end_list(detail);
             put(
                 &mut rows.data,
                 (rowid as u64).wrapping_sub(rows.rowid as u64),
             );
-            (rows.rowid, rows.column, rows.position) = (rowid, 0, 0);
+            (rows.rowid, rows.column, rows.position) = (rowid, first_column, 0);
             rows.list = rows.data.len();
             self.bytes += 1;
         }
-        Self::put_place(rows, place);
+        Self::put_place(rows, place, detail);
         self.bytes += rows.data.len() - before;
     }
 
-    fn put_place(rows: &mut Rows, place: Option<(u32, u32)>) -> usize {
+    fn put_place(rows: &mut Rows, place: Option<(u32, u32)>, detail: Detail) -> usize {
         let Some((column, position)) = place else {
             rows.is_deleted = true;
             return 0;
         };
         let before = rows.data.len();
-        if column != rows.column {
+        let is_new = rows.column != Some(column);
+        rows.column = Some(column);
+        if detail == Detail::None {
+            rows.is_there = true;
+            return 0;
+        }
+        if detail == Detail::Columns {
+            if is_new {
+                put(&mut rows.data, u64::from(column - rows.position) + 2);
+                rows.position = column;
+            }
+            return rows.data.len() - before;
+        }
+        if is_new {
             rows.data.push(1);
             put(&mut rows.data, u64::from(column));
-            (rows.column, rows.position) = (column, 0);
+            rows.position = 0;
         }
         put(&mut rows.data, u64::from(position - rows.position) + 2);
         rows.position = position;
@@ -110,7 +153,7 @@ impl Words {
     pub fn write(self, store: &mut dyn Store, id: u32, page_size: usize) -> Result<u32> {
         let mut writer = Writer::new(id, page_size);
         for (word, mut rows) in self.all {
-            rows.end_list();
+            rows.end_list(self.detail);
             writer.word(store, &word)?;
             let data = &rows.data;
             if page_size > writer.used() + data.len() {
@@ -127,6 +170,15 @@ impl Words {
                     put(&mut writer.page, rowid as u64);
                 } else {
                     put(&mut writer.page, (rowid as u64).wrapping_sub(before as u64));
+                }
+                if self.detail == Detail::None {
+                    let zeros = data[at..].iter().take(2).take_while(|b| **b == 0).count();
+                    writer.page.extend_from_slice(&data[at..at + zeros]);
+                    at += zeros;
+                    if writer.used() >= page_size {
+                        writer.end_page(store)?;
+                    }
+                    continue;
                 }
                 let start = at;
                 let size = get(data, &mut at)? as usize / 2;
@@ -286,8 +338,24 @@ impl Writer {
         self.add_to_list_index(store, rowid)
     }
 
-    /// `fts5WriteAppendRowid()`, with the size of what follows.
-    pub fn row(&mut self, store: &mut dyn Store, rowid: i64, size: u64) -> Result<()> {
+    /// `fts5WriteAppendRowid()`, and the places of an entry.
+    pub fn entry(&mut self, store: &mut dyn Store, entry: &Entry, detail: Detail) -> Result<()> {
+        self.row(store, entry.rowid)?;
+        if detail == Detail::None {
+            if entry.is_deleted {
+                self.page.push(0);
+                if !entry.places.is_empty() {
+                    self.page.push(0);
+                }
+            }
+            return Ok(());
+        }
+        let size = 2 * entry.places.len() as u64 + u64::from(entry.is_deleted);
+        put(&mut self.page, size);
+        self.places(store, &entry.places)
+    }
+
+    fn row(&mut self, store: &mut dyn Store, rowid: i64) -> Result<()> {
         if self.used() >= self.page_size {
             self.end_page(store)?;
         }
@@ -303,12 +371,11 @@ impl Writer {
         put(&mut self.page, number);
         self.rowid = rowid;
         self.begins_list = false;
-        put(&mut self.page, size);
         Ok(())
     }
 
     /// `fts5WriteAppendPoslistData()`
-    pub fn places(&mut self, store: &mut dyn Store, mut list: &[u8]) -> Result<()> {
+    fn places(&mut self, store: &mut dyn Store, mut list: &[u8]) -> Result<()> {
         while self.used() + list.len() >= self.page_size {
             let need = self.page_size.saturating_sub(self.used());
             let mut n = 0;
@@ -434,15 +501,18 @@ pub(crate) struct Entry {
     pub rowid: i64,
     /// Whether the row had the word before, and older segments say so.
     pub is_deleted: bool,
-    /// The places of the word in the row.
+    /// The places of the word in the row. Where the index has none, a 2 says that it is there.
     pub places: Vec<u8>,
 }
 
 /// Reads a segment from its first to its last entry.
 pub(crate) struct Reader {
     segment: Segment,
+    detail: Detail,
     /// The next page to read.
     page: u32,
+    /// Whether it may begin in the middle of a word.
+    is_inside: bool,
     ready: VecDeque<Entry>,
     /// The entry whose places go on on the next page, and how many bytes are missing.
     open: Option<(Entry, usize)>,
@@ -451,14 +521,25 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    pub fn new(segment: Segment) -> Self {
+    pub fn new(segment: Segment, detail: Detail) -> Self {
         Self {
             segment,
+            detail,
             page: segment.first,
+            is_inside: false,
             ready: VecDeque::new(),
             open: None,
             word: Vec::new(),
             rowid: 0,
+        }
+    }
+
+    /// Begins with the first word of a page.
+    pub fn inside(segment: Segment, detail: Detail, page: u32) -> Self {
+        Self {
+            page: page.clamp(segment.first, segment.last),
+            is_inside: true,
+            ..Self::new(segment, detail)
         }
     }
 
@@ -505,7 +586,10 @@ impl Reader {
         if stop < HEADER || stop > end || words.windows(2).any(|w| w[0] >= w[1] || w[1] > end) {
             return damaged();
         }
-        self.rows(&all[..stop], HEADER, (first_row > 0).then_some(first_row))?;
+        if !self.is_inside {
+            self.rows(&all[..stop], HEADER, (first_row > 0).then_some(first_row))?;
+        }
+        self.is_inside &= words.is_empty();
         for (i, &start) in words.iter().enumerate() {
             let mut at = start;
             let same = if i == 0 {
@@ -555,6 +639,16 @@ impl Reader {
             } else {
                 self.rowid.wrapping_add(number)
             };
+            if self.detail == Detail::None {
+                let (is_deleted, is_there) = flags(page, &mut at);
+                self.ready.push_back(Entry {
+                    word: self.word.clone(),
+                    rowid: self.rowid,
+                    is_deleted,
+                    places: IS_THERE[..usize::from(is_there)].to_vec(),
+                });
+                continue;
+            }
             let size = get(page, &mut at)?;
             let entry = Entry {
                 word: self.word.clone(),
@@ -565,4 +659,151 @@ impl Reader {
             self.open = Some((entry, size as usize / 2));
         }
     }
+}
+
+/// The places of a word in a row of an index that has none.
+const IS_THERE: [u8; 1] = [2];
+
+/// What an index without places has after a rowid: whether the row had the word before, and whether
+/// it has it now. (`fts5SegIterLoadNPos()`)
+fn flags(page: &[u8], at: &mut usize) -> (bool, bool) {
+    let zeros = page[*at..].iter().take(2).take_while(|b| **b == 0).count();
+    *at += zeros;
+    (zeros > 0, zeros != 1)
+}
+
+/// Gives the rows of the words that are `word`, or begin with it if `is_prefix`, in a segment:
+/// the word, the rowid, whether the row is gone, and the places. `page` is where they can begin.
+/// (`fts5SegIterSeekInit()`)
+pub(crate) fn find(
+    store: &mut dyn Store,
+    (segment, detail): (Segment, Detail),
+    page: u32,
+    (word, is_prefix): (&[u8], bool),
+    each: &mut dyn FnMut(&[u8], i64, bool, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut number = page.clamp(segment.first, segment.last);
+    let mut here: Vec<u8> = Vec::new();
+    let (mut knows_word, mut is_found) = (false, false);
+    let mut rowid = 0i64;
+    // What is there of places that go on on the next page, how many bytes are missing, and
+    // whether the row is gone.
+    let mut open: Option<(Vec<u8>, usize, bool)> = None;
+    while number <= segment.last {
+        let Some(page) = store.block(leaf_id(segment.id, number))? else {
+            return damaged();
+        };
+        number += 1;
+        let &[a, b, c, d, ..] = &page[..] else {
+            return damaged();
+        };
+        let first_row = usize::from(u16::from_be_bytes([a, b]));
+        let end = usize::from(u16::from_be_bytes([c, d]));
+        if end < HEADER || end > page.len() || first_row > end {
+            return damaged();
+        }
+        let all = &page[..end];
+        let (mut next, mut start) = (end, 0);
+        let word_at = |next: &mut usize, start: &mut usize| -> Result<Option<usize>> {
+            if *next >= page.len() {
+                return Ok(None);
+            }
+            let more = get(&page, next)? as usize;
+            *start += more;
+            if more == 0 || *start < HEADER || *start > end {
+                return damaged();
+            }
+            Ok(Some(*start))
+        };
+        let mut upcoming = word_at(&mut next, &mut start)?;
+        // First the rest of the word of the page before.
+        let (mut at, mut whole) = (HEADER, (first_row > 0).then_some(first_row));
+        if !is_found {
+            at = upcoming.unwrap_or(end);
+        }
+        loop {
+            let stop = upcoming.unwrap_or(end);
+            while is_found && at < stop {
+                if let Some((mut places, missing, is_deleted)) = open.take() {
+                    let n = missing.min(stop - at);
+                    places.extend_from_slice(&all[at..at + n]);
+                    at += n;
+                    if n < missing {
+                        open = Some((places, missing - n, is_deleted));
+                    } else {
+                        each(&here, rowid, is_deleted, &places)?;
+                    }
+                    continue;
+                }
+                let is_whole = whole == Some(at);
+                let more = get(all, &mut at)? as i64;
+                rowid = if is_whole {
+                    more
+                } else {
+                    rowid.wrapping_add(more)
+                };
+                if detail == Detail::None {
+                    let (is_deleted, is_there) = flags(&all[..stop], &mut at);
+                    each(&here, rowid, is_deleted, &IS_THERE[..usize::from(is_there)])?;
+                    continue;
+                }
+                let size = get(all, &mut at)?;
+                let (bytes, is_deleted) = (size as usize / 2, size & 1 != 0);
+                if at + bytes <= stop {
+                    each(&here, rowid, is_deleted, &all[at..at + bytes])?;
+                    at += bytes;
+                } else {
+                    open = Some((all[at..stop].to_vec(), at + bytes - stop, is_deleted));
+                    at = stop;
+                }
+            }
+            let Some(place) = upcoming else {
+                break;
+            };
+            if open.is_some() {
+                return damaged();
+            }
+            let is_first = next_is_first(&page, end, next);
+            at = place;
+            let same = if is_first {
+                0
+            } else {
+                get(all, &mut at)? as usize
+            };
+            let size = get(all, &mut at)? as usize;
+            let Some(new) = at.checked_add(size).and_then(|end| all.get(at..end)) else {
+                return damaged();
+            };
+            if same > here.len() || (!is_first && !knows_word) {
+                return damaged();
+            }
+            here.truncate(same);
+            here.extend_from_slice(new);
+            knows_word = true;
+            at += size;
+            whole = Some(at);
+            is_found = if is_prefix {
+                here.starts_with(word)
+            } else {
+                here == word
+            };
+            if !is_found && here.as_slice() > word {
+                return Ok(());
+            }
+            upcoming = word_at(&mut next, &mut start)?;
+            if !is_found {
+                at = upcoming.unwrap_or(end);
+            }
+        }
+    }
+    if open.is_some() {
+        return damaged();
+    }
+    Ok(())
+}
+
+/// Whether the word whose place was read last, up to `next`, is the first one of the page.
+fn next_is_first(page: &[u8], end: usize, next: usize) -> bool {
+    let numbers = page[end..next].iter().filter(|b| **b < 0x80).count();
+    numbers == 1
 }

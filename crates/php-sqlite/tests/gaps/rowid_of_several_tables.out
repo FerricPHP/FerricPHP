@@ -1,0 +1,52 @@
+SELECT rowid FROM w: no such column: rowid
+SELECT w.rowid FROM w: no such column: w.rowid
+SELECT rowid,a,c FROM w,r: rowid, a, c: 1,5,1 1,7,1 2,5,3 2,7,3
+SELECT rowid,a,c FROM r,w: rowid, a, c: 1,5,1 1,7,1 2,5,3 2,7,3
+SELECT rowid FROM r,s: no such column: rowid
+SELECT r.rowid,s.rowid FROM r,s: rowid, rowid: 1,1 1,2 2,1 2,2
+SELECT rowid FROM r,v: no such column: rowid
+SELECT rowid FROM v,r: no such column: rowid
+SELECT rowid FROM v: rowid: null null
+SELECT v.rowid FROM v: rowid: null null
+SELECT rowid FROM (SELECT 1),r: no such column: rowid
+SELECT rowid FROM r,(SELECT 1): no such column: rowid
+WITH x AS (SELECT 1) SELECT rowid FROM x,r: rowid: 1 2
+WITH x AS (SELECT 1) SELECT rowid FROM x: no such column: rowid
+WITH x AS (SELECT 1) SELECT x.rowid FROM x: no such column: x.rowid
+SELECT c FROM r WHERE rowid IN (SELECT rowid FROM w): c: 1 3
+SELECT c,(SELECT rowid FROM w LIMIT 1) FROM r: c, (SELECT rowid FROM w LIMIT 1): 1,1 3,2
+SELECT c,(SELECT w.rowid FROM w LIMIT 1) FROM r: no such column: w.rowid
+SELECT c,(SELECT w.rowid FROM w LIMIT 1) FROM r AS w: c, (SELECT w.rowid FROM w LIMIT 1): 1,1 3,2
+SELECT f,(SELECT rowid FROM r AS x,r LIMIT 1) FROM s: no such column: rowid
+SELECT f,(SELECT rowid FROM v LIMIT 1) FROM s: f, (SELECT rowid FROM v LIMIT 1): 1,null 9,null
+SELECT f,(SELECT rowid FROM (SELECT 1) LIMIT 1) FROM s: f, (SELECT rowid FROM (SELECT 1) LIMIT 1): 1,null 9,null
+SELECT rowid FROM ft,w: rowid: 1 1
+SELECT rowid FROM ft,r: no such column: rowid
+SELECT oid,_rowid_ FROM w,s: rowid, rowid: 1,1 1,1 2,2 2,2
+SELECT rowid FROM r JOIN s ON rowid=1: no such column: rowid
+SELECT rowid FROM r LEFT JOIN w ON rowid=a: rowid: 1 2
+SELECT rowid FROM pragma_table_info('r'),w: rowid: 1 2 4 5
+SELECT rowid FROM json_each('[1,2]'): rowid: 0 1
+SELECT rowid FROM json_each('[1,2]'),r: no such column: rowid
+SELECT "rowid" FROM w: "rowid": "rowid" "rowid"
+SELECT "rowid" FROM r,s: "rowid": "rowid" "rowid" "rowid" "rowid"
+SELECT rowid FROM r NATURAL JOIN r AS q: no such column: rowid
+SELECT 1 FROM r ORDER BY w.rowid: no such column: w.rowid
+SELECT rowid FROM (r JOIN w): rowid: 1 1 2 2
+SELECT rowid FROM (w JOIN r): rowid: 1 1 2 2
+SELECT rowid FROM (r JOIN s): no such column: rowid
+SELECT count(rowid) FROM w,r: count(rowid): 4
+UPDATE w SET b=rowid: no such column: rowid
+DELETE FROM w WHERE rowid=1: no such column: rowid
+UPDATE w SET b=rowid FROM r: 
+SELECT b FROM w: b: 2 2
+UPDATE r SET e=rowid FROM w: 
+SELECT * FROM r: c, e: 1,1 3,2
+INSERT INTO w VALUES(1,2) RETURNING rowid: no such column: rowid
+INSERT INTO w(rowid,a) VALUES(1,2): table w has no column named rowid
+SELECT r.rowid FROM main.r, w: rowid: 1 1 2 2
+SELECT main.w.rowid FROM w: no such column: main.w.rowid
+CREATE VIEW vv AS SELECT rowid FROM w: 
+SELECT * FROM vv: no such column: rowid
+CREATE INDEX ii ON w(rowid): no such column: rowid
+CREATE INDEX ij ON r(rowid): no such column: rowid

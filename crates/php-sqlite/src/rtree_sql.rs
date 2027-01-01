@@ -16,6 +16,7 @@
 
 use crate::compat::{quoted, schema_of, tokens};
 use crate::dialect::{self, Rules};
+use crate::fts::listing;
 use crate::rewrite::{visit, Visit};
 use crate::rtree::{self, named, Target};
 use crate::vtabs::VTabEngine;
@@ -154,6 +155,8 @@ impl<'a> Write<'a> {
         let conflict = match conflict {
             Some(ResolveType::Ignore) => 1,
             Some(ResolveType::Replace) => 2,
+            Some(ResolveType::Fail) => 3,
+            Some(ResolveType::Rollback) => 4,
             _ => 0,
         };
         Write {
@@ -723,6 +726,13 @@ pub(crate) fn steps(
                 steps.push(refresh(&prefix, &[], &[name.to_string()]));
                 return Ok(steps);
             }
+            if listing::is_module(t.module_name.as_str()) {
+                let is_temp = database.eq_ignore_ascii_case("temp");
+                listing::check(t.module_name.as_str(), name, &t.args, is_temp)
+                    .map_err(LimboError::SqlError)?;
+                steps.push(refresh(&prefix, &[], &[name.to_string()]));
+                return Ok(steps);
+            }
             rtree::columns(&t.args).map_err(LimboError::SqlError)?;
             let page = conn.get_page_size().get() as usize;
             let tables = rtree::create(&prefix, name, &t.args, page);
@@ -746,6 +756,10 @@ pub(crate) fn steps(
                 (database, target.name, Vec::from(behind))
             });
             let found = found.or_else(|| crate::fts::named(conn, database, given));
+            let found = found.or_else(|| {
+                let (database, name) = listing::named(conn, Some(database), given)?;
+                Some((database, name, Vec::new()))
+            });
             let Some((database, name, behind)) = found else {
                 return error(format!("no such table: {given}"));
             };

@@ -8,6 +8,8 @@
 //! those rows go to the index ([`sync`]), as `SQLite` does it in `xSync()`.
 
 pub(crate) mod definition;
+pub(crate) mod listing;
+pub(crate) mod search;
 pub(crate) mod tokenize;
 mod unicode;
 
@@ -40,6 +42,25 @@ pub(crate) const NOTE: &str = "__ferric_fts_note";
 pub(crate) const COMMAND: &str = "__ferric_fts_command";
 /// The function that gets each row of a statement on a table with `content=`.
 pub(crate) const ROW: &str = "__ferric_fts_row";
+/// The function that has the language of a row for a value.
+pub(crate) const LANGUAGE: &str = "__ferric_fts_language";
+/// The text of an error that has the code `SQLITE_CONSTRAINT`.
+pub(crate) const CONSTRAINT: &str = "\u{1}constraint failed";
+/// The same for `SQLITE_ABORT`.
+pub(crate) const ABORT: &str = "\u{1}query aborted";
+/// The same for `SQLITE_MISMATCH`.
+pub(crate) const MISMATCH: &str = "\u{1}datatype mismatch";
+/// What stands before the name of a function of searches that is called for another table.
+pub(crate) const OUTSIDE: &str = "__ferric_outside_";
+/// All functions of full-text tables.
+pub(crate) const FUNCTIONS: [&str; 6] = [
+    NOTE,
+    COMMAND,
+    ROW,
+    LANGUAGE,
+    search::QUERY,
+    search::AUXILIARY,
+];
 /// So many bytes of texts wait for the end of the transaction.
 const MOST_WAITING: usize = 16 << 20;
 
@@ -48,6 +69,7 @@ const MOST_WAITING: usize = 16 << 20;
 pub(crate) struct Op {
     pub rowid: i64,
     pub is_deleted: bool,
+    /// One of each column, and after them the language if the table has one.
     pub texts: Vec<Vec<u8>>,
 }
 
@@ -69,6 +91,24 @@ pub(crate) trait FtsIndex {
     /// The id of a new row that the statement gives none, when `highest` is the highest one of those
     /// that wait. (Only for a table with `content=`: the others have `v_content` for it.)
     fn new_id(&self, shadow: &Shadow, highest: i64) -> Result<i64>;
+    /// Runs searches that all have to find a row. If there is no index, one of the texts is made.
+    fn search(
+        &self,
+        shadow: &Shadow,
+        has_index: bool,
+        queries: &[search::Query],
+        order: &search::Order,
+        language: i64,
+    ) -> Result<Rc<dyn search::Hits>>;
+    /// Why a row can't go, or can't become another one (`is_update`), if it can't: nobody knows its
+    /// words.
+    fn refuses(&self, _name: &str, _is_update: bool) -> Option<String> {
+        None
+    }
+    /// Whether the row of a DELETE is gone from the index before the transaction ends.
+    fn deletes_at_once(&self) -> bool {
+        false
+    }
     /// Whether the command `delete` takes a row out.
     fn can_delete(&self) -> bool {
         false
@@ -85,9 +125,6 @@ pub(crate) fn index_of(meta: &VTabMeta, args: &[String]) -> Result<Rc<dyn FtsInd
 fn index_for(module: VTabEngine, made: &Definition) -> Result<Rc<dyn FtsIndex>> {
     if let Some(why) = &made.unknown {
         return Err(why.clone());
-    }
-    if made.content == Content::None {
-        return Err("it has the option content=''".to_string());
     }
     let index: Option<Rc<dyn FtsIndex>> = match module {
         VTabEngine::Fts5 => crate::fts5::Table::new(made).map(|t| Rc::new(t) as Rc<_>),
@@ -155,10 +192,15 @@ pub(crate) struct Shadow {
     database: String,
     name: String,
     rowid: String,
+    /// The SQL for the texts of a row, and its language.
     columns: Vec<String>,
     /// The table with the texts, if it is one of the application.
     content: Option<String>,
+    /// Whether the texts are nowhere.
+    is_contentless: bool,
     statements: RefCell<HashMap<&'static str, Kept>>,
+    /// The last block that the deletion of a row of a contentless table wrote.
+    pub last_block: Cell<Option<i64>>,
     /// The versions of its database's schema and of `main`'s for which the statements are.
     version: Cell<(u32, u32)>,
 }
@@ -171,6 +213,22 @@ fn text(error: LimboError) -> String {
 }
 
 impl Shadow {
+    /// Whether the statement that runs can write to the database.
+    pub fn can_write(&self) -> bool {
+        let pager = self.conn.get_pager_from_database_index(&self.id);
+        pager.is_ok_and(|pager| pager.holds_write_lock())
+    }
+
+    /// Has [`optimize_later`] write the index.
+    pub fn optimize_later(&self) {
+        let of = (key_of(&self.conn), self.database.clone(), self.name.clone());
+        LATER.with_borrow_mut(|all| {
+            if !all.contains(&of) {
+                all.push(of);
+            }
+        });
+    }
+
     fn new(conn: &Arc<Connection>, (id, database): (usize, &str), meta: &VTabMeta) -> Self {
         Self {
             conn: Arc::clone(conn),
@@ -178,9 +236,11 @@ impl Shadow {
             database: database.to_string(),
             name: meta.name.clone(),
             rowid: meta.rowid_col.clone(),
-            columns: meta.backing_cols.clone(),
+            columns: meta.values(""),
             content: meta.foreign_content.then(|| meta.backing_table.clone()),
+            is_contentless: meta.contentless.is_some(),
             statements: RefCell::default(),
+            last_block: Cell::new(None),
             version: Cell::new((0, 0)),
         }
     }
@@ -306,7 +366,7 @@ impl Shadow {
     }
 
     fn select(&self, condition: &str) -> String {
-        let columns = self.columns.iter().map(|c| format!(",{}", quoted(c)));
+        let columns = self.columns.iter().map(|c| format!(",{c}"));
         let columns: String = columns.collect();
         let rowid = quoted(&self.rowid);
         self.named(&format!(
@@ -327,6 +387,37 @@ impl Shadow {
             }
         }
         Ok(all)
+    }
+
+    /// The columns of a row as texts; None for NULL.
+    pub fn texts(&self, rowid: i64) -> Result<Vec<Option<Vec<u8>>>> {
+        if self.is_contentless {
+            return Ok(Vec::new());
+        }
+        let sql = self.select(&format!(" WHERE {}={rowid}", quoted(&self.rowid)));
+        let mut stmt = self.conn.prepare_internal(sql).map_err(text)?;
+        let mut row = Vec::new();
+        while step_blocking(&mut stmt).map_err(text)? {
+            if let Some(found) = stmt.row() {
+                row = found.get_values().skip(1).map(search::text_of).collect();
+            }
+        }
+        Ok(row)
+    }
+
+    /// The values of a list of literals.
+    pub fn values(&self, list: &str) -> Result<Vec<Value>> {
+        let mut stmt = self
+            .conn
+            .prepare_internal(format!("SELECT {list}"))
+            .map_err(text)?;
+        let mut row = Vec::new();
+        while step_blocking(&mut stmt).map_err(text)? {
+            if let Some(found) = stmt.row() {
+                row = found.get_values().cloned().collect();
+            }
+        }
+        Ok(row)
     }
 
     /// The rows of the table.
@@ -397,6 +488,39 @@ impl Drop for Copies {
     fn drop(&mut self) {
         COPIES.set(self.0);
     }
+}
+
+thread_local! {
+    /// Tables whose index `optimize()` is to write when the statement has ended: the connection,
+    /// the database and the name of each.
+    static LATER: RefCell<Vec<(usize, String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The tables whose index is to be written now that no statement of `conn` runs.
+pub(crate) fn optimize_later(conn: &Arc<Connection>) -> Vec<(String, String)> {
+    let key = key_of(conn);
+    LATER.with_borrow_mut(|all| {
+        let own = all.extract_if(.., |(of, ..)| *of == key);
+        own.map(|(_, database, name)| (database, name)).collect()
+    })
+}
+
+/// Writes the index of the table `name` as one segment.
+pub(crate) fn optimize(conn: &Arc<Connection>, database: &str, name: &str) -> Result<()> {
+    let found = find_all(conn, None, |id, of| {
+        let is_it = of.eq_ignore_ascii_case(database);
+        is_it.then(|| {
+            conn.with_schema(id, |schema| {
+                let (meta, args) = tables(schema).into_iter().find(|(m, _)| m.name == name)?;
+                let index = index_of(&meta, &args).ok()?;
+                Some((Shadow::new(conn, (id, of), &meta), index))
+            })
+        })?
+    });
+    if let Some((shadow, index)) = found {
+        nested(conn, || index.command(&shadow, "optimize", &Value::Null))?;
+    }
+    Ok(())
 }
 
 /// Whether a table with an index was seen.
@@ -543,17 +667,13 @@ pub(crate) fn with_database(trigger: &Trigger, id: usize) -> Option<Trigger> {
     struct Numbered(usize, bool);
     impl Visit for Numbered {
         fn expr(&mut self, e: &mut Expr) {
-            let Expr::FunctionCall { name, args, .. } = e else {
+            let Expr::Literal(Literal::String(text)) = e else {
                 return;
             };
-            if ![NOTE, ROW, COMMAND].contains(&name.as_str()) {
-                return;
-            }
-            if let Some(Expr::Literal(Literal::String(text))) = args.first_mut().map(|a| &mut **a) {
-                if let Some(inner) = text.strip_suffix('\'') {
-                    *text = format!("{}'", trigger_in(inner, self.0));
-                    self.1 = true;
-                }
+            let is_ours = text.strip_prefix('\'').is_some_and(|t| t.starts_with(NOTE));
+            if let Some(inner) = text.strip_suffix('\'').filter(|_| is_ours) {
+                *text = format!("{}'", trigger_in(inner, self.0));
+                self.1 = true;
             }
         }
     }
@@ -587,9 +707,8 @@ fn add_triggers(schema: &mut Schema) -> tc::Result<()> {
             continue;
         }
         let row = |of: &str| {
-            let names = std::iter::once(&meta.rowid_col).chain(&meta.backing_cols);
-            let names: String = names.map(|c| format!(",{of}.{}", quoted(c))).collect();
-            names
+            let values = meta.values(&format!("{of}.")).join(",");
+            format!(",{of}.{},{values}", quoted(&meta.rowid_col))
         };
         let name = format!("'{}'", begin.replace('\'', "''"));
         let id = quoted(&meta.rowid_col);
@@ -756,6 +875,9 @@ pub(crate) fn call(
     name: &str,
     args: &[Value],
 ) -> Option<tc::Result<Value>> {
+    if let Some(done) = search::call(conn, name, args) {
+        return Some(done);
+    }
     match (name, args) {
         (NOTE, [Value::Text(trigger), what, row @ ..]) => {
             Some(note(conn, trigger.as_str(), what.as_int()?, row))
@@ -764,6 +886,15 @@ pub(crate) fn call(
             let is_direct = is_direct.as_int() == Some(1);
             let done = command_of(conn, trigger.as_str(), (command, value, row), is_direct);
             Some(done)
+        }
+        (LANGUAGE, [value]) => {
+            // (`sqlite3_value_int()`)
+            let language = search::integer_of(value) as i32;
+            Some(if language < 0 {
+                Err(error(CONSTRAINT.to_string()))
+            } else {
+                Ok(Value::from_i64(i64::from(language)))
+            })
         }
         (ROW, [Value::Text(trigger), is_direct, what, row @ ..]) => {
             let is_direct = is_direct.as_int() == Some(1);
@@ -829,7 +960,8 @@ fn note(conn: &Arc<Connection>, trigger: &str, what: i64, row: &[Value]) -> tc::
 }
 
 /// A row of a statement on a table with `content=`: 0 a new row, 1 one that goes, 2 one that an
-/// UPDATE changes, as it was and as it will be.
+/// UPDATE changes, as it was and as it will be, 3 a new row in place of one with its id, 4 one of
+/// which an UPDATE says too little.
 fn row_of_statement(
     conn: &Arc<Connection>,
     trigger: &str,
@@ -838,15 +970,29 @@ fn row_of_statement(
     is_direct: bool,
 ) -> tc::Result<Value> {
     with(conn, trigger, |waiting| {
+        let name = &waiting.shadow.name;
+        if what == 4 {
+            return Err(LimboError::SqlError(format!(
+                "cannot UPDATE a subset of columns on fts5 contentless-delete table: {name}"
+            )));
+        }
+        if let Some(why) = waiting
+            .index
+            .refuses(name, what == 2)
+            .filter(|_| matches!(what, 1 | 2))
+        {
+            return Err(LimboError::SqlError(why));
+        }
         let (old, new) = match what {
             0 => (&row[..0], row),
             1 => (row, &row[..0]),
+            3 => (row, row),
             _ => row.split_at(row.len() / 2),
         };
         waiting.ops_of(old, true)?;
         if let Some((id, texts)) = new.split_first() {
             let id = match id {
-                Value::Null if what == 0 => {
+                Value::Null if matches!(what, 0 | 3) => {
                     let highest = waiting.ops.iter().map(|op| op.rowid).max().unwrap_or(0);
                     nested(conn, || waiting.index.new_id(&waiting.shadow, highest))
                         .map_err(error)?
@@ -854,7 +1000,7 @@ fn row_of_statement(
                 Value::Null => old.first().and_then(Value::as_int).unwrap_or(0),
                 id => match id.to_string().trim().parse() {
                     Ok(id) => id,
-                    Err(_) => return Err(LimboError::SqlError("datatype mismatch".to_string())),
+                    Err(_) => return Err(error(MISMATCH.to_string())),
                 },
             };
             waiting.add(Op {
@@ -863,12 +1009,18 @@ fn row_of_statement(
                 texts: texts.iter().map(bytes_of).collect(),
             });
             if is_direct {
-                let last = if what == 0 {
+                let last = if matches!(what, 0 | 3) {
                     Some(id)
                 } else {
                     waiting.index.last_id(Some(id))
                 };
                 WROTE.set(last.map(|id| (key_of(conn), id)));
+            }
+        } else if waiting.index.deletes_at_once() {
+            waiting.write()?;
+            let last = waiting.shadow.last_block.take();
+            if let Some(id) = last.filter(|_| is_direct) {
+                WROTE.set(Some((key_of(conn), id)));
             }
         } else if let Some(id) = waiting.index.last_id(None).filter(|_| is_direct) {
             WROTE.set(Some((key_of(conn), id)));
@@ -983,6 +1135,9 @@ impl ConnectionHooks for Hooks {
             }
         }
         let is_over = conn.get_auto_commit() && !conn.get_pager().holds_write_lock();
+        if is_over {
+            search::forget(std::ptr::from_ref(conn) as usize);
+        }
         each_of(conn, |waiting| {
             if is_over {
                 waiting.keep(0);
@@ -1022,6 +1177,7 @@ impl ConnectionHooks for Hooks {
 /// Forgets what was kept for a connection, or for its schema as it was.
 pub(crate) fn closed(conn: &Arc<Connection>) {
     let key = key_of(conn);
+    search::closed(key);
     let gone = WAITING.try_with(|all| {
         let (gone, kept): (Vec<_>, _) = all.take().into_iter().partition(|w| w.conn == key);
         all.replace(kept);

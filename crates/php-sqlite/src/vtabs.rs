@@ -5,11 +5,13 @@
 
 use crate::compat::{quoted, tokens};
 use crate::dialect::Rules;
-use crate::fts::definition::{Content, Definition};
-use crate::fts::tokenize::Tokenizer;
+use crate::fts::definition::{Content, Definition, NO_LANGUAGE};
 use crate::fts::unquoted;
+use crate::rewrite::{visit_command, visit_expr, Visit};
+use crate::search_sql::{rewrite_select, Scope};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 use turso_core as tc;
 use turso_core::ast::{
     As, Expr, FromClause, FunctionTail, InsertBody, JoinConstraint, JoinOperator, JoinType,
@@ -41,34 +43,13 @@ impl VTabEngine {
     }
 }
 
-thread_local! {
-    /// The tokenizer of the last search, by what [`VTabMeta::tokenizer`] says.
-    static LAST: std::cell::RefCell<Option<(String, Rc<Tokenizer>)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// The tokenizer that [`VTabMeta::tokenizer`] names. An unknown one is the usual one.
-fn tokenizer_of(given: &Value) -> Rc<Tokenizer> {
-    let text = value_as_text(given);
-    LAST.with_borrow_mut(|last| {
-        if let Some((_, known)) = last.as_ref().filter(|(of, _)| *of == text) {
-            return Rc::clone(known);
-        }
-        let mut args = text.split('\x1f').map(str::to_string);
-        let is_fts5 = args.next().as_deref() == Some("5");
-        let args: Vec<String> = args.collect();
-        let read = |args: &[String]| {
-            if is_fts5 {
-                Tokenizer::of_fts5(args)
-            } else {
-                Tokenizer::of_fts3(args)
-            }
-        };
-        let found = read(&args).or_else(|| read(&[]));
-        let found = Rc::new(found.unwrap_or(Tokenizer::OldPorter));
-        *last = Some((text, Rc::clone(&found)));
-        found
-    })
+/// What there is of the rows of a table with `content=''`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Contentless {
+    /// Whether the rowids can be listed.
+    pub has_ids: bool,
+    /// `contentless_delete=1`
+    pub deletes: bool,
 }
 
 /// Metadata describing an FTS3/4/5 or R*Tree virtual table and its backing
@@ -87,10 +68,19 @@ pub(crate) struct VTabMeta {
     pub rowid_col: String,
     /// Backing column names corresponding 1-to-1 with `columns`.
     pub backing_cols: Vec<String>,
+    /// The column for the language of a row, and its name in the backing table. (No statement
+    /// sees it that doesn't name it.)
+    pub language: Option<(String, String)>,
+    /// `compress=` and `uncompress=`
+    pub packs: Option<(String, String)>,
     /// Which of them no search looks at: `UNINDEXED` and `notindexed=`.
     pub unindexed: Vec<bool>,
     /// Whether the rows are in a table of the application, the `backing_table`, or nowhere.
     pub foreign_content: bool,
+    /// If the texts are nowhere, what there is of them.
+    pub contentless: Option<Contentless>,
+    /// Whether the rows come from the last to the first: `order=desc`.
+    pub descends: bool,
 }
 
 impl VTabMeta {
@@ -143,6 +133,8 @@ impl VTabMeta {
             None => (default_rowid, names.collect()),
         };
         Self {
+            language: made.language.map(|name| (name, "langid".to_string())),
+            packs: made.packs,
             unindexed,
             name: table_name.to_string(),
             engine,
@@ -152,6 +144,8 @@ impl VTabMeta {
             rowid_col,
             backing_cols,
             foreign_content: false,
+            contentless: None,
+            descends: made.descends,
         }
     }
 
@@ -163,6 +157,19 @@ impl VTabMeta {
         columns_of: impl Fn(&str) -> Option<Vec<String>>,
     ) {
         self.foreign_content = made.content != Content::Own;
+        if let Some((name, behind)) = self.language.as_mut().filter(|_| self.foreign_content) {
+            behind.clone_from(name);
+        }
+        if made.content == Content::None {
+            let has_ids = self.engine == VTabEngine::Fts5 && made.has_sizes;
+            self.contentless = Some(Contentless {
+                has_ids,
+                deletes: made.deletes,
+            });
+            self.backing_cols.clone_from(&self.columns);
+            self.backing_table = format!("{}_docsize", self.name);
+            self.rowid_col = "id".to_string();
+        }
         let Content::Table(table) = &made.content else {
             return;
         };
@@ -178,11 +185,43 @@ impl VTabMeta {
         self.rowid_col = rowid.unwrap_or_else(|| "rowid".to_string());
     }
 
+    /// What `SQLite` says when it has to list the rows and can't.
+    pub fn why_not_listed(&self) -> Option<String> {
+        self.contentless.filter(|of| !of.has_ids)?;
+        Some(match self.engine {
+            VTabEngine::Fts5 => format!("{}: table does not support scanning", self.name),
+            VTabEngine::Fts3 | VTabEngine::Fts4 => "SQL logic error".to_string(),
+        })
+    }
+
+    /// The name of the column for the language of a row.
+    pub fn language_name(&self) -> &str {
+        let own = self.language.as_ref().map(|(name, _)| name.as_str());
+        own.unwrap_or(NO_LANGUAGE)
+    }
+
+    /// The columns of the backing table but for the rowid: `backing_cols` and the language.
+    pub fn all_backing(&self) -> impl Iterator<Item = &String> {
+        let language = self.language.iter().map(|(_, behind)| behind);
+        self.backing_cols.iter().chain(language)
+    }
+
+    /// The SQL for what these have in a row, where `of` is the name of the row and a dot, or empty.
+    pub fn values(&self, of: &str) -> Vec<String> {
+        let text = |column: &String| match &self.packs {
+            Some((_, unpack)) => format!("{}({of}{})", quoted(unpack), quoted(column)),
+            None => format!("{of}{}", quoted(column)),
+        };
+        let language = self.language.iter();
+        let language = language.map(|(_, behind)| format!("{of}{}", quoted(behind)));
+        self.backing_cols.iter().map(text).chain(language).collect()
+    }
+
     /// The columns that `SELECT *` leaves out.
     pub fn hidden_columns(&self) -> Vec<String> {
         let more: &[&str] = match self.engine {
             VTabEngine::Fts5 => &["rank"],
-            VTabEngine::Fts3 | VTabEngine::Fts4 => &["docid", "__langid"],
+            VTabEngine::Fts3 | VTabEngine::Fts4 => &["docid", self.language_name()],
         };
         let more = more.iter().map(|name| (*name).to_string());
         std::iter::once(self.name.clone()).chain(more).collect()
@@ -234,6 +273,62 @@ impl VTabMeta {
 pub(crate) fn only_read(meta: &VTabMeta, why: &str) -> String {
     let name = &meta.name;
     format!("table {name}: it can't be changed, as {why}, and a write here would damage its full-text index; a new table filled with INSERT INTO ... SELECT can be written to")
+}
+
+thread_local! {
+    /// The full-text tables of a schema that is read now, by their lower-case names. Nobody else
+    /// can ask for it meanwhile.
+    static KNOWN: RefCell<Option<HashMap<String, Arc<VTabMeta>>>> = const { RefCell::new(None) };
+}
+
+/// As long as it is there, a schema is read whose triggers get the tables behind the full-text
+/// tables.
+pub(crate) struct Reading;
+
+impl Reading {
+    pub fn begin(tables: HashMap<String, Arc<VTabMeta>>) -> Self {
+        KNOWN.set(Some(tables));
+        Self
+    }
+
+    /// The queries of a trigger read the tables behind the full-text tables.
+    pub fn change_reads(&self, commands: &mut [TriggerCmd], when: Option<&mut Expr>) {
+        struct Queries<'a>(&'a Rules);
+        impl Visit for Queries<'_> {
+            fn query(&mut self, select: &mut Select) {
+                rewrite_select(select, self.0);
+            }
+        }
+        if KNOWN.with_borrow(|all| all.as_ref().is_none_or(HashMap::is_empty)) {
+            return;
+        }
+        let Some(rules) = crate::dialect::current() else {
+            return;
+        };
+        let mut queries = Queries(&rules);
+        when.into_iter().for_each(|e| visit_expr(e, &mut queries));
+        for command in commands {
+            visit_command(command, &mut queries);
+        }
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        KNOWN.set(None);
+    }
+}
+
+pub(crate) fn is_reading() -> bool {
+    KNOWN.with_borrow(Option::is_some)
+}
+
+/// While a schema is read: its full-text table `name`, if there is one.
+pub(crate) fn known(name: &str) -> Option<Option<VTabMeta>> {
+    KNOWN.with_borrow(|all| {
+        let all = all.as_ref()?;
+        Some(all.get(name).map(|meta| VTabMeta::clone(meta)))
+    })
 }
 
 /// The virtual table a statement changes, if it is one of these.
@@ -409,519 +504,8 @@ fn first_ident(arg: &str) -> Option<String> {
 }
 
 // ============================================================================
-// Tokenization
-// ============================================================================
-
-/// A token extracted from text, with its byte span in the original string and
-/// normalized (lowercased, optionally stemmed) form.
-#[derive(Debug, Clone)]
-struct SpanToken {
-    start: usize,
-    end: usize,
-    norm: String,
-}
-
-fn tokenize_spans(text: &str, tok: &Tokenizer) -> Vec<SpanToken> {
-    let mut out = Vec::new();
-    tok.words(text.as_bytes(), &mut |word, start, end| {
-        out.push(SpanToken {
-            start,
-            end,
-            norm: String::from_utf8_lossy(word).into_owned(),
-        });
-    });
-    out
-}
-
-// ============================================================================
-// FTS Query Parser & Evaluator
-// ============================================================================
-
-#[derive(Debug, Clone)]
-enum FtsQuery {
-    Term {
-        col: Option<String>,
-        norm: String,
-        prefix: bool,
-    },
-    Phrase {
-        col: Option<String>,
-        terms: Vec<String>,
-    },
-    And(Box<FtsQuery>, Box<FtsQuery>),
-    Or(Box<FtsQuery>, Box<FtsQuery>),
-    Not(Box<FtsQuery>),
-}
-
-#[derive(Debug, Clone)]
-enum QTok {
-    LParen,
-    RParen,
-    And,
-    Or,
-    Not,
-    Minus,
-    Phrase(Option<String>, String),
-    Word(Option<String>, String, bool),
-}
-
-fn lex_query(q: &str) -> Vec<QTok> {
-    let bytes = q.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        match b {
-            b'(' => {
-                out.push(QTok::LParen);
-                i += 1;
-            }
-            b')' => {
-                out.push(QTok::RParen);
-                i += 1;
-            }
-            b'-' => {
-                out.push(QTok::Minus);
-                i += 1;
-            }
-            b'"' => {
-                i += 1;
-                let start = i;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += 1;
-                }
-                let phrase = q[start..i].to_string();
-                if i < bytes.len() {
-                    i += 1;
-                }
-                out.push(QTok::Phrase(None, phrase));
-            }
-            _ => {
-                let start = i;
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b'(' | b')' | b'"')
-                {
-                    i += 1;
-                }
-                let word = &q[start..i];
-                if word == "AND" {
-                    out.push(QTok::And);
-                } else if word == "OR" {
-                    out.push(QTok::Or);
-                } else if word == "NOT" {
-                    out.push(QTok::Not);
-                } else if let Some(colon) = word.find(':') {
-                    let col = word[..colon].to_ascii_lowercase();
-                    let rest = &word[colon + 1..];
-                    if rest.is_empty() && bytes.get(i) == Some(&b'"') {
-                        i += 1;
-                        let pstart = i;
-                        while i < bytes.len() && bytes[i] != b'"' {
-                            i += 1;
-                        }
-                        let phrase = q[pstart..i].to_string();
-                        if i < bytes.len() {
-                            i += 1;
-                        }
-                        out.push(QTok::Phrase(Some(col), phrase));
-                    } else {
-                        let (w, prefix) = match rest.strip_suffix('*') {
-                            Some(p) => (p, true),
-                            None => (rest, false),
-                        };
-                        out.push(QTok::Word(Some(col), w.to_string(), prefix));
-                    }
-                } else {
-                    let (w, prefix) = match word.strip_suffix('*') {
-                        Some(p) => (p, true),
-                        None => (word, false),
-                    };
-                    out.push(QTok::Word(None, w.to_string(), prefix));
-                }
-            }
-        }
-    }
-    out
-}
-
-fn parse_fts_query(q: &str, tok: &Tokenizer) -> Option<FtsQuery> {
-    let toks = lex_query(q);
-    if toks.is_empty() {
-        return None;
-    }
-    let mut pos = 0;
-    parse_or(&toks, &mut pos, tok)
-}
-
-fn parse_or(toks: &[QTok], pos: &mut usize, tok: &Tokenizer) -> Option<FtsQuery> {
-    let mut left = parse_and(toks, pos, tok)?;
-    while matches!(toks.get(*pos), Some(QTok::Or)) {
-        *pos += 1;
-        if let Some(right) = parse_and(toks, pos, tok) {
-            left = FtsQuery::Or(Box::new(left), Box::new(right));
-        }
-    }
-    Some(left)
-}
-
-fn parse_and(toks: &[QTok], pos: &mut usize, tok: &Tokenizer) -> Option<FtsQuery> {
-    let mut left = parse_not(toks, pos, tok)?;
-    while *pos < toks.len() {
-        match toks.get(*pos) {
-            Some(QTok::RParen | QTok::Or) => break,
-            Some(QTok::And) => {
-                *pos += 1;
-                if let Some(right) = parse_not(toks, pos, tok) {
-                    left = FtsQuery::And(Box::new(left), Box::new(right));
-                }
-            }
-            Some(QTok::Not) => {
-                *pos += 1;
-                if let Some(right) = parse_not(toks, pos, tok) {
-                    left = FtsQuery::And(Box::new(left), Box::new(FtsQuery::Not(Box::new(right))));
-                }
-            }
-            _ => {
-                if let Some(right) = parse_not(toks, pos, tok) {
-                    left = FtsQuery::And(Box::new(left), Box::new(right));
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-    Some(left)
-}
-
-fn parse_not(toks: &[QTok], pos: &mut usize, tok: &Tokenizer) -> Option<FtsQuery> {
-    if matches!(toks.get(*pos), Some(QTok::Not | QTok::Minus)) {
-        *pos += 1;
-        return parse_primary(toks, pos, tok).map(|q| FtsQuery::Not(Box::new(q)));
-    }
-    parse_primary(toks, pos, tok)
-}
-
-fn parse_primary(toks: &[QTok], pos: &mut usize, tok: &Tokenizer) -> Option<FtsQuery> {
-    match toks.get(*pos)?.clone() {
-        QTok::LParen => {
-            *pos += 1;
-            let inner = parse_or(toks, pos, tok);
-            if matches!(toks.get(*pos), Some(QTok::RParen)) {
-                *pos += 1;
-            }
-            inner
-        }
-        QTok::Phrase(col, phrase) => {
-            *pos += 1;
-            let terms: Vec<String> = tokenize_spans(&phrase, tok)
-                .into_iter()
-                .map(|t| t.norm)
-                .collect();
-            if terms.is_empty() {
-                None
-            } else {
-                Some(FtsQuery::Phrase { col, terms })
-            }
-        }
-        QTok::Word(col, word, prefix) => {
-            *pos += 1;
-            let spans = tokenize_spans(&word, tok);
-            if spans.is_empty() {
-                return None;
-            }
-            if spans.len() == 1 {
-                Some(FtsQuery::Term {
-                    col,
-                    norm: spans[0].norm.clone(),
-                    prefix,
-                })
-            } else {
-                let last_idx = spans.len() - 1;
-                let mut acc = FtsQuery::Term {
-                    col: col.clone(),
-                    norm: spans[0].norm.clone(),
-                    prefix: false,
-                };
-                for (idx, s) in spans.into_iter().enumerate().skip(1) {
-                    let is_last = idx == last_idx;
-                    acc = FtsQuery::And(
-                        Box::new(acc),
-                        Box::new(FtsQuery::Term {
-                            col: col.clone(),
-                            norm: s.norm,
-                            prefix: prefix && is_last,
-                        }),
-                    );
-                }
-                Some(acc)
-            }
-        }
-        _ => None,
-    }
-}
-
-fn eval_query(q: &FtsQuery, col_names: &[&str], col_tokens: &[Vec<SpanToken>]) -> bool {
-    match q {
-        FtsQuery::Term { col, norm, prefix } => {
-            for (i, toks) in col_tokens.iter().enumerate() {
-                if let Some(want) = col {
-                    if !col_names
-                        .get(i)
-                        .is_some_and(|c| c.eq_ignore_ascii_case(want))
-                    {
-                        continue;
-                    }
-                }
-                if toks.iter().any(|t| {
-                    if *prefix {
-                        t.norm.starts_with(norm.as_str())
-                    } else {
-                        t.norm == *norm
-                    }
-                }) {
-                    return true;
-                }
-            }
-            false
-        }
-        FtsQuery::Phrase { col, terms } => {
-            if terms.is_empty() {
-                return false;
-            }
-            for (i, toks) in col_tokens.iter().enumerate() {
-                if let Some(want) = col {
-                    if !col_names
-                        .get(i)
-                        .is_some_and(|c| c.eq_ignore_ascii_case(want))
-                    {
-                        continue;
-                    }
-                }
-                if toks
-                    .windows(terms.len())
-                    .any(|w| w.iter().zip(terms.iter()).all(|(a, b)| a.norm == *b))
-                {
-                    return true;
-                }
-            }
-            false
-        }
-        FtsQuery::And(a, b) => {
-            eval_query(a, col_names, col_tokens) && eval_query(b, col_names, col_tokens)
-        }
-        FtsQuery::Or(a, b) => {
-            eval_query(a, col_names, col_tokens) || eval_query(b, col_names, col_tokens)
-        }
-        FtsQuery::Not(a) => !eval_query(a, col_names, col_tokens),
-    }
-}
-
-fn collect_positive_terms(q: &FtsQuery, out: &mut Vec<(String, bool)>) {
-    match q {
-        FtsQuery::Term { norm, prefix, .. } => out.push((norm.clone(), *prefix)),
-        FtsQuery::Phrase { terms, .. } => {
-            for t in terms {
-                out.push((t.clone(), false));
-            }
-        }
-        FtsQuery::And(a, b) | FtsQuery::Or(a, b) => {
-            collect_positive_terms(a, out);
-            collect_positive_terms(b, out);
-        }
-        FtsQuery::Not(_) => {}
-    }
-}
-
-fn value_as_text(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::Text(t) => t.as_str().to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// Scalar `__ferric_fts_match(tokenizer, col_names_csv, query, col0, ...)`.
-pub(crate) fn eval_fts_match(args: &[Value]) -> Value {
-    if args.len() < 4 {
-        return Value::from_i64(0);
-    }
-    if matches!(args[2], Value::Null) {
-        return Value::from_i64(0);
-    }
-    let tok = &*tokenizer_of(&args[0]);
-    let col_names_raw = value_as_text(&args[1]);
-    let col_names: Vec<&str> = col_names_raw.split('\x1f').collect();
-    let query_str = value_as_text(&args[2]);
-    let Some(parsed) = parse_fts_query(&query_str, tok) else {
-        return Value::from_i64(0);
-    };
-    let col_tokens: Vec<Vec<SpanToken>> = args[3..]
-        .iter()
-        .map(|v| tokenize_spans(&value_as_text(v), tok))
-        .collect();
-    Value::from_i64(i64::from(eval_query(&parsed, &col_names, &col_tokens)))
-}
-
-/// Scalar `__ferric_fts_snippet(tokenizer, query, start_mark, end_mark, ellipsis, col_idx, ntokens, col0, ...)`.
-pub(crate) fn eval_fts_snippet(args: &[Value]) -> Value {
-    if args.len() < 8 {
-        return Value::build_text(String::new());
-    }
-    let tok = &*tokenizer_of(&args[0]);
-    let query_str = value_as_text(&args[1]);
-    let start_mark = value_as_text(&args[2]);
-    let end_mark = value_as_text(&args[3]);
-    let ellipsis = value_as_text(&args[4]);
-    let col_idx = args[5].as_int().unwrap_or(-1);
-    let ntokens = args[6].as_int().unwrap_or(-15).unsigned_abs() as usize;
-    let max_tokens = if ntokens == 0 { 15 } else { ntokens };
-    let cols: Vec<String> = args[7..].iter().map(value_as_text).collect();
-
-    let mut positive_terms = Vec::new();
-    if let Some(parsed) = parse_fts_query(&query_str, tok) {
-        collect_positive_terms(&parsed, &mut positive_terms);
-    }
-
-    let term_matches = |span: &SpanToken| -> bool {
-        positive_terms.iter().any(|(norm, prefix)| {
-            if *prefix {
-                span.norm.starts_with(norm.as_str())
-            } else {
-                span.norm == *norm
-            }
-        })
-    };
-
-    // Choose target column: explicit `col_idx` if >= 0, otherwise first column with a match.
-    let chosen_idx = if col_idx >= 0 && (col_idx as usize) < cols.len() {
-        col_idx as usize
-    } else {
-        cols.iter()
-            .enumerate()
-            .find_map(|(i, text)| {
-                let spans = tokenize_spans(text, tok);
-                spans.iter().any(term_matches).then_some(i)
-            })
-            .unwrap_or(0)
-    };
-    let Some(text) = cols.get(chosen_idx) else {
-        return Value::build_text(String::new());
-    };
-    let spans = tokenize_spans(text, tok);
-    if spans.is_empty() {
-        return Value::build_text(text.clone());
-    }
-
-    // Determine window of tokens to include.
-    let (win_start, win_end) = if spans.len() <= max_tokens {
-        (0, spans.len())
-    } else {
-        let first_match = spans.iter().position(term_matches).unwrap_or(0);
-        let half = max_tokens / 2;
-        let ws = first_match.saturating_sub(half);
-        let we = (ws + max_tokens).min(spans.len());
-        let ws = we.saturating_sub(max_tokens);
-        (ws, we)
-    };
-
-    let mut out = String::new();
-    if win_start > 0 {
-        out.push_str(&ellipsis);
-    }
-    let slice_start = if win_start == 0 {
-        0
-    } else {
-        spans[win_start].start
-    };
-    let slice_end = if win_end == spans.len() {
-        text.len()
-    } else {
-        spans[win_end - 1].end
-    };
-    let mut cursor = slice_start;
-    for sp in &spans[win_start..win_end] {
-        if sp.start > cursor {
-            out.push_str(&text[cursor..sp.start]);
-        }
-        if term_matches(sp) {
-            out.push_str(&start_mark);
-            out.push_str(&text[sp.start..sp.end]);
-            out.push_str(&end_mark);
-        } else {
-            out.push_str(&text[sp.start..sp.end]);
-        }
-        cursor = sp.end;
-    }
-    if cursor < slice_end {
-        out.push_str(&text[cursor..slice_end]);
-    }
-    if win_end < spans.len() {
-        out.push_str(&ellipsis);
-    }
-    Value::build_text(out)
-}
-
-/// Scalar `__ferric_fts_highlight(tokenizer, query, col_idx, start_mark, end_mark, col0, ...)`.
-pub(crate) fn eval_fts_highlight(args: &[Value]) -> Value {
-    if args.len() < 6 {
-        return Value::build_text(String::new());
-    }
-    let mut sn_args = Vec::with_capacity(args.len() + 2);
-    sn_args.push(args[0].clone()); // tokenizer
-    sn_args.push(args[1].clone()); // query
-    sn_args.push(args[3].clone()); // start_mark
-    sn_args.push(args[4].clone()); // end_mark
-    sn_args.push(Value::build_text(String::new())); // ellipsis
-    sn_args.push(args[2].clone()); // col_idx
-    sn_args.push(Value::from_i64(i64::MAX / 4)); // all tokens
-    sn_args.extend_from_slice(&args[5..]);
-    eval_fts_snippet(&sn_args)
-}
-
-/// Scalar `__ferric_fts_bm25(tokenizer, query, col0, ...)` — negative relevance score.
-pub(crate) fn eval_fts_bm25(args: &[Value]) -> Value {
-    if args.len() < 3 {
-        return Value::from_f64(0.0);
-    }
-    let tok = &*tokenizer_of(&args[0]);
-    let query_str = value_as_text(&args[1]);
-    let mut positive_terms = Vec::new();
-    if let Some(parsed) = parse_fts_query(&query_str, tok) {
-        collect_positive_terms(&parsed, &mut positive_terms);
-    }
-    let mut hits = 0usize;
-    let mut total = 0usize;
-    for v in &args[2..] {
-        let spans = tokenize_spans(&value_as_text(v), tok);
-        total += spans.len();
-        for sp in &spans {
-            if positive_terms.iter().any(|(n, p)| {
-                if *p {
-                    sp.norm.starts_with(n.as_str())
-                } else {
-                    sp.norm == *n
-                }
-            }) {
-                hits += 1;
-            }
-        }
-    }
-    let denom = (total as f64) + 1.0;
-    Value::from_f64(-((hits as f64) / denom))
-}
-
-// ============================================================================
 // AST Rewriting for FTS3 / FTS4 / FTS5 Queries & DML
 // ============================================================================
-
-/// The function in place of one of FTS5's with another number of arguments than
-/// it takes: fails when it is called.
-pub(crate) const WRONG_ARGS: &str = "__ferric_fts_wrong_args";
 
 /// Rewrites statements targeting FTS3/FTS4/FTS5 virtual tables to
 /// operate on their backing shadow B-tree tables and dialect FTS functions.
@@ -930,6 +514,7 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
     check_behind(stmt, rules)?;
     match stmt {
         Stmt::Insert {
+            or_conflict,
             tbl_name,
             columns,
             body,
@@ -955,10 +540,16 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
             if meta.foreign_content || crate::fts::is_command(&meta, columns) {
                 no_returning("INSERT", returning)?;
                 let prefix = prefix_of(&meta, tbl_name, rules);
-                *stmt = index_only(&meta, &prefix, Some(rules), Change::Insert(columns, body))?;
+                *stmt = index_only(
+                    &meta,
+                    &prefix,
+                    Some(rules),
+                    Change::Insert(columns, body, replaces(*or_conflict)),
+                )?;
                 return Ok(());
             }
             tbl_name.name = Name::exact(meta.backing_table.clone());
+            changed_values(&meta, columns, body)?;
             name_columns(&meta, columns);
             *returning = returned(std::mem::take(returning), &meta)?;
         }
@@ -970,6 +561,11 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
             }
             if let Some(meta) = changed(&u.tbl_name, rules)? {
                 no_returning("UPDATE", &u.returning)?;
+                let database = u
+                    .tbl_name
+                    .namespace
+                    .as_ref()
+                    .map(|n| n.as_str().to_string());
                 let alias = u
                     .tbl_name
                     .alias
@@ -983,9 +579,11 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
                     }
                     remap_expr_cols(&mut set.expr, &alias, &meta);
                 }
+                change_sets(&meta, &mut u.sets)?;
                 if let Some(w) = &mut u.where_clause {
-                    let mut ctx = VTabScope::single(alias.clone(), meta.clone(), true);
-                    rewrite_vtab_expr(w, &mut ctx, rules);
+                    let mut scope =
+                        Scope::of_target(&alias, &meta, database.as_deref(), Some(rules));
+                    scope.rewrite_target(w, rules);
                     remap_expr_cols(w, &alias, &meta);
                 }
                 if meta.foreign_content {
@@ -1015,14 +613,16 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
             }
             if let Some(meta) = changed(tbl_name, rules)? {
                 no_returning("DELETE", returning)?;
+                let database = tbl_name.namespace.as_ref().map(|n| n.as_str().to_string());
                 let alias = tbl_name
                     .alias
                     .as_ref()
                     .map_or_else(|| meta.name.clone(), |a| a.as_str().to_string());
                 tbl_name.name = Name::exact(meta.backing_table.clone());
                 if let Some(w) = where_clause {
-                    let mut ctx = VTabScope::single(alias.clone(), meta.clone(), true);
-                    rewrite_vtab_expr(w, &mut ctx, rules);
+                    let mut scope =
+                        Scope::of_target(&alias, &meta, database.as_deref(), Some(rules));
+                    scope.rewrite_target(w, rules);
                     remap_expr_cols(w, &alias, &meta);
                 }
                 if meta.foreign_content {
@@ -1097,7 +697,8 @@ fn returned(clause: Vec<ResultColumn>, meta: &VTabMeta) -> tc::Result<Vec<Result
             if let Some(behind) = at.and_then(|at| meta.backing_cols.get(at)) {
                 *e = Expr::Id(Name::exact(behind.clone()));
             } else if ["rowid", "_rowid_", "oid"].iter().any(|n| is(n)) {
-                *e = *int_lit(-1);
+                let one = Expr::Literal(Literal::Numeric("1".to_string()));
+                *e = Expr::Unary(UnaryOperator::Negative, Box::new(one));
             }
             Ok(tc::WalkControl::SkipChildren)
         })?;
@@ -1107,13 +708,15 @@ fn returned(clause: Vec<ResultColumn>, meta: &VTabMeta) -> tc::Result<Vec<Result
 }
 
 /// An UPDATE of FTS3 and FTS4 that gives a row another `rowid` leaves it: only `docid` counts
-/// (`sqlite3Fts3UpdateMethod()`).
+/// (`sqlite3Fts3UpdateMethod()`). Nothing keeps a language in a table without `languageid=`.
 fn keep_rowid(set: &mut tc::ast::Set, meta: &VTabMeta) {
     let is_rowid = |name: &Name| {
         let names = ["rowid", "_rowid_", "oid"];
-        names.iter().any(|n| n.eq_ignore_ascii_case(name.as_str()))
+        let is = |n: &str| n.eq_ignore_ascii_case(name.as_str());
+        names.into_iter().any(is) || (meta.language.is_none() && is(NO_LANGUAGE))
     };
     if meta.engine != VTabEngine::Fts5 && matches!(&set.col_names[..], [name] if is_rowid(name)) {
+        set.col_names = vec![Name::exact("docid".to_string())];
         *set.expr = Expr::Id(Name::exact("docid".to_string()));
     }
 }
@@ -1134,13 +737,14 @@ pub(crate) fn trigger_command(stmt: &mut TriggerCmd, meta: &VTabMeta) -> tc::Res
     let table = |name: &mut Name| *name = Name::exact(meta.backing_table.clone());
     let condition = |w: &mut Expr| {
         if let Some(rules) = &rules {
-            let mut scope = VTabScope::single(meta.name.clone(), meta.clone(), true);
-            rewrite_vtab_expr(w, &mut scope, rules);
+            let mut scope = Scope::of_target(&meta.name, meta, None, None);
+            scope.rewrite_target(w, rules);
         }
         remap_expr_cols(w, &meta.name, meta);
     };
     match stmt {
         TriggerCmd::Insert {
+            or_conflict,
             tbl_name,
             col_names,
             select,
@@ -1148,11 +752,16 @@ pub(crate) fn trigger_command(stmt: &mut TriggerCmd, meta: &VTabMeta) -> tc::Res
         } => {
             if meta.foreign_content || crate::fts::is_command(meta, col_names) {
                 let mut body = InsertBody::Select(select.clone(), None);
-                let change = Change::Insert(col_names, &mut body);
+                let change = Change::Insert(col_names, &mut body, replaces(*or_conflict));
                 *stmt = in_trigger(index_only(meta, "", None, change)?)?;
                 return Ok(());
             }
             table(tbl_name);
+            let mut body = InsertBody::Select(select.clone(), None);
+            changed_values(meta, col_names, &mut body)?;
+            if let InsertBody::Select(changed, _) = body {
+                *select = changed;
+            }
             name_columns(meta, col_names);
         }
         TriggerCmd::Update {
@@ -1169,6 +778,7 @@ pub(crate) fn trigger_command(stmt: &mut TriggerCmd, meta: &VTabMeta) -> tc::Res
                 }
                 remap_expr_cols(&mut set.expr, &meta.name, meta);
             }
+            change_sets(meta, sets)?;
             where_clause.iter_mut().for_each(|w| condition(w));
             if meta.foreign_content {
                 let change = Change::Update(sets, where_clause.take());
@@ -1195,7 +805,7 @@ pub(crate) fn trigger_command(stmt: &mut TriggerCmd, meta: &VTabMeta) -> tc::Res
 fn check_columns(meta: &VTabMeta, columns: &[Name]) -> tc::Result<()> {
     let hidden: &[&str] = match meta.engine {
         VTabEngine::Fts5 => &["rank"],
-        VTabEngine::Fts3 | VTabEngine::Fts4 => &["docid", "__langid"],
+        VTabEngine::Fts3 | VTabEngine::Fts4 => &["docid", meta.language_name()],
     };
     let is_known = |name: &&Name| {
         let is = |other: &str| other.eq_ignore_ascii_case(name.as_str());
@@ -1252,9 +862,14 @@ fn in_trigger(stmt: Stmt) -> tc::Result<TriggerCmd> {
     }
 }
 
+fn replaces(or_conflict: Option<tc::ast::ResolveType>) -> bool {
+    or_conflict == Some(tc::ast::ResolveType::Replace)
+}
+
 /// What a statement does with the rows of a table.
 enum Change<'a> {
-    Insert(&'a [Name], &'a mut InsertBody),
+    /// The last is whether it is a REPLACE.
+    Insert(&'a [Name], &'a mut InsertBody, bool),
     Update(&'a [tc::ast::Set], Option<Box<Expr>>),
     Delete(Option<Box<Expr>>),
 }
@@ -1285,19 +900,45 @@ fn index_only(
     let trigger = trigger.replace('\'', "''");
     let first = format!("'{trigger}',{}", i32::from(rules.is_some()));
     let backing = quoted(&meta.backing_table);
+    if let (Some(why), false) = (meta.why_not_listed(), matches!(change, Change::Insert(..))) {
+        let sql = format!(
+            "{into} (SELECT 1) WHERE {}",
+            crate::fts::search::failure(&why)
+        );
+        return crate::rtree_sql::template(&sql, None);
+    }
+    let source = if meta.contentless.is_some() {
+        let nulls = meta
+            .all_backing()
+            .map(|c| format!(", NULL AS {}", quoted(c)));
+        let nulls: String = nulls.collect();
+        format!("(SELECT id{nulls} FROM {prefix}{backing}) AS {backing}")
+    } else {
+        format!("{prefix}{backing}")
+    };
     let old = |name: &String| format!(",{backing}.{}", quoted(name));
-    let old: String = (std::iter::once(&meta.rowid_col).chain(&meta.backing_cols))
+    let old: String = (std::iter::once(&meta.rowid_col).chain(meta.all_backing()))
         .map(old)
         .collect();
     let row = crate::fts::ROW;
     let (mut made, condition) = match change {
-        Change::Insert(columns, body) => return inserted(meta, &into, &first, columns, body),
+        Change::Insert(columns, body, replaces) => {
+            let replaces = replaces && meta.contentless.is_some_and(|of| of.deletes);
+            return inserted(meta, (&into, &first), columns, body, replaces);
+        }
         Change::Delete(condition) => {
-            let sql = format!("{into} {prefix}{backing} WHERE {row}({first},1{old})");
+            let sql = format!("{into} {source} WHERE {row}({first},1{old})");
             (crate::rtree_sql::template(&sql, None)?, condition)
         }
         Change::Update(sets, condition) => {
-            let sql = format!("{into} {prefix}{backing} WHERE {row}({first},2{old}{old})");
+            let is_set = |column: &String| {
+                let mut names = sets.iter().flat_map(|set| &set.col_names);
+                names.any(|name| name.as_str().eq_ignore_ascii_case(column))
+            };
+            let is_partial =
+                meta.contentless.is_some_and(|of| of.deletes) && !meta.columns.iter().all(is_set);
+            let what = if is_partial { 4 } else { 2 };
+            let sql = format!("{into} {source} WHERE {row}({first},{what}{old}{old})");
             let mut made = crate::rtree_sql::template(&sql, None)?;
             let args = condition_of(&mut made).and_then(|w| match &mut **w {
                 Expr::FunctionCall { args, .. } => Some(args),
@@ -1305,14 +946,15 @@ fn index_only(
             });
             if let Some(args) = args {
                 // After the three numbers are the old row and the new one.
-                let new = 3 + 1 + meta.backing_cols.len();
+                let new = 3 + 1 + meta.all_backing().count();
                 set_values(meta, sets, &mut args[new..])?;
             }
             (made, condition)
         }
     };
     if let (Some(own), Some(condition)) = (condition_of(&mut made), condition) {
-        let call = std::mem::replace(own, int_lit(0));
+        let none = Expr::Literal(Literal::Null);
+        let call = std::mem::replace(own, Box::new(none));
         let condition = Box::new(Expr::Parenthesized(vec![condition]));
         *own = Box::new(Expr::Binary(condition, tc::ast::Operator::And, call));
     }
@@ -1350,13 +992,19 @@ fn set_values(meta: &VTabMeta, sets: &[tc::ast::Set], row: &mut [Box<Expr>]) -> 
         }
         for (name, value) in set.col_names.iter().zip(values) {
             let name = name.as_str();
-            let of = (std::iter::once(&meta.rowid_col).chain(&meta.backing_cols))
+            let of = (std::iter::once(&meta.rowid_col).chain(meta.all_backing()))
                 .position(|column| column.eq_ignore_ascii_case(name));
             let Some(cell) = of.and_then(|at| row.get_mut(at)) else {
                 let message = format!("no such column: {name}");
                 return Err(tc::LimboError::ParseError(message));
             };
-            *cell = value;
+            let is_language = (meta.language.as_ref())
+                .is_some_and(|(_, behind)| behind.eq_ignore_ascii_case(name));
+            *cell = if is_language {
+                Box::new(crate::search_sql::call(crate::fts::LANGUAGE, vec![value]))
+            } else {
+                value
+            };
         }
     }
     Ok(())
@@ -1365,11 +1013,181 @@ fn set_values(meta: &VTabMeta, sets: &[tc::ast::Set], row: &mut [Box<Expr>]) -> 
 /// The INSERT of [`index_only`].
 fn inserted(
     meta: &VTabMeta,
-    into: &str,
-    first: &str,
+    (into, first): (&str, &str),
     columns: &[Name],
     body: &mut InsertBody,
+    replaces: bool,
 ) -> tc::Result<Stmt> {
+    let (source, count) = source_of(meta, columns, body)?;
+    let of = |names: &[&str]| place_in(columns, names);
+    let mut row = of(&["rowid", "_rowid_", "oid", "docid"]);
+    for (i, column) in meta.columns.iter().enumerate() {
+        row.push(',');
+        row.push_str(&if columns.is_empty() {
+            format!("c{i}")
+        } else {
+            of(&[column])
+        });
+    }
+    if let Some((language, _)) = &meta.language {
+        let call = format!(",{}({})", crate::fts::LANGUAGE, of(&[language]));
+        row.push_str(&call);
+    }
+    let call = if crate::fts::is_command(meta, columns) {
+        let (command, value) = (of(&[&meta.name]), of(&["rank"]));
+        format!("{}({first},{command},{value},{row})", crate::fts::COMMAND)
+    } else {
+        let what = if replaces { 3 } else { 0 };
+        format!("{}({first},{what},{row})", crate::fts::ROW)
+    };
+    let rows = crate::rtree_sql::rows_of(count);
+    crate::rtree_sql::template(&format!("{into} ({rows}) WHERE {call}"), Some(source))
+}
+
+/// The column of the rows of an INSERT that has the value for one of `names`.
+fn place_in(columns: &[Name], names: &[&str]) -> String {
+    let is = |c: &Name| {
+        let mut names = names.iter();
+        names.any(|name| c.as_str().eq_ignore_ascii_case(name))
+    };
+    let at = columns.iter().rposition(is);
+    at.map_or("NULL".to_string(), |at| format!("c{at}"))
+}
+
+/// An INSERT has the values for the table behind: the texts go through the function of
+/// `compress=`, and the language is a number, also if the statement doesn't name one.
+fn changed_values(
+    meta: &VTabMeta,
+    columns: &mut Vec<Name>,
+    body: &mut InsertBody,
+) -> tc::Result<()> {
+    let is_language = |c: &Name| c.as_str().eq_ignore_ascii_case(meta.language_name());
+    let has_no_language = meta.engine == VTabEngine::Fts5 || !columns.iter().any(is_language);
+    if meta.packs.is_none() && meta.language.is_none() && has_no_language {
+        return Ok(());
+    }
+    let (source, count) = source_of(meta, columns, body)?;
+    let mut names = Vec::new();
+    let mut values = Vec::new();
+    let rowid = place_in(columns, &["rowid", "_rowid_", "oid", "docid"]);
+    if rowid != "NULL" {
+        names.push(meta.rowid_col.clone());
+        values.push(rowid);
+    }
+    for (i, (column, behind)) in meta.columns.iter().zip(&meta.backing_cols).enumerate() {
+        let value = if columns.is_empty() {
+            format!("c{i}")
+        } else {
+            place_in(columns, &[column])
+        };
+        names.push(behind.clone());
+        values.push(match &meta.packs {
+            Some((pack, _)) => format!("{}({value})", quoted(pack)),
+            None => value,
+        });
+    }
+    let language = format!(
+        "{}({})",
+        crate::fts::LANGUAGE,
+        place_in(columns, &[meta.language_name()])
+    );
+    // (A negative one is refused, whether the table has the option or not.)
+    let mut condition = String::new();
+    match &meta.language {
+        Some((_, behind)) => {
+            names.push(behind.clone());
+            values.push(language);
+        }
+        None => condition = format!(" WHERE {language} IS NOT NULL"),
+    }
+    let sql = format!(
+        "SELECT {} FROM ({}){condition}",
+        values.join(","),
+        crate::rtree_sql::rows_of(count)
+    );
+    if let Stmt::Select(select) = crate::rtree_sql::template(&sql, Some(source))? {
+        *body = InsertBody::Select(select, None);
+        *columns = names.into_iter().map(Name::exact).collect();
+    }
+    Ok(())
+}
+
+/// The same for what an UPDATE sets. As `SQLite` writes the whole row again, all texts go through
+/// both functions.
+fn change_sets(meta: &VTabMeta, sets: &mut Vec<tc::ast::Set>) -> tc::Result<()> {
+    if meta.packs.is_none() && meta.language.is_none() {
+        return Ok(());
+    }
+    let function = |name: &Name| {
+        let is = |other: &String| other.eq_ignore_ascii_case(name.as_str());
+        if meta.language.as_ref().is_some_and(|(_, behind)| is(behind)) {
+            return Some(crate::fts::LANGUAGE);
+        }
+        let (pack, _) = meta.packs.as_ref()?;
+        meta.backing_cols.iter().any(is).then_some(pack.as_str())
+    };
+    let wrapped = |e: &mut Box<Expr>, name: &Name| {
+        if let Some(function) = function(name) {
+            let value = std::mem::replace(e, Box::new(Expr::Literal(Literal::Null)));
+            *e = Box::new(crate::search_sql::call(function, vec![value]));
+        }
+    };
+    let mut is_set = Vec::new();
+    for set in sets.iter_mut() {
+        is_set.extend(
+            set.col_names
+                .iter()
+                .map(|n| n.as_str().to_ascii_lowercase()),
+        );
+        match (&set.col_names[..], &mut *set.expr) {
+            ([name], _) => wrapped(&mut set.expr, name),
+            (names, Expr::Parenthesized(values)) => {
+                values
+                    .iter_mut()
+                    .zip(names)
+                    .for_each(|(e, n)| wrapped(e, n));
+            }
+            (names, Expr::Subquery(select)) => {
+                let compounds = select.body.compounds.iter_mut().map(|c| &mut c.select);
+                for one in std::iter::once(&mut select.body.select).chain(compounds) {
+                    let values: Vec<&mut Box<Expr>> = match one {
+                        OneSelect::Select { columns, .. } => columns
+                            .iter_mut()
+                            .filter_map(|column| match column {
+                                ResultColumn::Expr(e, _) => Some(e),
+                                _ => None,
+                            })
+                            .collect(),
+                        OneSelect::Values(rows) => rows.iter_mut().flatten().collect(),
+                    };
+                    values
+                        .into_iter()
+                        .zip(names)
+                        .for_each(|(e, n)| wrapped(e, n));
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some((pack, unpack)) = &meta.packs else {
+        return Ok(());
+    };
+    for column in &meta.backing_cols {
+        if is_set.iter().any(|name| name.eq_ignore_ascii_case(column)) {
+            continue;
+        }
+        let own = vec![Box::new(Expr::Id(Name::exact(column.clone())))];
+        let own = vec![Box::new(crate::search_sql::call(unpack, own))];
+        sets.push(tc::ast::Set {
+            col_names: vec![Name::exact(column.clone())],
+            expr: Box::new(crate::search_sql::call(pack, own)),
+        });
+    }
+    Ok(())
+}
+
+/// The rows of an INSERT, and how many columns they have.
+fn source_of(meta: &VTabMeta, columns: &[Name], body: &InsertBody) -> tc::Result<(Select, usize)> {
     use tc::ast::check::ColumnCount;
     let count = if columns.is_empty() {
         meta.columns.len()
@@ -1399,32 +1217,7 @@ fn inserted(
             values
         }
     };
-    let of = |names: &[&str]| {
-        let is = |c: &Name| {
-            names
-                .iter()
-                .any(|name| c.as_str().eq_ignore_ascii_case(name))
-        };
-        let at = columns.iter().rposition(is);
-        at.map_or("NULL".to_string(), |at| format!("c{at}"))
-    };
-    let mut row = of(&["rowid", "_rowid_", "oid", "docid"]);
-    for (i, column) in meta.columns.iter().enumerate() {
-        row.push(',');
-        row.push_str(&if columns.is_empty() {
-            format!("c{i}")
-        } else {
-            of(&[column])
-        });
-    }
-    let call = if crate::fts::is_command(meta, columns) {
-        let (command, value) = (of(&[&meta.name]), of(&["rank"]));
-        format!("{}({first},{command},{value},{row})", crate::fts::COMMAND)
-    } else {
-        format!("{}({first},0,{row})", crate::fts::ROW)
-    };
-    let rows = crate::rtree_sql::rows_of(count);
-    crate::rtree_sql::template(&format!("{into} ({rows}) WHERE {call}"), Some(source))
+    Ok((source, count))
 }
 
 fn remap_col_name(col: &mut Name, meta: &VTabMeta) {
@@ -1444,15 +1237,32 @@ fn remap_col_name(col: &mut Name, meta: &VTabMeta) {
         if let Some(bc) = meta.backing_cols.get(idx) {
             *col = Name::exact(bc.clone());
         }
+    } else if let Some((name, behind)) = &meta.language {
+        if name.eq_ignore_ascii_case(cname) {
+            *col = Name::exact(behind.clone());
+        }
+    }
+}
+
+/// A name in an expression as the value that the table behind has for it.
+fn remap_value(expr: &mut Expr, meta: &VTabMeta) {
+    let (Expr::Id(name) | Expr::Name(name) | Expr::Qualified(_, name)) = expr else {
+        return;
+    };
+    let is_text = (meta.columns.iter()).any(|c| c.eq_ignore_ascii_case(name.as_str()));
+    remap_col_name(name, meta);
+    if let Some((_, unpack)) = meta.packs.as_ref().filter(|_| is_text) {
+        let value = std::mem::replace(expr, Expr::Literal(Literal::Null));
+        *expr = crate::search_sql::call(unpack, vec![Box::new(value)]);
     }
 }
 
 fn remap_expr_cols(expr: &mut Expr, alias: &str, meta: &VTabMeta) {
     match expr {
-        Expr::Id(n) | Expr::Name(n) => remap_col_name(n, meta),
-        Expr::Qualified(t, c) if t.as_str().eq_ignore_ascii_case(alias) => {
+        Expr::Id(_) | Expr::Name(_) => remap_value(expr, meta),
+        Expr::Qualified(t, _) if t.as_str().eq_ignore_ascii_case(alias) => {
             *t = Name::exact(meta.backing_table.clone());
-            remap_col_name(c, meta);
+            remap_value(expr, meta);
         }
         Expr::Binary(a, _, b) => {
             remap_expr_cols(a, alias, meta);
@@ -1510,618 +1320,9 @@ fn remap_expr_cols(expr: &mut Expr, alias: &str, meta: &VTabMeta) {
     }
 }
 
-struct VTabBinding {
-    alias: String,
-    meta: VTabMeta,
-    use_backing_cols: bool,
-}
-
-struct VTabScope {
-    tables: Vec<VTabBinding>,
-    /// Match query expressions seen in WHERE/ON for each table alias (lowercase).
-    match_queries: HashMap<String, Expr>,
-}
-
-impl VTabScope {
-    fn new() -> Self {
-        Self {
-            tables: Vec::new(),
-            match_queries: HashMap::new(),
-        }
-    }
-
-    fn single(alias: String, meta: VTabMeta, use_backing_cols: bool) -> Self {
-        Self {
-            tables: vec![VTabBinding {
-                alias,
-                meta,
-                use_backing_cols,
-            }],
-            match_queries: HashMap::new(),
-        }
-    }
-
-    fn find_table(&self, name: &str) -> Option<&VTabBinding> {
-        self.tables
-            .iter()
-            .find(|b| b.alias.eq_ignore_ascii_case(name) || b.meta.name.eq_ignore_ascii_case(name))
-    }
-
-    fn find_fts_by_col(&self, col: &str) -> Option<&VTabBinding> {
-        self.tables.iter().find(|b| {
-            b.meta.engine.is_fts() && b.meta.columns.iter().any(|c| c.eq_ignore_ascii_case(col))
-        })
-    }
-}
-
-fn rewrite_select(sel: &mut Select, rules: &Rules) {
-    if let Some(with) = &mut sel.with {
-        for cte in &mut with.ctes {
-            rewrite_select(&mut cte.select, rules);
-        }
-    }
-    rewrite_one_select(&mut sel.body.select, rules);
-    for comp in &mut sel.body.compounds {
-        rewrite_one_select(&mut comp.select, rules);
-    }
-}
-
-fn rewrite_one_select(one: &mut OneSelect, rules: &Rules) {
-    let OneSelect::Select {
-        columns,
-        from,
-        where_clause,
-        group_by,
-        ..
-    } = one
-    else {
-        return;
-    };
-
-    // First recurse into subqueries in FROM, and collect virtual table bindings.
-    let mut scope = VTabScope::new();
-    if let Some(from) = from {
-        collect_from_vtabs(from, rules, &mut scope);
-        if !scope.tables.is_empty() {
-            expand_stars(columns, from, &scope);
-        }
-    }
-    let has_star = columns.iter().any(|c| match c {
-        ResultColumn::Star => true,
-        ResultColumn::TableStar(name) => {
-            let mut all = scope.tables.iter();
-            all.any(|b| b.alias.eq_ignore_ascii_case(name.as_str()))
-        }
-        ResultColumn::Expr(..) => false,
-    });
-
-    // Rewrite expressions (WHERE first so MATCH query is captured for snippet()/highlight()/bm25() in SELECT list!).
-    if let Some(w) = where_clause {
-        rewrite_vtab_expr(w, &mut scope, rules);
-    }
-    if let Some(from) = from {
-        for join in &mut from.joins {
-            if let Some(tc::ast::JoinConstraint::On(on)) = &mut join.constraint {
-                rewrite_vtab_expr(on, &mut scope, rules);
-            }
-        }
-    }
-    for col in columns.iter_mut() {
-        if let ResultColumn::Expr(e, _) = col {
-            rewrite_vtab_expr(e, &mut scope, rules);
-        }
-    }
-    if let Some(gb) = group_by {
-        for e in &mut gb.exprs {
-            rewrite_vtab_expr(e, &mut scope, rules);
-        }
-        if let Some(h) = &mut gb.having {
-            rewrite_vtab_expr(h, &mut scope, rules);
-        }
-    }
-
-    // Finally replace FROM table references with shadow tables / subqueries.
-    if !scope.tables.is_empty() {
-        if let Some(from) = from {
-            rewrite_from_vtabs(from, rules, has_star);
-        }
-    }
-}
-
-/// Writes the columns of full-text tables in place of `*`, which has no `rowid`. Nothing is done
-/// where a table has no name, or a join makes one column of two.
-fn expand_stars(columns: &mut Vec<ResultColumn>, from: &FromClause, scope: &VTabScope) {
-    let is_star = |c: &ResultColumn| matches!(c, ResultColumn::Star | ResultColumn::TableStar(_));
-    let merges = |join: &JoinedSelectTable| {
-        let of = match &join.operator {
-            JoinOperator::TypedJoin(Some(of)) => of.contains(JoinType::NATURAL),
-            _ => false,
-        };
-        of || matches!(join.constraint, Some(JoinConstraint::Using(_)))
-    };
-    if !columns.iter().any(is_star) || from.joins.iter().any(merges) {
-        return;
-    }
-    let name_of = |table: &SelectTable| match table {
-        SelectTable::Table(_, Some(As::As(name) | As::Elided(name)), _)
-        | SelectTable::Select {
-            alias: Some(As::As(name) | As::Elided(name)),
-            ..
-        } => Some(name.clone()),
-        SelectTable::Table(name, None, _) => Some(name.name.clone()),
-        _ => None,
-    };
-    let tables = std::iter::once(&from.select).chain(from.joins.iter().map(|join| &join.table));
-    let Some(names) = tables.map(|t| name_of(t)).collect::<Option<Vec<Name>>>() else {
-        return;
-    };
-    let of_table = |name: &Name| -> Vec<ResultColumn> {
-        let is = |b: &&VTabBinding| b.alias.eq_ignore_ascii_case(name.as_str());
-        let Some(binding) = scope.tables.iter().find(is) else {
-            return vec![ResultColumn::TableStar(name.clone())];
-        };
-        let column = |column: &String| {
-            let column = Name::exact(column.clone());
-            let of = Expr::Qualified(name.clone(), column.clone());
-            ResultColumn::Expr(Box::new(of), Some(As::As(column)))
-        };
-        binding.meta.columns.iter().map(column).collect()
-    };
-    let expanded = std::mem::take(columns)
-        .into_iter()
-        .flat_map(|column| match &column {
-            ResultColumn::Star => names.iter().flat_map(of_table).collect(),
-            ResultColumn::TableStar(name) => of_table(name),
-            _ => vec![column],
-        });
-    *columns = expanded.collect();
-}
-
-fn collect_from_vtabs(from: &mut FromClause, rules: &Rules, scope: &mut VTabScope) {
-    collect_select_table(&mut from.select, rules, scope);
-    for JoinedSelectTable { table, .. } in &mut from.joins {
-        collect_select_table(table, rules, scope);
-    }
-}
-
-fn collect_select_table(tbl: &mut SelectTable, rules: &Rules, scope: &mut VTabScope) {
-    match tbl {
-        SelectTable::Table(qname, alias, _) => {
-            let db = qname.namespace.as_ref().map(|n| n.as_str());
-            if let Some(meta) = rules.vtab_meta(db, qname.name.as_str()) {
-                let alias_str = match alias {
-                    Some(As::As(n) | As::Elided(n)) => n.as_str().to_string(),
-                    _ => meta.name.clone(),
-                };
-                scope.tables.push(VTabBinding {
-                    alias: alias_str,
-                    meta,
-                    use_backing_cols: false,
-                });
-            }
-        }
-        SelectTable::Select { select: sub, .. } => rewrite_select(sub, rules),
-        SelectTable::Sub(sub_from, _) => {
-            let mut inner_scope = VTabScope::new();
-            collect_from_vtabs(sub_from, rules, &mut inner_scope);
-            if !inner_scope.tables.is_empty() {
-                rewrite_from_vtabs(sub_from, rules, false);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn rewrite_from_vtabs(from: &mut FromClause, rules: &Rules, has_star: bool) {
-    rewrite_select_table(&mut from.select, rules, has_star);
-    for JoinedSelectTable { table, .. } in &mut from.joins {
-        rewrite_select_table(table, rules, has_star);
-    }
-}
-
-fn rewrite_select_table(tbl: &mut SelectTable, rules: &Rules, has_star: bool) {
-    let SelectTable::Table(qname, alias, _) = tbl else {
-        return;
-    };
-    let db = qname.namespace.as_ref().map(|n| n.as_str());
-    let Some(meta) = rules.vtab_meta(db, qname.name.as_str()) else {
-        return;
-    };
-    let alias_name = match alias {
-        Some(As::As(n) | As::Elided(n)) => n.clone(),
-        _ => Name::exact(meta.name.clone()),
-    };
-    // For FTS3/4/5: wrap `<backing_table>` in a subquery aliasing `c0 AS a, ...`.
-    let mut cols: Vec<ResultColumn> = Vec::new();
-    for (vis, back) in meta.columns.iter().zip(meta.backing_cols.iter()) {
-        cols.push(ResultColumn::Expr(
-            Box::new(Expr::Id(Name::exact(back.clone()))),
-            Some(As::As(Name::exact(vis.clone()))),
-        ));
-    }
-    if !has_star {
-        cols.push(ResultColumn::Expr(
-            Box::new(Expr::Id(Name::exact(meta.rowid_col.clone()))),
-            Some(As::As(Name::exact("rowid".to_string()))),
-        ));
-        if !meta.columns.iter().any(|c| c.eq_ignore_ascii_case("docid")) {
-            cols.push(ResultColumn::Expr(
-                Box::new(Expr::Id(Name::exact(meta.rowid_col.clone()))),
-                Some(As::As(Name::exact("docid".to_string()))),
-            ));
-        }
-    }
-    let mut namespace = qname.namespace.clone();
-    if meta.foreign_content && namespace.is_none() {
-        // (Another database can have a table of this name too.)
-        namespace = rules.database_of(&meta.name).map(Name::exact);
-    }
-    let sub_from = FromClause {
-        select: Box::new(SelectTable::Table(
-            QualifiedName {
-                namespace,
-                name: Name::exact(meta.backing_table.clone()),
-                alias: None,
-            },
-            None,
-            None,
-        )),
-        joins: Vec::new(),
-    };
-    let sub_select = Select {
-        with: None,
-        body: tc::ast::SelectBody {
-            select: OneSelect::Select {
-                distinctness: None,
-                columns: cols,
-                from: Some(sub_from),
-                where_clause: None,
-                group_by: None,
-                window_clause: Vec::new(),
-            },
-            compounds: Vec::new(),
-        },
-        order_by: Vec::new(),
-        limit: None,
-    };
-    *tbl = SelectTable::Select {
-        select: sub_select,
-        alias: Some(As::As(alias_name)),
-        lateral: false,
-        set_operation_input: false,
-    };
-}
-
-fn str_lit(s: &str) -> Box<Expr> {
-    Box::new(Expr::Literal(Literal::String(format!(
-        "'{}'",
-        s.replace('\'', "''")
-    ))))
-}
-
-fn int_lit(n: i64) -> Box<Expr> {
-    if n < 0 {
-        Box::new(Expr::Unary(
-            UnaryOperator::Negative,
-            Box::new(Expr::Literal(Literal::Numeric(
-                n.unsigned_abs().to_string(),
-            ))),
-        ))
-    } else {
-        Box::new(Expr::Literal(Literal::Numeric(n.to_string())))
-    }
-}
-
-fn fts_col_exprs(b: &VTabBinding) -> Vec<Box<Expr>> {
-    if b.use_backing_cols {
-        b.meta
-            .backing_cols
-            .iter()
-            .map(|c| Box::new(Expr::Id(Name::exact(c.clone()))))
-            .collect()
-    } else {
-        b.meta
-            .columns
-            .iter()
-            .map(|c| {
-                Box::new(Expr::Qualified(
-                    Name::exact(b.alias.clone()),
-                    Name::exact(c.clone()),
-                ))
-            })
-            .collect()
-    }
-}
-
-/// The same for a search: NULL for a column that isn't in the index.
-fn searched_exprs(b: &VTabBinding) -> Vec<Box<Expr>> {
-    let all = fts_col_exprs(b).into_iter().zip(&b.meta.unindexed);
-    let value = all.map(|(e, is_left_out)| match is_left_out {
-        true => Box::new(Expr::Literal(Literal::Null)),
-        false => e,
-    });
-    value.collect()
-}
-
-fn rewrite_vtab_expr(expr: &mut Expr, scope: &mut VTabScope, rules: &Rules) {
-    match expr {
-        Expr::Like {
-            lhs,
-            not,
-            op: LikeOperator::Match,
-            rhs,
-            escape: None,
-        } => {
-            rewrite_vtab_expr(lhs, scope, rules);
-            rewrite_vtab_expr(rhs, scope, rules);
-            // Case 1: `tbl MATCH query`
-            let matched_binding = match lhs.as_ref() {
-                Expr::Id(n) | Expr::Name(n) => scope
-                    .find_table(n.as_str())
-                    .filter(|b| b.meta.engine.is_fts())
-                    .map(|b| (b.alias.clone(), b.meta.clone(), b.use_backing_cols, None)),
-                _ => None,
-            }
-            // Case 2: `col MATCH query` or `tbl.col MATCH query`
-            .or_else(|| match lhs.as_ref() {
-                Expr::Id(n) | Expr::Name(n) => scope.find_fts_by_col(n.as_str()).map(|b| {
-                    (
-                        b.alias.clone(),
-                        b.meta.clone(),
-                        b.use_backing_cols,
-                        Some(n.as_str().to_string()),
-                    )
-                }),
-                Expr::Qualified(t, c) => scope
-                    .find_table(t.as_str())
-                    .filter(|b| b.meta.engine.is_fts())
-                    .map(|b| {
-                        (
-                            b.alias.clone(),
-                            b.meta.clone(),
-                            b.use_backing_cols,
-                            Some(c.as_str().to_string()),
-                        )
-                    }),
-                _ => None,
-            });
-
-            if let Some((alias, meta, use_backing, single_col)) = matched_binding {
-                scope
-                    .match_queries
-                    .insert(alias.to_ascii_lowercase(), (**rhs).clone());
-                let binding = VTabBinding {
-                    alias,
-                    meta: meta.clone(),
-                    use_backing_cols: use_backing,
-                };
-                let mut args = Vec::new();
-                args.push(str_lit(&meta.tokenizer));
-                if let Some(sc) = single_col {
-                    args.push(str_lit(&sc));
-                    args.push(rhs.clone());
-                    args.push(lhs.clone());
-                } else {
-                    args.push(str_lit(&meta.columns.join("\x1f")));
-                    args.push(rhs.clone());
-                    args.extend(searched_exprs(&binding));
-                }
-                let call = Expr::FunctionCall {
-                    schema_expr: tc::ast::SchemaExprCall(None),
-                    name: Name::exact("__ferric_fts_match".to_string()),
-                    distinctness: None,
-                    args,
-                    order_by: Vec::new(),
-                    within_group: Vec::new(),
-                    filter_over: FunctionTail {
-                        filter_clause: None,
-                        over_clause: None,
-                    },
-                };
-                *expr = if *not {
-                    Expr::Unary(UnaryOperator::Not, Box::new(call))
-                } else {
-                    call
-                };
-            }
-        }
-        Expr::FunctionCall { name, args, .. } => {
-            for a in args.iter_mut() {
-                rewrite_vtab_expr(a, scope, rules);
-            }
-            let fname = name.as_str().to_ascii_lowercase();
-            let first_tbl = args.first().and_then(|a| match a.as_ref() {
-                Expr::Id(n) | Expr::Name(n) => scope
-                    .find_table(n.as_str())
-                    .filter(|b| b.meta.engine.is_fts())
-                    .map(|b| (b.alias.clone(), b.meta.clone(), b.use_backing_cols)),
-                _ => None,
-            });
-            if let Some((alias, meta, use_backing)) = first_tbl {
-                let query_expr = scope
-                    .match_queries
-                    .get(&alias.to_ascii_lowercase())
-                    .cloned()
-                    .unwrap_or_else(|| Expr::Literal(Literal::String("''".to_string())));
-                let binding = VTabBinding {
-                    alias,
-                    meta: meta.clone(),
-                    use_backing_cols: use_backing,
-                };
-                // (`fts5SnippetFunction()`, `fts5HighlightFunction()`.)
-                let takes = match fname.as_str() {
-                    "snippet" => 6,
-                    "highlight" => 4,
-                    _ => args.len(),
-                };
-                if matches!(meta.engine, VTabEngine::Fts5) && args.len() != takes {
-                    *args = vec![str_lit(&fname)];
-                    *name = Name::exact(WRONG_ARGS.to_string());
-                    return;
-                }
-                match fname.as_str() {
-                    "snippet" => {
-                        let (start_m, end_m, ellipsis, col_idx, ntokens) = match meta.engine {
-                            VTabEngine::Fts5 if args.len() >= 6 => (
-                                args[2].clone(),
-                                args[3].clone(),
-                                args[4].clone(),
-                                args[1].clone(),
-                                args[5].clone(),
-                            ),
-                            _ => (
-                                args.get(1).cloned().unwrap_or_else(|| str_lit("<b>")),
-                                args.get(2).cloned().unwrap_or_else(|| str_lit("</b>")),
-                                args.get(3)
-                                    .cloned()
-                                    .unwrap_or_else(|| str_lit("<b>...</b>")),
-                                args.get(4).cloned().unwrap_or_else(|| int_lit(-1)),
-                                args.get(5).cloned().unwrap_or_else(|| int_lit(-15)),
-                            ),
-                        };
-                        let mut new_args = vec![
-                            str_lit(&meta.tokenizer),
-                            Box::new(query_expr),
-                            start_m,
-                            end_m,
-                            ellipsis,
-                            col_idx,
-                            ntokens,
-                        ];
-                        new_args.extend(fts_col_exprs(&binding));
-                        *name = Name::exact("__ferric_fts_snippet".to_string());
-                        *args = new_args;
-                    }
-                    "highlight" if args.len() >= 4 => {
-                        let mut new_args = vec![
-                            str_lit(&meta.tokenizer),
-                            Box::new(query_expr),
-                            args[1].clone(),
-                            args[2].clone(),
-                            args[3].clone(),
-                        ];
-                        new_args.extend(fts_col_exprs(&binding));
-                        *name = Name::exact("__ferric_fts_highlight".to_string());
-                        *args = new_args;
-                    }
-                    "bm25" => {
-                        let mut new_args = vec![str_lit(&meta.tokenizer), Box::new(query_expr)];
-                        new_args.extend(searched_exprs(&binding));
-                        *name = Name::exact("__ferric_fts_bm25".to_string());
-                        *args = new_args;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Expr::Binary(a, _, b) => {
-            rewrite_vtab_expr(a, scope, rules);
-            rewrite_vtab_expr(b, scope, rules);
-        }
-        Expr::Unary(_, a)
-        | Expr::NotNull(a)
-        | Expr::IsNull(a)
-        | Expr::Collate(a, _)
-        | Expr::Cast { expr: a, .. } => rewrite_vtab_expr(a, scope, rules),
-        Expr::Parenthesized(list) => {
-            for e in list {
-                rewrite_vtab_expr(e, scope, rules);
-            }
-        }
-        Expr::Between {
-            lhs, start, end, ..
-        } => {
-            rewrite_vtab_expr(lhs, scope, rules);
-            rewrite_vtab_expr(start, scope, rules);
-            rewrite_vtab_expr(end, scope, rules);
-        }
-        Expr::InList { lhs, rhs, .. } => {
-            rewrite_vtab_expr(lhs, scope, rules);
-            for e in rhs {
-                rewrite_vtab_expr(e, scope, rules);
-            }
-        }
-        Expr::InSelect { lhs, rhs, .. } => {
-            rewrite_vtab_expr(lhs, scope, rules);
-            rewrite_select(rhs, rules);
-        }
-        Expr::Subquery(sub) | Expr::Exists(sub) => rewrite_select(sub, rules),
-        Expr::Like {
-            lhs, rhs, escape, ..
-        } => {
-            rewrite_vtab_expr(lhs, scope, rules);
-            rewrite_vtab_expr(rhs, scope, rules);
-            if let Some(e) = escape {
-                rewrite_vtab_expr(e, scope, rules);
-            }
-        }
-        Expr::Case {
-            base,
-            when_then_pairs,
-            else_expr,
-        } => {
-            if let Some(b) = base {
-                rewrite_vtab_expr(b, scope, rules);
-            }
-            for (w, t) in when_then_pairs {
-                rewrite_vtab_expr(w, scope, rules);
-                rewrite_vtab_expr(t, scope, rules);
-            }
-            if let Some(e) = else_expr {
-                rewrite_vtab_expr(e, scope, rules);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fts_match_and_snippet_work() {
-        let matched = eval_fts_match(&[
-            Value::build_text("5\x1fporter".to_string()),
-            Value::build_text("a\x1fb".to_string()),
-            Value::build_text("run".to_string()),
-            Value::build_text("running dogs".to_string()),
-            Value::build_text("x".to_string()),
-        ]);
-        assert_eq!(matched.as_int(), Some(1));
-
-        let snip = eval_fts_snippet(&[
-            Value::build_text("5\x1fporter".to_string()),
-            Value::build_text("run".to_string()),
-            Value::build_text("<b>".to_string()),
-            Value::build_text("</b>".to_string()),
-            Value::build_text("<b>...</b>".to_string()),
-            Value::from_i64(-1),
-            Value::from_i64(-15),
-            Value::build_text("running dogs".to_string()),
-            Value::build_text("x".to_string()),
-        ]);
-        assert_eq!(value_as_text(&snip), "<b>running</b> dogs");
-    }
-
-    #[test]
-    fn fts_boolean_phrase_and_prefix_queries() {
-        let run = |q: &str, text: &str| {
-            eval_fts_match(&[
-                Value::build_text("5".to_string()),
-                Value::build_text("a".to_string()),
-                Value::build_text(q.to_string()),
-                Value::build_text(text.to_string()),
-            ])
-            .as_int()
-        };
-        assert_eq!(run("hello world", "hello brave world"), Some(1));
-        assert_eq!(run("\"hello world\"", "hello brave world"), Some(0));
-        assert_eq!(run("\"hello world\"", "say hello world!"), Some(1));
-        assert_eq!(run("hel*", "hello world"), Some(1));
-        assert_eq!(run("hello NOT world", "hello world"), Some(0));
-        assert_eq!(run("hello OR missing", "hello world"), Some(1));
-    }
 
     #[test]
     fn parses_create_vtab_sql() {

@@ -1,0 +1,104 @@
+PRAGMA encoding = 'UTF-16'
+PRAGMA encoding
+  ["UTF-16le"]
+CREATE TABLE t(a)
+PRAGMA encoding = 'UTF-8'
+PRAGMA encoding
+  ["UTF-16le"]
+PRAGMA encoding = 'UTF-16le'
+PRAGMA encoding
+  ["UTF-16le"]
+CREATE TABLE t(a)
+PRAGMA encoding = 'UTF-8'
+PRAGMA encoding
+  ["UTF-16le"]
+PRAGMA encoding = 'utf16be'
+PRAGMA encoding
+  ["UTF-16be"]
+CREATE TABLE t(a)
+PRAGMA encoding = 'UTF-8'
+PRAGMA encoding
+  ["UTF-16be"]
+PRAGMA encoding
+  ["UTF-16le"]
+SELECT type, name, sql FROM sqlite_schema
+  ["table", "t", "CREATE TABLE t(id integer primary key, a text)"]
+SELECT * FROM t LIMIT 5
+  [1, "row 1 x"]
+  [2, "row 2 xx"]
+  [3, "row 3 xxx"]
+  [4, "row 4 xxxx"]
+  [5, "row 5 xxxxx"]
+PRAGMA integrity_check
+  ["ok"]
+{"id":1,"a":"row 1 x"} 5
+true UTF-16le
+PRAGMA encoding = 'UTF-8'
+ATTACH 'c.db' AS x
+  SQLSTATE[HY000]: General error: 1 attached databases must use the same text encoding as main database
+SELECT count(*) FROM x.t
+  SQLSTATE[HY000]: General error: 1 no such table: x.t
+PRAGMA x.encoding
+  SQLSTATE[HY000]: General error: 1 unknown database x
+PRAGMA encoding
+  ["UTF-8"]
+PRAGMA encoding = 'UTF-16le'
+ATTACH 'c.db' AS x
+SELECT count(*) FROM x.t
+  [5]
+PRAGMA x.encoding
+  ["UTF-16le"]
+PRAGMA encoding
+  ["UTF-16le"]
+PRAGMA encoding = 'UTF-16be'
+ATTACH 'c.db' AS x
+  SQLSTATE[HY000]: General error: 1 attached databases must use the same text encoding as main database
+SELECT count(*) FROM x.t
+  SQLSTATE[HY000]: General error: 1 no such table: x.t
+PRAGMA x.encoding
+  SQLSTATE[HY000]: General error: 1 unknown database x
+PRAGMA encoding
+  ["UTF-16be"]
+SELECT * FROM t LIMIT 2
+  [1, "row 1 x"]
+  [2, "row 2 xx"]
+CREATE TABLE u(a)
+INSERT INTO u VALUES('é')
+SELECT hex(a) FROM u
+  ["E900"]
+PRAGMA integrity_check
+  ["ok"]
+SELECT * FROM sqlite_schema
+SELECT * FROM t LIMIT 2
+  [1, "row 1 x"]
+  [2, "row 2 xx"]
+CREATE TABLE u(a)
+INSERT INTO u VALUES('é')
+SELECT hex(a) FROM u
+  ["E900"]
+PRAGMA integrity_check
+  ["ok"]
+CREATE TABLE IF NOT EXISTS w(k TEXT PRIMARY KEY, v) WITHOUT ROWID
+INSERT INTO w VALUES('ж', 'Ā'), ('a', 1), ('Ā', 2)
+SELECT * FROM w
+  ["Ā", 2]
+  ["ж", "Ā"]
+  ["a", 1]
+SELECT * FROM w
+  ["Ā", 2]
+  ["ж", "Ā"]
+  ["a", 1]
+UPDATE w SET v = 'о' WHERE k = 'ж'
+VACUUM INTO 'into.db'
+SELECT * FROM w WHERE v = 'о'
+  ["ж", "о"]
+PRAGMA encoding
+  ["UTF-16le"]
+PRAGMA integrity_check
+  ["ok"]
+SELECT * FROM w
+  ["Ā", 2]
+  ["ж", "о"]
+  ["a", 1]
+SELECT k FROM w WHERE k > 'a'
+ff951fd167b50652256b6cf63f89b40d

@@ -86,6 +86,8 @@ struct Walk<'a> {
     ask: Ask<'a>,
     /// The view or trigger being read.
     within: Option<String>,
+    /// How many searches the full-text tables in FROM stand for: they are part of the condition.
+    searches: usize,
     /// The queries of `WITH`, and their columns if known.
     ctes: Vec<(String, Option<Vec<String>>)>,
     scopes: Vec<Scope>,
@@ -110,6 +112,7 @@ pub(crate) fn check(
         rules,
         ask,
         within: None,
+        searches: 0,
         ctes: Vec::new(),
         scopes: Vec::new(),
         running: Vec::new(),
@@ -405,6 +408,7 @@ impl Walk<'_> {
             }
             Expr::Exists(s) | Expr::Subquery(s) | Expr::InSelect { rhs: s, .. } => {
                 self.nested(s)?;
+                self.searches()?;
                 false
             }
             Expr::InTable { rhs, .. } => {
@@ -417,6 +421,24 @@ impl Walk<'_> {
                     }
                 }
                 false
+            }
+            // The searches of a call are those of the table, which the statement asks for there.
+            Expr::FunctionCall { name, args, .. }
+                if name.as_str() == crate::fts::search::AUXILIARY && args.len() > 4 =>
+            {
+                if let Some(name) = function(e).filter(|name| name != "rank") {
+                    let denied = format!("not authorized to use function: {name}");
+                    if self.ask(FUNCTION, [None, Some(&name), None], &denied)? {
+                        self.hide(e)?;
+                        return Ok(false);
+                    }
+                }
+                if let Expr::FunctionCall { args, .. } = e {
+                    for arg in &mut args[3..] {
+                        self.expr(arg)?;
+                    }
+                }
+                return Ok(false);
             }
             _ => match function(e) {
                 Some(name) => {
@@ -539,6 +561,7 @@ impl Walk<'_> {
             self.optional(group.having.as_deref_mut())?;
         }
         self.optional(where_clause.as_deref_mut())?;
+        self.searches()?;
         if let Some(from) = from {
             self.joined(from)?;
         }
@@ -716,6 +739,7 @@ impl Walk<'_> {
                 alias: Some(As::As(Name::exact(source.name.clone()))),
                 lateral: false,
                 set_operation_input: false,
+                stands_for_table: false,
             };
             self.changed = true;
         }
@@ -783,10 +807,32 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Asks about the searches that weren't asked about.
+    fn searches(&mut self) -> Done {
+        for _ in 0..std::mem::take(&mut self.searches) {
+            let denied = "not authorized to use function: match";
+            if self.ask(FUNCTION, [None, Some("match"), None], denied)? {
+                return Err(self.nothing());
+            }
+        }
+        Ok(())
+    }
+
     fn joined_table(&mut self, t: &mut SelectTable) -> Done {
         match t {
-            SelectTable::TableCall(_, args, _, _) => {
+            SelectTable::TableCall(table, args, _, _) => {
+                let is_search = table.name.as_str() == crate::fts::search::ROWS;
                 for e in args {
+                    if let (true, Expr::FunctionCall { args, .. }) = (is_search, &mut **e) {
+                        // (After two others each search has two arguments.)
+                        let language = crate::fts::search::IN_LANGUAGE.to_string();
+                        let all = args.iter().skip(2).step_by(2);
+                        self.searches += all.filter(|of| of.to_string() != language).count();
+                        for arg in args {
+                            self.expr(arg)?;
+                        }
+                        continue;
+                    }
                     self.expr(e)?;
                 }
                 Ok(())
@@ -1167,6 +1213,13 @@ fn source_of(name: String, object: Option<Object>) -> Source {
 /// the full-text search, else an operator, a `CAST` or a comparison.
 fn function(e: &Expr) -> Option<String> {
     let name = match e {
+        Expr::FunctionCall { name, args, .. } if name.as_str() == crate::fts::search::AUXILIARY => {
+            return match args.first().map(|first| &**first) {
+                Some(Expr::Literal(Literal::String(name))) => Some(crate::fts::unquoted(name)),
+                _ => None,
+            };
+        }
+        Expr::FunctionCall { name, .. } if name.as_str() == crate::fts::search::QUERY => "match",
         Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
             let name = name.as_str().to_ascii_lowercase();
             return match name.strip_prefix("__ferric_") {

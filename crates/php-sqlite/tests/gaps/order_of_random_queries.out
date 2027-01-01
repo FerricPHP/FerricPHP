@@ -1,0 +1,1220 @@
+== 1
+SELECT x.c, y.a FROM u x JOIN t y ORDER BY y.a, y.b:  x6/0 6/0 4/0 x5/0 0/0 5/0 x2/0 x6/0 9/0 9/0 2/0 7/0 7/0 4/0 0/0 9/0 3/0 x3/0 N/0 1/0 9/0 x2/0 7/0 9/0 x0/0 9/0 x6/3 6/3 4/3 x5/3 0/3 5/3 x2/3 x6/3 9/3 9/3 2/3 7/3 7/3 4/3 0/3 9/3 3/3 x3/3 N/3 1/3 9/3 x2/3 7/3 9/3 x0/3 9/3 x6/3 6/3 4/3 x5/3 0/3 5/3 x2/3 x6/3 9/3 9/3 2/3 7/3 7/3 4/3 0/3 9/3 3/3 x3/3  ... 364 61d05027fd30dfd1ffc4d119c279657c
+SELECT x.d FROM v x LEFT JOIN v y ON x.a = y.c WHERE y.d <> 'x3' LIMIT 5:  x0 3 3 x1 4
+SELECT x.b, x.a FROM t x WHERE x.c = 6:  0/9
+SELECT x.d, x.d, x.c FROM t x WHERE x.a IN (7,5) AND x.b IS NULL ORDER BY x.c: 
+SELECT z.d, y.b, z.a FROM v x LEFT JOIN u y ON x.c = y.a AND y.d <= 7 JOIN t z WHERE z.b IN (9,7,9,6) ORDER BY y.b DESC:  6/x5/0 2/x5/3 6/x4/0 2/x4/3 6/x2/0 2/x2/3 6/x2/0 2/x2/3 6/x2/0 2/x2/3 6/x2/0 2/x2/3 6/x2/0 2/x2/3 6/x2/0 2/x2/3 6/x2/0 2/x2/3 6/x2/0 2/x2/3 6/5/0 2/5/3 6/5/0 2/5/3 6/5/0 2/5/3 6/5/0 2/5/3 6/4/0 2/4/3 6/4/0 2/4/3 6/4/0 2/4/3 6/4/0 2/4/3 6/4/0 2/4/3 6/3/0 2/3/3 6/2/0 2/2/3 6/1/0 2/1/3 6/1/0 2/1/3 6/0 ... 88 ce44febbd15b6d76a214cdfa96ad1c4c
+SELECT x.a FROM u x WHERE (x.b <= NULL OR x.d IS NOT NULL):  0 0 1 1 1 2 2 2 3 4 4 4 4 4 5 5 5 5 6 6 6 8 9 x4 x5 x6
+SELECT z.c, z.a FROM v x JOIN u y ON x.b = y.b JOIN v z ON y.b = z.b WHERE z.c BETWEEN 1 AND 4 AND y.c > 3:  2/x1 2/x1 2/x1 2/x1 2/x1 2/x1 2/8 2/8 2/8 3/x5 3/x5 3/x5 3/x5 3/x5 3/x5 4/2 4/2 4/2 4/2 4/0 4/0 4/0 4/0 4/0 4/0 4/9 4/9 4/9 4/7 4/7
+SELECT group_concat(y.b), max(z.a) FROM v x JOIN u y ON x.c < y.a JOIN v z ON x.d = z.c WHERE (y.c IS NOT NULL OR x.b = 1):  x5,6,8,x5,6,8,9,0,4,5,6,x2,1,4,6,x4,2,3,0,6,x5,6,8,1,4,6,x4,2,3,0,6,x5,6,8,9,0,4,5,6,x2,1,4,6,x4,2,3,0,6,x5,6,8,x5,6,8,6,8,x5,6,8,9,0,4,5,6,x2,1,4,6,x4,2,3,0,6,x5,6,8,1,4,6,x4,2,3,0,6,x5,6,8,9,0,4,5,6,x2,1,4,6,x4,2,3,0,6,x5,6,8,x5,6,8,6,8,x5,6,8,0,6,x5,6,8,0,6,x5,6,8,9,0,4,5,6,x2,1,4,6,x4,2,3,0,6,x ... 1 8eb6632009901d260be7d5870ff2aa1a
+SELECT y.c FROM t x JOIN v y ON x.b = y.d WHERE y.b = 7 ORDER BY y.a: 
+SELECT DISTINCT y.b, y.a, x.c FROM t x JOIN u y ON x.b = y.b JOIN u z ON x.b < z.c WHERE z.a BETWEEN 3 AND 6 AND x.b <= 'x3':  9/3/2 0/2/2 0/4/2 0/8/2 2/0/x2 2/6/x2 8/0/x4 8/x6/x4 x2/2/2 x2/4/2 3/1/7 3/6/7 0/2/6 0/4/6 0/8/6 0/2/9 0/4/9 0/8/9 3/1/8 3/6/8
+SELECT DISTINCT x.d, x.c, x.d FROM u x WHERE x.d IS NULL: 
+SELECT DISTINCT y.b, x.a, y.b FROM u x JOIN t y ON x.a < y.a WHERE y.d = 4 AND x.c <> 6:  2/0/2 2/1/2 2/2/2 2/3/2 2/4/2 2/5/2 3/0/3 3/1/3 3/2/3 3/3/3 3/4/3 3/5/3 3/6/3 3/8/3 3/9/3
+SELECT x.b, x.a, y.a FROM t x JOIN v y ON x.c = y.b WHERE y.c IN (SELECT b FROM t WHERE b > 3) AND y.a = 0 LIMIT 6: 
+SELECT x.d, x.b, z.c FROM v x LEFT JOIN t y ON x.a = y.a AND y.d = 9 LEFT JOIN u z ON x.d = z.a AND z.a IN (4,8,3) WHERE x.c IN (SELECT d FROM t) ORDER BY z.c, x.b:  x0/0/N 6/0/N x1/1/N 9/1/N 6/3/N 6/5/N 7/8/N x2/8/N 7/9/N 7/9/N 1/9/N 5/x4/N 7/x6/N 4/1/2 4/3/2 4/8/2 4/1/4 4/3/4 4/8/4 4/1/7 4/1/7 4/3/7 4/3/7 4/8/7 4/8/7 3/0/9 4/1/9 4/3/9 4/8/9 3/x2/9 8/2/x2 8/5/x2
+SELECT x.c, x.d, x.c FROM u x WHERE x.d IN (5,'x2',9) ORDER BY x.c LIMIT 3:  3/9/3 6/9/6 7/9/7
+SELECT x.b, x.d FROM v x LEFT JOIN v y ON x.a = y.a WHERE x.d <= NULL AND (y.a > 3 OR x.b IN (SELECT d FROM v WHERE b > 3)): 
+SELECT z.a, count(*), group_concat(y.b) FROM v x JOIN v y ON x.a = y.d AND y.b <= 1 LEFT JOIN u z ON x.a = z.c WHERE y.a = 2 AND z.c IS NULL GROUP BY z.a: 
+SELECT DISTINCT y.c FROM v x JOIN t y ON x.b = y.d AND y.c = 2 WHERE x.c IS NOT NULL AND y.c IN (SELECT d FROM u WHERE c > 3) LIMIT 5: 
+SELECT group_concat(x.c), max(x.b) FROM u x WHERE x.b IN (SELECT a FROM t):  9,9,6,9,7,3,7,x0,x5,x2,7,4,9,5,9,x2/x5
+SELECT DISTINCT y.c FROM u x JOIN u y ON x.c = y.c WHERE (x.d > 8 OR x.d = 6) AND y.b = 0:  9 x2
+SELECT DISTINCT x.d, x.b, x.c FROM u x WHERE x.c IN (5,'x0') AND x.b IS NULL LIMIT 6: 
+SELECT x.b, x.b, x.a, x.d FROM u x WHERE x.a = 1 ORDER BY x.d, x.d LIMIT 1:  3/3/1/0
+SELECT x.c, count(*), group_concat(x.a) FROM u x WHERE x.c IS NULL GROUP BY x.c:  N/1/6
+SELECT y.a, x.d FROM t x JOIN u y ON x.d = y.c WHERE x.c = 6 AND x.c IN (2,1): 
+SELECT x.c, count(*), group_concat(x.c) FROM v x GROUP BY x.c:  0/1/0 2/4/2,2,2,2 3/1/3 4/4/4,4,4,4 5/1/5 6/1/6 7/5/7,7,7,7,7 8/1/8 9/2/9,9 x0/2/x0,x0 x3/2/x3,x3 x4/1/x4
+SELECT y.c, x.b FROM t x JOIN u y ON x.d = y.a JOIN u z ON y.b = z.a AND (z.b = 'x6' OR z.c BETWEEN 1 AND 4) WHERE y.c <> 3:  x5/x5 x2/7 2/2 2/3 2/2 2/3 7/2 7/3 7/2 7/3 0/x1 9/x1 9/x1 7/x2 7/3
+SELECT x.b, x.c FROM v x JOIN v y ON x.c < y.d AND y.a IN (4) WHERE y.b = 6 ORDER BY x.d: 
+SELECT x.c, count(*), group_concat(x.d) FROM v x WHERE x.b > 6 AND x.c IS NULL GROUP BY x.c: 
+SELECT x.a, count(*), group_concat(x.b) FROM v x WHERE x.d = 7 GROUP BY x.a:  8/1/9 9/1/9 x1/1/8 x3/1/x6 x5/1/2
+SELECT z.c, x.a, y.b FROM v x LEFT JOIN u y ON x.b = y.a LEFT JOIN u z ON y.c = z.c AND z.b <= 'x5':  x6/5/2 x6/5/2 6/5/8 x6/9/2 x6/9/2 6/9/8 x6/x2/2 x6/x2/2 6/x2/8 4/6/3 4/6/3 x5/6/5 0/6/x4 0/6/x4 4/7/3 4/7/3 x5/7/5 0/7/x4 0/7/x4 4/8/3 4/8/3 x5/8/5 0/8/x4 0/8/x4 5/8/0 x2/8/5 x2/8/5 x6/8/x2 x6/8/x2 5/x5/0 x2/x5/5 x2/x5/5 x6/x5/x2 x6/x5/x2 9/2/9 9/2/9 9/2/9 9/2/9 9/2/9 9/2/9 9/x0/9 9/x0/9 9/x0/9 9/x ... 135 3ae21e179787fd5b1dd670a5899e4834
+SELECT DISTINCT x.a FROM t x JOIN v y ON x.d = y.c AND y.a IS NOT NULL JOIN u z ON y.b = z.d WHERE x.c <> 7 AND y.c <= 0: 
+SELECT group_concat(x.c), max(y.d) FROM v x CROSS JOIN u y ON x.d = y.a WHERE y.c <= 1 AND x.a <= 0:  N/N
+SELECT DISTINCT x.a FROM t x JOIN t y ON x.d < y.b AND y.d = 4 WHERE x.a IS NULL AND x.a BETWEEN 3 AND 6: 
+SELECT group_concat(y.d), max(x.c) FROM t x JOIN u y ON x.a = y.d WHERE x.d = 2 AND x.b > 'x0':  N/N
+SELECT x.d, z.c FROM u x CROSS JOIN t y ON x.d = y.a LEFT JOIN v z ON x.d = z.a WHERE z.c IN (SELECT a FROM t):  9/0 9/5 9/0 9/5 5/9 5/9 5/9 5/9 8/6 8/8 8/x3 8/6 8/8 8/x3 9/0 9/5 9/0 9/5 9/0 9/5 9/0 9/5 9/0 9/5 9/0 9/5 x3/x3 x3/x3 5/9 5/9 5/9 5/9 8/6 8/8 8/x3 5/9 5/9 5/9 5/9
+SELECT x.d, x.a, x.b FROM u x WHERE x.b BETWEEN 3 AND 9 AND x.a IS NOT NULL:  8/3/9 9/0/8 5/x6/8 9/4/6 9/5/6 x3/9/6 8/x5/6 0/1/5 6/2/5 8/4/5 1/4/4 4/5/4 0/1/3 6/6/3
+SELECT z.c FROM v x JOIN u y JOIN u z ON x.a = z.d WHERE x.b IS NULL AND y.d IS NULL LIMIT 3: 
+SELECT y.a, y.c FROM u x CROSS JOIN t y ON x.b = y.a ORDER BY y.c, x.c LIMIT 5:  6/2 0/2 6/2 6/2 5/2
+SELECT z.b, z.c, x.b FROM t x JOIN t y ON x.d = y.b AND y.c = 8 JOIN t z ON x.a = z.b ORDER BY x.b, y.c: 
+SELECT z.a, count(*), group_concat(x.c) FROM v x LEFT JOIN u y ON x.b = y.b LEFT JOIN u z ON y.c = z.d WHERE x.b IS NOT NULL GROUP BY z.a:  N/18/2,2,3,4,5,5,6,7,7,7,8,9,9,9,x0,x0,x3,x4 0/13/2,2,4,4,4,7,7,7,7,9,x0,x0,x3 1/10/0,0,2,2,2,2,6,7,7,x4 2/8/2,4,6,7,7,7,9,x4 4/25/0,2,2,2,2,3,3,4,4,4,5,6,7,7,7,7,7,8,8,9,9,x0,x0,x3,x4 5/20/2,2,2,3,4,4,4,4,4,4,7,7,7,7,7,7,8,9,x0,x3 6/6/2,4,4,4,7,7 8/12/2,2,4,4,4,7,7,7,7,9,x0,x3 9/1/0 x4/3/7,7,9 x6/3/7,7,9
+SELECT y.a, count(*), group_concat(z.a) FROM v x JOIN u y ON x.d = y.d JOIN v z WHERE y.d IN (7) AND x.a = 3 GROUP BY y.a: 
+SELECT x.d, x.c FROM v x WHERE x.a IN (5,6) ORDER BY x.b:  x0/9 x1/7 6/9
+SELECT x.a, y.d, y.c FROM v x JOIN t y ON x.d = y.d WHERE (x.c IN (SELECT a FROM u WHERE c > 3) OR y.d = 'x0') AND x.b <= 1:  7/4/x2 8/9/2 8/9/7 7/4/8
+SELECT x.c, count(*), group_concat(y.c) FROM v x JOIN t y ON x.a = y.c AND y.c BETWEEN 0 AND 4 WHERE x.b IS NULL AND x.c IN (2,8) GROUP BY x.c: 
+SELECT x.a, count(*), group_concat(x.d) FROM t x LEFT JOIN u y ON x.c = y.c WHERE y.a > 4 GROUP BY x.a:  3/1/5.0 6/1/4.0 9/1/x1 x5/1/x3
+SELECT z.a, count(*), group_concat(x.d) FROM v x LEFT JOIN u y ON x.b = y.c CROSS JOIN t z WHERE z.a = 2 AND y.c IS NULL GROUP BY z.a: 
+SELECT z.b, count(*), group_concat(y.c) FROM u x JOIN u y ON x.b < y.a LEFT JOIN v z ON x.d = z.c GROUP BY z.b:  N/56/x0,9,4,x5,0,5,x2,x6,9,9,2,7,7,4,0,9,3,x3,1,9,x2,7,9,x0,9,0,9,3,x3,1,9,x2,7,9,x0,9,9,9,2,7,7,4,0,9,3,x3,1,9,x2,7,9,x0,9 0/86/7,9,x0,9,4,4,x5,x5,0,0,5,5,x2,x2,x6,x6,9,9,9,9,2,2,7,7,7,7,4,4,0,0,9,9,3,3,x3,x3,1,1,9,9,x2,x2,7,7,9,9,x0,x0,9,9,x2,7,9,x0,9,x2,7,9,x0,9,4,x5,0,5,x2,x6,9,9,2,7,7,4,0,9,3, ... 12 82f6f0c2a1a7cf980477d1f7ce0d37e0
+SELECT x.d, x.d, x.b FROM v x ORDER BY x.b DESC:  7/7/x6 5/5/x4 3/3/x2 7/7/9 7/7/9 1/1/9 7/7/8 x2/x2/8 4/4/8 4/4/6 x3/x3/6 8/8/5 6/6/5 0/0/5 2/2/4 6/6/3 4/4/3 7/7/2 8/8/2 9/9/1 4/4/1 x1/x1/1 6/6/0 3/3/0 x0/x0/0
+SELECT y.a, x.c, y.d FROM u x JOIN u y ORDER BY x.b:  0/x2/2 0/x2/9 1/x2/0 1/x2/0 1/x2/1 2/x2/1 2/x2/6 2/x2/5 3/x2/8 4/x2/7 4/x2/1 4/x2/8 4/x2/9 4/x2/0 5/x2/3 5/x2/4 5/x2/9 5/x2/6 6/x2/4 6/x2/x1 6/x2/6 8/x2/9 9/x2/x3 x4/x2/5 x5/x2/8 x6/x2/5 0/9/2 0/9/9 1/9/0 1/9/0 1/9/1 2/9/1 2/9/6 2/9/5 3/9/8 4/9/7 4/9/1 4/9/8 4/9/9 4/9/0 5/9/3 5/9/4 5/9/9 5/9/6 6/9/ ... 676 cd9e6e23d1636c4d17284972e39481c7
+SELECT y.a, count(*), group_concat(z.c) FROM v x JOIN t y ON x.d = y.d LEFT JOIN t z ON y.b = z.a WHERE z.d <> 4 GROUP BY y.a:  0/6/6,x2,6,x2,6,x2 5/2/2,x2 6/5/7,7,7,7,7 8/2/x3,9 9/2/2,x2 x3/9/2,x3,9,x3,9,x3,9,x3,9
+SELECT x.c, x.b, x.b, y.a FROM t x JOIN v y ON x.d = y.c WHERE x.d <> 7 AND x.b <> 4 ORDER BY y.a, x.a LIMIT 5:  x2/2/2/0 8/3/3/0 x2/2/2/2 8/3/3/2 2/x2/x2/5
+SELECT DISTINCT z.b FROM u x JOIN t y ON x.b = y.c LEFT JOIN u z ON y.a = z.b:  0 3 5 6 9 N x5
+SELECT x.b, count(*), group_concat(x.c) FROM u x JOIN v y ON x.a = y.b GROUP BY x.b:  0/6/x2,x2,5,x2,9,5 1/5/0,0,0 2/5/1,x6,x6,1,x6 3/5/4,4,9,4,9 4/4/9,9,2,9 5/6/x5,x5,x2,x5,7,x2 6/7/7,7,3,3,7,3,7 8/4/6,6,6,9 9/2/9,9 x2/3/x6,4,x6 x4/6/0,0,x3,0,x3,x3 x5/1/9
+SELECT x.a, x.a, x.a FROM t x WHERE x.c IN (9,3,8,'x3') AND (x.c = 4 OR x.c BETWEEN 0 AND 8):  5/5/5 x3/x3/x3
+SELECT x.b, y.d FROM t x JOIN t y ON x.b = y.a WHERE y.a BETWEEN 4 AND 5 AND x.c IS NOT NULL ORDER BY x.a: 
+SELECT x.b FROM v x JOIN v y ON x.a = y.a WHERE y.c IS NOT NULL:  0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 3 3 4 4 4 4 4 5 5 5 5 5 5 5 5 5 6 6 6 6 6 6 6 8 8 8 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 x2 x2 x4 x4 x4 x4 x4 x6
+SELECT group_concat(x.b), min(y.c) FROM v x JOIN u y ON x.b = y.d WHERE x.b = 3 AND y.c = 6:  N/N
+SELECT x.a FROM u x WHERE x.c IN ('x1',1,'x0',3):  5 6 x5
+SELECT DISTINCT y.b, y.b FROM u x JOIN t y WHERE y.b = 4 LIMIT 5: 
+SELECT y.a, x.a FROM v x CROSS JOIN t y ON x.a = y.b WHERE x.d = 'x1': 
+== 9
+SELECT z.d, count(*), group_concat(z.d) FROM v x JOIN t y ON x.b = y.d LEFT JOIN v z ON x.b = z.d WHERE y.d IS NULL AND x.c IN (3,7,'x1') GROUP BY z.d: 
+SELECT DISTINCT z.d FROM t x JOIN t y ON x.a = y.c JOIN t z WHERE z.d IN (SELECT a FROM v) AND z.d <> NULL: 
+SELECT y.a FROM t x JOIN t y ON x.d = y.d LIMIT 2:  5 2
+SELECT x.c FROM t x WHERE x.c IS NULL AND x.b IN (SELECT c FROM u) ORDER BY x.b: 
+SELECT z.a, y.a, x.d FROM v x LEFT JOIN u y ON x.b = y.b AND y.b IN (3,7) JOIN v z ON y.c = z.d:  x0/x6/3 x0/x6/x2
+SELECT x.d, z.c FROM t x JOIN u y ON x.b = y.c JOIN v z ON y.c = z.b WHERE y.c <> 6 ORDER BY z.c, z.d: 
+SELECT x.a FROM u x JOIN v y ON x.d = y.c AND y.b > 'x5' WHERE x.c IS NULL ORDER BY x.b LIMIT 5: 
+SELECT DISTINCT y.c, z.c, z.c FROM u x JOIN t y ON x.a = y.a JOIN v z ON y.a = z.c:  7/4/4 8/5/5
+SELECT y.d, y.b, y.d, y.d FROM t x LEFT JOIN t y ON x.c = y.a AND y.a IN (SELECT a FROM t WHERE d > 3) ORDER BY y.d, x.a:  N/N/N/N N/N/N/N N/N/N/N N/N/N/N N/N/N/N 2/7/2/2 4/N/4/4 6/N/6/6 9/4/9/9
+SELECT x.b FROM u x JOIN t y ON x.b < y.c AND (y.c = 2 OR y.b = 1) JOIN u z ON x.a = z.c WHERE z.d IS NOT NULL AND z.a IN (SELECT a FROM u):  1 1
+SELECT DISTINCT x.c, x.d, x.c FROM t x WHERE x.c IS NOT NULL:  0/7/0 2/0/2 3/2/3 4/8/4 5/1/5 7/9/7 8/6/8 9/4/9
+SELECT z.b, count(*), group_concat(y.c) FROM v x CROSS JOIN t y ON x.b < y.b LEFT JOIN t z ON x.d = z.a AND (z.a IS NULL OR z.a <> 0) WHERE z.d IS NULL AND x.c IN (SELECT b FROM t WHERE c > 3) GROUP BY z.b:  N/5/0,3,4,2,0
+SELECT x.d, x.d FROM u x:  N/N 3/3 4/4 5/5 5/5 8/8 8/8 9/9 9/9
+SELECT x.b, count(*), group_concat(x.c) FROM t x WHERE x.a = 0 AND (x.a <> 6 OR x.d <= 'x2') GROUP BY x.b: 
+SELECT x.c, count(*), group_concat(x.c) FROM u x WHERE x.c = NULL AND x.d IN (3,2) GROUP BY x.c: 
+SELECT z.a, y.b, z.b FROM t x JOIN v y ON x.d = y.c LEFT JOIN u z ON y.c = z.c WHERE z.a > 'x0':  x6/x1/7
+SELECT x.d, x.c FROM v x WHERE x.b IN (SELECT d FROM v WHERE d > 3) AND x.b <> 7 ORDER BY x.c, x.a:  x4/2 3/4 x0/5 5/8 2/x1 x1/x2 3/x5
+SELECT y.d, x.c, y.d FROM t x LEFT JOIN v y ON x.a = y.c ORDER BY y.c DESC:  3/0/3 5/2/5 3/4/3 6/4/6 3/5/3 6/5/6 x0/8/x0 4/8/4 3/7/3 x4/3/x4 x4/9/x4
+SELECT group_concat(x.a), max(x.a) FROM u x:  x6,x0,8,7,5,4,3,0/x6
+SELECT x.b, count(*), group_concat(x.a) FROM t x WHERE x.a = 0 AND x.d <> 1 GROUP BY x.b: 
+SELECT group_concat(y.c), max(y.c) FROM u x JOIN t y WHERE y.d <= NULL:  N/N
+SELECT y.a, count(*), group_concat(z.b) FROM t x LEFT JOIN t y ON x.b < y.b JOIN t z WHERE x.a IN (5) GROUP BY y.a:  N/8/7.0,7.0,6.0,4.0,1.0,x2
+SELECT x.c, x.b, x.a FROM t x WHERE x.a IS NOT NULL LIMIT 6:  8/N/5 3/7/2 4/7/6 2/6/9 7/4/4 5/1/6
+SELECT DISTINCT x.b FROM u x:  1 4 6 7 8 x2 x3
+SELECT x.a, x.a, x.b FROM t x:  5/5/N 2/2/7 6/6/7 9/9/6 4/4/4 6/6/1 x5/x5/x2 2/2/N
+SELECT x.c, x.c, x.c FROM t x ORDER BY x.b DESC:  0/0/0 3/3/3 4/4/4 2/2/2 7/7/7 5/5/5 8/8/8 9/9/9
+SELECT y.d, y.c, x.b FROM v x LEFT JOIN u y ON x.b < y.a LIMIT 1:  5/8/x4
+SELECT y.a FROM v x LEFT JOIN v y ON x.d < y.c JOIN t z ON x.c = z.a WHERE y.d IN (3):  2 2 2 2 2 2 1 1 1 1 1 1 1 1 1 3 3 3 3 3 3 3 3 3 3 3 4 4 4 4
+SELECT x.a, x.b, y.a FROM v x JOIN t y ON x.d < y.c AND y.c IS NOT NULL JOIN u z ON x.b = z.a AND z.a IN (2) WHERE x.b IS NOT NULL AND x.b IS NOT NULL ORDER BY y.a, y.a: 
+SELECT x.d, x.b FROM t x JOIN u y ORDER BY y.d DESC:  6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N 6/N 2/7 8/7 0/6 9/4 1/1 7/x2 4/N
+SELECT DISTINCT x.b, x.d FROM u x WHERE x.d BETWEEN 4 AND 4:  6/4
+SELECT x.a, count(*), group_concat(y.d) FROM u x LEFT JOIN v y ON x.a < y.b WHERE y.b = 'x3' AND x.d IS NULL GROUP BY x.a:  8/1/9
+SELECT DISTINCT x.a, x.b, x.a FROM u x:  x0/1/x0 7/4/7 0/6/0 5/6/5 x6/7/x6 3/8/3 8/8/8 N/x2/N 4/x3/4
+SELECT z.d, z.c, z.c FROM u x JOIN v y ON x.a = y.b JOIN u z ON y.d < z.d WHERE x.b <> 3 LIMIT 2:  4/x6/x6 5/x0/x0
+SELECT x.c, x.d, x.c FROM v x:  x2/x1/x2 6/3/6 x1/8/x1 x1/2/x1 1/9/1 2/x4/2 x1/3/x1 1/x2/1 6/6/6 5/x0/5 5/4/5 x5/3/x5 9/5/9 8/5/8 4/3/4
+SELECT x.d, x.c FROM v x JOIN v y ON x.d = y.b WHERE y.b = 'x3' AND y.a = 3: 
+SELECT x.a FROM u x JOIN t y LEFT JOIN t z ON y.c = z.d AND z.c = 0 WHERE z.b IN ('x0','x2',8,1) AND (z.a IS NOT NULL OR x.c IN (SELECT c FROM t)) ORDER BY z.b: 
+SELECT y.b, x.d, y.d FROM t x LEFT JOIN v y ON x.d = y.b ORDER BY x.d:  N/0/N N/1/N N/2/N N/4/N N/6/N N/7/N N/8/N N/9/N
+SELECT DISTINCT y.a FROM t x CROSS JOIN v y ON x.d = y.b WHERE y.a > 1 AND y.d BETWEEN 3 AND 9: 
+SELECT x.a, count(*), group_concat(x.d) FROM t x WHERE x.c > 9 GROUP BY x.a: 
+SELECT z.a, x.a, z.a FROM t x JOIN t y ON x.a = y.a AND y.a IS NOT NULL JOIN t z ON y.a = z.d WHERE y.c > 8 ORDER BY z.a, y.a:  2/2/2 2/2/2
+SELECT x.c, x.c, x.b FROM v x WHERE x.b BETWEEN 1 AND 6 AND x.b IS NULL ORDER BY x.b, x.c: 
+SELECT DISTINCT x.a, y.b FROM t x JOIN u y CROSS JOIN u z ON x.d = z.b WHERE x.b <= 5 AND x.c IS NOT NULL: 
+SELECT y.c, z.c, z.c FROM v x JOIN u y LEFT JOIN v z ON y.a = z.c WHERE z.d > 3 AND z.c IS NOT NULL LIMIT 6: 
+SELECT x.c FROM u x LEFT JOIN u y ON x.b = y.c:  5 2 6 1 x0 9 2 8 x6
+SELECT y.b FROM t x LEFT JOIN t y ON x.a = y.d JOIN u z ON y.c = z.b ORDER BY y.c DESC:  N N N N 4
+SELECT y.c, y.a FROM u x JOIN u y ON x.d = y.d JOIN t z ON x.d = z.c WHERE x.b IN (SELECT c FROM v WHERE d > 3) ORDER BY y.a, y.a LIMIT 6:  9/N 1/3
+SELECT group_concat(x.b), max(x.a) FROM t x WHERE x.d = 7 AND x.a <> 'x4':  x2/x5
+SELECT x.c, count(*), group_concat(x.a) FROM u x JOIN v y ON x.b = y.a JOIN t z ON x.c = z.a WHERE x.c IN (SELECT c FROM v) AND y.d <= NULL GROUP BY x.c: 
+SELECT x.a FROM v x JOIN u y ON x.a = y.d CROSS JOIN v z ON x.b = z.a: 
+SELECT x.b FROM t x LEFT JOIN u y ON x.d < y.c WHERE x.d <= 5 ORDER BY y.c LIMIT 1:  6
+SELECT x.a FROM t x WHERE x.c = 3 AND x.a = 2 ORDER BY x.b:  2
+SELECT y.b, x.b, x.c FROM t x JOIN v y ORDER BY x.c, y.d:  x4/x2/0 7/x2/0 x6/x2/0 9/x2/0 5/x2/0 3/x2/0 0/x2/0 x1/x2/0 0/x2/0 0/x2/0 x3/x2/0 6/x2/0 x4/x2/0 7/x2/0 5/x2/0 x4/6/2 7/6/2 x6/6/2 9/6/2 5/6/2 3/6/2 0/6/2 x1/6/2 0/6/2 0/6/2 x3/6/2 6/6/2 x4/6/2 7/6/2 5/6/2 x4/7/3 7/7/3 x6/7/3 9/7/3 5/7/3 3/7/3 0/7/3 x1/7/3 0/7/3 0/7/3 x3/7/3 6/7/3 x4/7/3 7/7/3 5/7/3 ... 120 348df7cb52d551e579946ebcd0730988
+SELECT y.d, y.c FROM v x LEFT JOIN u y ON x.c = y.b WHERE (x.b = 7 OR x.a = 9):  N/N N/N
+SELECT z.a, y.b, x.a FROM u x JOIN u y ON x.a = y.c AND y.b BETWEEN 1 AND 7 LEFT JOIN v z ON x.d = z.c WHERE x.a = 3 AND z.c IS NULL ORDER BY x.a, z.b: 
+SELECT x.b FROM u x JOIN u y ON x.a = y.a WHERE x.a <> 8 LIMIT 1:  x3
+SELECT x.a, x.b, x.b FROM v x:  0/x4/x4 2/7/7 x0/0/0 5/x4/x4 8/x3/x3 5/5/5 1/x6/x6 9/7/7 7/0/0 6/6/6 x1/3/3 3/9/9 3/0/0 x5/x1/x1 4/5/5
+SELECT x.d FROM u x WHERE (x.b IS NULL OR x.a IS NOT NULL) AND x.a = 3:  8
+SELECT x.d, x.d, x.c, x.d FROM u x JOIN t y ON x.b = y.d WHERE x.a = 1 ORDER BY x.d, y.b: 
+SELECT group_concat(x.a), max(x.c) FROM u x LEFT JOIN t y ON x.b = y.a WHERE y.b BETWEEN 4 AND 9 AND y.d IN (SELECT b FROM u):  N/N
+== 10
+SELECT x.b FROM v x:  0 1 2 3 4 4 4 9
+SELECT x.a FROM t x JOIN u y ON x.a = y.c JOIN u z ON x.a = z.a AND z.b <> 'x5' WHERE y.b BETWEEN 4 AND 6 AND (z.c = NULL OR z.d BETWEEN 3 AND 9): 
+SELECT z.b, z.d, z.b FROM t x LEFT JOIN t y ON x.c < y.a JOIN u z ORDER BY z.b, z.b LIMIT 6:  0/5/0 0/5/0 0/5/0 0/5/0 0/5/0 0/5/0
+SELECT x.c, x.d FROM u x ORDER BY x.d:  1/5 5/8 8/9
+SELECT group_concat(x.b), max(x.a) FROM u x WHERE x.d = 8:  7/7
+SELECT group_concat(y.b), max(y.a) FROM u x JOIN u y ON x.a = y.c WHERE y.c = 1 AND y.d IS NOT NULL:  N/N
+SELECT y.d FROM u x JOIN t y ON x.b = y.d JOIN v z ON x.c = z.b:  0 0
+SELECT x.c, x.d FROM u x WHERE x.a <> 'x2' ORDER BY x.d, x.b:  1/5 5/8 8/9
+SELECT y.a, z.d FROM v x LEFT JOIN u y ON x.a = y.d JOIN v z ON x.a = z.a WHERE z.c = 3:  7/2 N/8
+SELECT y.b, y.b FROM u x JOIN t y WHERE x.c IN (SELECT c FROM t):  N/N 0/0 0/0 1/1 1/1 1/1 1/1 3/3 3/3 4/4 5/5 6/6 6/6 6/6 7/7 8/8 8/8 8/8 9/9 9/9 x1/x1 x1/x1 x2/x2 x2/x2 x2/x2 x3/x3 x3/x3 N/N 0/0 0/0 1/1 1/1 1/1 1/1 3/3 3/3 4/4 5/5 6/6 6/6 6/6 7/7 8/8 8/8 8/8 9/9 9/9 x1/x1 x1/x1 x2/x2 x2/x2 x2/x2 x3/x3 x3/x3 N/N 0/0 0/0 1/1 1/1 1/1 1/1 3/3 3/3 4/4 5/5 6/6 6/6 6/6 7/7 8/8 8/8 8/8 9/9 9/9 x1/x1 x1/x1 x2/x2 x2/x2 x2/x2 x3/x3 x3/x3
+SELECT DISTINCT y.d FROM t x JOIN u y ON x.b = y.c CROSS JOIN u z WHERE x.a IN (9) AND y.a IS NULL LIMIT 5: 
+SELECT group_concat(y.a), max(z.d) FROM v x JOIN v y ON x.a < y.b JOIN u z ON y.c < z.c WHERE x.c IN (SELECT a FROM v WHERE d > 3) AND y.a <> NULL:  N/N
+SELECT x.c, x.b FROM v x WHERE x.c = 9 AND x.d BETWEEN 4 AND 6 ORDER BY x.b, x.b LIMIT 4: 
+SELECT DISTINCT x.c FROM u x WHERE x.d <> 5 AND x.b = 1: 
+SELECT y.a FROM u x JOIN v y ON x.c < y.d JOIN v z ON x.d = z.b WHERE x.b <= 3: 
+SELECT x.b, y.a, y.b FROM u x JOIN u y ON x.c = y.b JOIN v z ON x.b = z.c WHERE (x.a <= 8 OR y.b <= 'x4') AND (y.a BETWEEN 2 AND 4 OR (z.b <> 2 OR y.d = 1)): 
+SELECT y.c, y.a FROM v x JOIN t y ON x.a = y.a WHERE y.d <= 4 ORDER BY y.d:  3/4 0/x4 9/x4 9/x4 6/4
+SELECT x.b, count(*), group_concat(x.a) FROM v x WHERE x.b IS NULL AND x.a = 4 GROUP BY x.b: 
+SELECT DISTINCT y.d FROM t x JOIN v y ON x.d = y.d:  0 2 3 4 6 8 x3
+SELECT x.c, x.b, x.a, x.d FROM v x ORDER BY x.d, x.b:  4/2/N/N x5/4/x4/0 3/0/8/2 3/3/N/3 x0/9/4/4 x3/1/7/6 3/4/1/8 6/4/N/x3
+SELECT x.a, x.d FROM v x WHERE x.b IS NULL AND x.b > 4 ORDER BY x.d, x.a: 
+SELECT x.a, x.a, x.a FROM v x JOIN u y ON x.d = y.a WHERE x.d = 3 LIMIT 3: 
+SELECT DISTINCT z.a FROM u x JOIN v y ON x.d = y.c AND y.d > NULL JOIN t z WHERE z.c IN (SELECT b FROM v WHERE d > 3) AND x.a <= 7: 
+SELECT group_concat(x.b), min(z.b) FROM v x JOIN v y ON x.d < y.d LEFT JOIN v z ON x.c < z.a WHERE z.a > 'x4':  N/N
+SELECT x.a, x.d, x.a FROM u x WHERE x.d = 7 AND x.d <= 'x5': 
+SELECT x.b, x.a, x.d FROM u x:  0/2/5 7/7/8 6/0/9
+SELECT y.a, count(*), group_concat(x.c) FROM t x LEFT JOIN v y ON x.a = y.a AND y.c > 5 WHERE x.b = 5 AND y.c IS NOT NULL GROUP BY y.a: 
+SELECT z.d, count(*), group_concat(x.c) FROM t x JOIN u y ON x.b = y.a JOIN t z ON x.b = z.d WHERE (z.a <> 9 OR y.a <> 7) AND x.d <= 3 GROUP BY z.d:  7/3/6,6,6
+SELECT y.d FROM v x JOIN u y WHERE y.c = 'x4' AND x.c IN (9) LIMIT 6: 
+SELECT x.a, y.a, x.a FROM u x JOIN t y ON x.a = y.c:  2/8/2 0/x4/0
+SELECT x.d, x.d FROM v x:  N/N 0/0 2/2 3/3 4/4 6/6 8/8 x3/x3
+SELECT z.a, x.d, z.d FROM u x JOIN t y ON x.a = y.d JOIN v z ON y.d < z.a WHERE z.b = 8 AND (z.c IS NOT NULL OR (x.a IN (8,3,1) OR x.c = 0)): 
+SELECT y.d, x.d, x.b FROM u x CROSS JOIN v y WHERE x.b > 'x5' ORDER BY x.d: 
+SELECT group_concat(x.d), max(y.a) FROM t x CROSS JOIN t y WHERE x.d <> 2:  6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,x6 ... 1 02d41fc93efb6e02a1fe41ea56af9014
+SELECT y.d, x.a, y.d FROM v x JOIN v y ON x.c = y.a WHERE x.a = 'x3' AND x.a > 9: 
+SELECT group_concat(y.a), max(x.d) FROM t x JOIN t y ON x.a = y.b AND y.a IN (SELECT d FROM v) WHERE y.c IN (NULL) AND x.c IS NOT NULL:  N/N
+SELECT y.d FROM t x JOIN v y ON x.b < y.b:  N N N N N N 6 6 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 x3 x3 x3 x3 x3 x3 x3 x3 3 3 3 3 3 3 0 0 0 0 0 0 0 0 8 8 8 8 8 8 8 8
+SELECT y.d FROM t x JOIN v y ON x.a = y.c:  2 2 6 4 4 4 8 8 N N 3 3 x3
+SELECT DISTINCT y.d, y.d FROM u x JOIN u y ON x.b = y.c WHERE x.b = 'x2': 
+SELECT x.d, count(*), group_concat(x.a) FROM u x GROUP BY x.d:  5/1/2 8/1/7 9/1/0
+SELECT y.d, count(*), group_concat(x.d) FROM t x LEFT JOIN v y ON x.c < y.b LEFT JOIN v z ON x.d = z.c WHERE z.c IS NOT NULL GROUP BY y.d:  N/3/x5,x3,4 4/5/3,3,3,6,6
+SELECT x.b, count(*), group_concat(x.d) FROM t x WHERE x.c <> 4 GROUP BY x.b:  N/1/6 0/2/x1,7 1/4/x3,5,8,9 3/2/6,7 4/1/9 5/1/3 6/3/4,0,0 7/1/2 8/3/x6,2,9 9/1/8 x1/2/8,1 x2/3/2,x5 x3/2/9,1
+SELECT y.b FROM u x JOIN u y WHERE x.c IS NULL: 
+SELECT group_concat(x.a), max(x.c) FROM t x WHERE x.b IN (1,'x3') AND x.a IN (8,'x2'):  8,8/9
+SELECT y.c FROM u x JOIN v y ON x.b < y.a WHERE x.d = NULL AND y.d IS NOT NULL: 
+SELECT x.d, x.b, x.c FROM t x:  6/3/5 9/x3/2 8/9/8 x3/1/x2 N/x2/x1 3/5/5 x6/8/6 6/N/5 2/8/9 8/x1/9 9/8/x1 2/7/6 7/3/8 5/1/9 x1/0/x6 9/4/8 1/x1/9 4/6/x6 0/6/3 8/1/x3 2/x2/1 1/x3/x5 x5/x2/x5 0/6/0 7/0/x6 7/9/4 9/1/x0
+SELECT DISTINCT x.b FROM v x JOIN t y ON x.b = y.c:  0 1 2 3 4 9
+SELECT DISTINCT x.c, x.d, x.a FROM v x WHERE x.a <> 'x6' AND x.a BETWEEN 4 AND 8:  3/2/8 x3/6/7 x0/4/4
+SELECT y.b, count(*), group_concat(y.a) FROM u x LEFT JOIN t y ON x.d = y.a AND y.c BETWEEN 1 AND 7 WHERE x.d > 6 GROUP BY y.b:  N/1/N x3/1/8
+SELECT x.d, count(*), group_concat(x.b) FROM t x WHERE x.a IN (SELECT c FROM u WHERE b > 3) GROUP BY x.d:  4/1/6 5/1/1 9/2/x3,8 x5/1/x2
+SELECT x.c, count(*), group_concat(x.c) FROM u x WHERE x.a = 1 GROUP BY x.c: 
+SELECT group_concat(y.d), max(x.a) FROM u x JOIN v y ON x.d = y.b WHERE x.c IS NOT NULL AND x.c <> 0:  4.0/0
+SELECT x.a, x.c FROM v x WHERE x.a IS NOT NULL AND x.b IS NOT NULL ORDER BY x.a:  1/3 4/x0 7/x3 8/3 x4/x5
+SELECT group_concat(x.c), min(x.d) FROM v x WHERE x.c IS NULL AND ((x.b IS NULL OR x.d IN (SELECT b FROM t)) OR x.a IN (1,'x2')):  N/N
+SELECT group_concat(x.a), max(x.b) FROM v x:  8,7,1,x4,4/9
+SELECT y.d, x.b FROM v x JOIN u y ON x.d = y.d WHERE y.d = 3 AND x.b IN (SELECT a FROM v WHERE d > 3): 
+SELECT DISTINCT x.c, x.a, x.d FROM v x:  x5/x4/0 3/8/2 x3/7/6 x0/4/4 3/1/8 4/N/N 3/N/3 6/N/x3
+SELECT x.a, y.c, z.b, z.a FROM u x LEFT JOIN t y ON x.c = y.a JOIN t z ON y.b = z.d WHERE z.c <= 'x1' ORDER BY z.a, y.a LIMIT 6:  7/x6/N/N 2/6/x1/2 0/x1/x1/2 7/x6/3/3 2/6/9/x3 0/x1/9/x3
+SELECT DISTINCT x.c, x.c FROM u x WHERE x.b IS NOT NULL:  1/1 5/5 8/8
+SELECT x.d, x.d FROM u x WHERE x.a = 1 AND x.a IN (7,5) LIMIT 5: 
+== 28
+SELECT DISTINCT x.a FROM t x JOIN u y ON x.b = y.c WHERE ((x.a IS NOT NULL OR y.b BETWEEN 0 AND 4) OR y.a BETWEEN 3 AND 5) AND x.c IS NULL: 
+SELECT y.d, z.d, x.a FROM v x CROSS JOIN u y ON x.d < y.a AND y.a <> 2 CROSS JOIN u z ON x.a = z.d: 
+SELECT y.c FROM v x JOIN v y ON x.d = y.a AND y.b = 1 LEFT JOIN t z ON y.d = z.c AND z.b BETWEEN 2 AND 4 WHERE x.d > 9: 
+SELECT x.b, x.c, y.c, z.a FROM v x LEFT JOIN u y ON x.b = y.a LEFT JOIN t z ON x.b = z.d WHERE (z.b = 'x5' OR (z.c <= 'x6' OR z.d IN (8,'x3'))) AND x.a > 1 ORDER BY z.a, y.c:  x1/x6/x1/x2 x1/N/x1/x2
+SELECT DISTINCT x.d FROM u x JOIN v y ON x.a = y.b AND (y.c <> NULL OR y.c <= 'x1') JOIN t z ON x.d = z.b AND z.c <> 1 WHERE z.a IN (2):  5
+SELECT y.b, y.c, y.c FROM v x JOIN t y ON x.d = y.a LEFT JOIN v z ON x.d = z.d WHERE y.a = 0:  x1/1/1 x1/1/1 x3/0/0 x3/0/0 x4/5/5 x4/5/5 x1/1/1 x1/1/1 x3/0/0 x3/0/0 x4/5/5 x4/5/5
+SELECT x.d, count(*), group_concat(x.a) FROM u x LEFT JOIN t y ON x.c < y.a GROUP BY x.d:  1/20/1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2 2/2/9,9 4/11/x5,x5,x5,x5,x5,x5,x5,x5,x5,x5,x5 5/10/3,3,3,3,3,3,3,x1,x1,x1 7/10/8,8,8,8,8,8,8,8,8,8 9/9/N
+SELECT x.b, x.a, x.b FROM t x WHERE x.c = 1 AND x.d <> 1:  x1/0/x1
+SELECT y.b, count(*), group_concat(x.a) FROM t x JOIN v y ON x.b = y.b WHERE y.c IN (SELECT d FROM t) GROUP BY y.b:  2/1/x2 x1/2/0,x6
+SELECT DISTINCT x.a, x.a FROM u x WHERE x.d = 1 AND x.d BETWEEN 0 AND 8 LIMIT 3:  1/1 2/2
+SELECT x.a, x.c, x.c FROM u x WHERE x.d IN (SELECT a FROM u) AND x.d IN (SELECT a FROM u) ORDER BY x.c:  2/2/2 N/5/5 1/6/6 9/x2/x2
+SELECT y.a FROM u x JOIN v y ON x.b < y.d WHERE y.a = 'x0': 
+SELECT x.a, count(*), group_concat(x.d) FROM t x GROUP BY x.a:  N/2/7,x2 0/3/1,x6,8 1/1/5 2/3/5,7,3 3/1/2 5/1/8 7/1/9 8/1/2 9/2/7,6 x0/1/N x1/1/6 x2/1/x1 x6/2/1,8
+SELECT group_concat(y.b), min(y.a) FROM u x JOIN u y ON x.c = y.b AND y.c IS NULL:  N/N
+SELECT x.b, x.a FROM u x WHERE x.c IN (SELECT b FROM v):  1/x1 N/8 x0/1 2/9 7/2 x0/3 7/x5
+SELECT DISTINCT x.c FROM v x:  0 9 5 6 N x0 x2 2 x4 8 1 x6 x3
+SELECT x.c, x.a, x.d FROM t x LIMIT 6:  2/2/5 4/x0/N 5/0/1 7/2/7 1/0/x6 5/x1/6
+SELECT y.a, y.d FROM v x JOIN t y ON x.d = y.c WHERE y.a IN (SELECT d FROM u WHERE d > 3) ORDER BY x.a:  9/7 9/7 7/9 9/6 9/7 9/7 7/9 9/6 5/8 5/8
+SELECT x.d FROM v x ORDER BY x.d:  N N N 0 0 1 2 2 2 2 3 3 3 4 5 5 6 7 9 9 9 9 x0 x1 x1 x5 x5
+SELECT group_concat(y.b), min(y.a) FROM t x JOIN t y ON x.a < y.a:  x5,1,2,0,6,9,4,0,6,1,x1,1,2,4,x1,8,x5,5,1,2,0,3,6,9,4,0,6,1,x1,5,x5,1,2,0,6,9,4,0,6,1,x1,8,x5,5,1,2,0,3,6,9,4,0,6,1,x1,5,2,4,x1,4,x1,x5,1,2,4,0,6,1,x1,8,x5,5,1,2,0,6,9,4,0,6,1,x1,5,x5,1,2,0,9,4,0,6,1,x1,x5,1,2,0,4,0,6,1,x1,x5,1,2,4,6,1,x1,x5,1,2,4,x1,x5,1,2,4,x1,8,x5,5,1,2,0,3,6,9,4,0,6,1,x1,5,x5,1,2,0,6,9,4,0,6,1,x1/1
+SELECT x.a, x.b, x.a FROM v x WHERE x.d IS NOT NULL AND x.a IN (SELECT d FROM u WHERE c > 3): 
+SELECT x.b, x.c, y.b FROM u x LEFT JOIN u y ON x.b = y.b AND y.d IN (SELECT d FROM t) CROSS JOIN t z ON y.b = z.a WHERE x.d IS NULL AND x.c = 'x4': 
+SELECT z.c FROM u x JOIN v y LEFT JOIN v z ON y.b = z.c WHERE x.b = 'x1' AND x.c = 7: 
+SELECT DISTINCT x.c, x.a, x.b FROM u x WHERE x.a IN (8):  3/8/N
+SELECT x.c, y.c FROM u x JOIN v y JOIN t z ON y.b = z.a ORDER BY x.c DESC:  x2/x2 x2/0 x2/0 x2/9 x2/x2 x2/0 x2/0 x2/9 x2/x6 x2/N x2/6 x2/0 x2/9 x2/5 x2/6 x2/N x2/5 x2/x0 x2/2 x2/x4 x2/0 x2/2 x2/8 x2/1 x2/0 x2/8 x2/1 x2/0 x2/0 x2/9 x2/x4 x2/0 x2/x2 x2/0 x1/x2 x1/0 x1/0 x1/9 x1/x2 x1/0 x1/0 x1/9 x1/x6 x1/N x1/6 x1/0 x1/9 x1/5 x1/6 x1/N x1/5 x1/x0 x1/2 x1/x4 x1/0 x1/2 x1/8 x1 ... 272 b30bd10b0a5c0d1947214976c5558076
+SELECT x.b, x.d, x.d FROM v x WHERE x.b IN (2,2,8,0) AND x.d BETWEEN 4 AND 4 ORDER BY x.c DESC: 
+SELECT x.b FROM u x WHERE x.b IS NOT NULL AND x.c IS NOT NULL ORDER BY x.d LIMIT 1:  x0
+SELECT x.a FROM v x WHERE (x.a IS NULL OR x.a BETWEEN 4 AND 6):  N N 5 5 6 5 N
+SELECT DISTINCT x.c, x.d FROM t x:  2/5 4/N 5/1 7/7 1/x6 5/6 x3/x1 5/9 8/5 x0/2 4/7 0/8 9/1 N/x2 4/2 9/7 8/8 9/3
+SELECT group_concat(x.b), min(x.d) FROM v x WHERE x.b IN (SELECT c FROM u WHERE c > 3):  x2,x2,x1,x1,8,6,6,6/4
+SELECT z.a, x.d, y.a, x.b FROM u x JOIN t y ON x.a = y.a AND y.b = 8 LEFT JOIN u z ON y.b = z.b AND (z.d <= 7 OR z.d <> 3) WHERE x.b <> 'x4' AND y.b IN (1,4) ORDER BY x.b, y.b: 
+SELECT z.a, y.a FROM t x JOIN v y ON x.c = y.c JOIN v z ON y.a = z.b WHERE z.b IN (SELECT c FROM t WHERE b > 3) ORDER BY y.c: 
+SELECT x.c, x.a, y.a FROM u x LEFT JOIN u y ON x.a = y.b AND y.d IN (SELECT d FROM t WHERE d > 3) WHERE x.b IN (1,0,6,1) AND x.b IS NOT NULL:  x1/x1/N 5/N/N
+SELECT y.c, x.d, x.a FROM u x JOIN u y ON x.d = y.b WHERE y.a = 6 ORDER BY x.a, y.a: 
+SELECT z.c, z.b, y.a FROM t x LEFT JOIN v y ON x.b = y.a AND y.a > 'x3' JOIN v z ON x.a < z.a WHERE y.c IN (SELECT a FROM u WHERE a > 3) AND y.c BETWEEN 1 AND 8 ORDER BY y.a, x.d: 
+SELECT x.b FROM v x LEFT JOIN v y ON x.d < y.c WHERE y.a IN ('x0','x0',6,0):  x6 x6 x6 x6 x4 x4 x3 x3 x3 x3 x1 x1 9 9 9 9 8 8 7 7 6 6 6 6 3 3 2 2 2 2 1 1 1 1 1 1 1 1 1 1 0 0 0 0
+SELECT DISTINCT x.a, x.c FROM t x:  2/2 x0/4 0/5 2/7 0/1 x1/5 x2/x3 7/5 1/8 3/x0 N/4 5/0 x6/9 N/N 8/4 9/9 9/5 0/0 x6/8 2/9
+SELECT group_concat(x.c), min(y.b) FROM v x JOIN t y ON x.c < y.d WHERE y.c IS NULL AND x.b = 1:  5,6,5,x0/4
+SELECT x.a, x.b FROM u x JOIN t y ON x.b = y.a CROSS JOIN u z ON x.d = z.b WHERE y.a <= 8 AND x.c <> 9 ORDER BY x.d DESC:  9/2 9/2 9/2 2/7
+SELECT group_concat(x.d), min(x.c) FROM t x:  5,1,7,x6,6,x1,9,5,2,7,8,1,x2,2,7,6,8,8,3/0
+SELECT x.b, x.c, y.d, x.d FROM t x JOIN t y ON x.b = y.c WHERE y.d = 8 AND x.a = 7 ORDER BY x.d, y.d:  0/5/8/9 0/5/8/9
+SELECT x.d, z.a FROM u x JOIN t y ON x.c = y.b JOIN u z:  5/N 5/1 5/2 5/3 5/8 5/9 5/x1 5/x5 5/N 5/1 5/2 5/3 5/8 5/9 5/x1 5/x5 7/N 7/1 7/2 7/3 7/8 7/9 7/x1 7/x5 7/N 7/1 7/2 7/3 7/8 7/9 7/x1 7/x5 1/N 1/1 1/2 1/3 1/8 1/9 1/x1 1/x5 1/N 1/1 1/2 1/3 1/8 1/9 1/x1 1/x5 9/N 9/1 9/2 9/3 9/8 9/9 9/x1 9/x5 9/N 9/1 9/2 9/3 9/8 9/9 9/x1 9/x5 1/N 1/1 1/2 1/3 1/8 1/9 1/x1 1/x5 5/N 5/1 5/2 5/3 5/8 5/9 5/x1 5/x5 4/N 4/1 4/2 4/3 4/8 4/9 4/x1 4/x5
+SELECT y.a, z.b FROM u x JOIN t y ON x.a = y.c JOIN u z WHERE x.c IS NOT NULL AND y.d > 6 ORDER BY z.b, z.a:  x6/N 0/N 9/N x6/1 0/1 9/1 x6/2 0/2 9/2 x6/6 0/6 9/6 x6/7 0/7 9/7 x6/7 0/7 9/7 x6/x0 0/x0 9/x0 x6/x0 0/x0 9/x0
+SELECT z.c, count(*), group_concat(x.c) FROM t x JOIN v y LEFT JOIN u z ON x.c = z.d WHERE x.a = 'x0' AND y.c IS NULL GROUP BY z.c:  2/3/4.0,4.0,4.0
+SELECT x.d, x.b FROM t x:  5/8 N/x5 1/x4 7/5 x6/x1 6/1 x1/2 9/0 5/3 2/6 7/3 8/9 1/4 x2/4 2/0 7/6 6/1 8/x3 8/x1 3/5
+SELECT x.a, x.c FROM t x JOIN t y ON x.c = y.c CROSS JOIN t z ON x.d = z.b WHERE (z.c IN (SELECT d FROM u WHERE b > 3) OR z.b = 0):  x2/x3
+SELECT y.d, y.d, x.a FROM v x LEFT JOIN v y ON x.b < y.c AND (y.a IS NOT NULL OR y.c = 0) JOIN u z ON x.c = z.d:  x1/x1/x4 7/7/x4 N/N/x4 4/4/x4 6/6/x4 0/0/x4 x5/x5/x4 9/9/x4 2/2/x4 0/0/x4 2/2/x4 x1/x1/x4 1/1/x4 3/3/x4 3/3/x4 x1/x1/N 7/7/N N/N/N 4/4/N 6/6/N 0/0/N x5/x5/N 2/2/N 0/0/N 2/2/N x1/x1/N 1/1/N 3/3/N 3/3/N x1/x1/N 7/7/N N/N/N 4/4/N 6/6/N 0/0/N x5/x5/N 2/2/N 0/0/N 2/2/N x1/x1/N 1/1/N 3/3/N 3/3/N x1/x1/5  ... 125 88200c570354646892c4f7c7f84a50c4
+SELECT DISTINCT x.b, x.a FROM t x LEFT JOIN u y ON x.d = y.a WHERE (y.b IN (SELECT d FROM u WHERE d > 3) OR x.c <> 'x5') AND x.b IN (SELECT b FROM t WHERE d > 3):  x3/0 x1/0 x1/x6 9/5 8/2 6/3 6/9 5/2 4/x6 3/1 3/N 2/x2 1/x1 1/9 0/7 0/8
+SELECT x.d, count(*), group_concat(z.a) FROM v x JOIN u y ON x.b = y.b AND y.a = 1 JOIN v z WHERE ((x.a = 2 OR z.d <= 5) OR x.b <= 'x3') GROUP BY x.d: 
+SELECT y.a FROM t x JOIN u y ON x.c = y.d AND y.d = 0 JOIN v z ON x.c = z.b WHERE z.b = 1 ORDER BY x.d DESC: 
+SELECT z.a, y.d, z.c FROM u x JOIN u y ON x.b = y.d JOIN v z ON x.c = z.d WHERE z.b = NULL AND z.c = 9: 
+SELECT y.c, count(*), group_concat(y.c) FROM t x JOIN v y ON x.b = y.d GROUP BY y.c:  N/4/N 0/4/0,0,0,0 1/1/1 2/3/2,2,2 5/4/5,5,5,5 6/2/6,6 8/1/8 9/4/9,9,9,9 x0/1/x0 x2/2/x2,x2 x3/2/x3,x3 x4/6/x4,x4,x4,x4,x4,x4
+SELECT y.c, x.d, x.d FROM t x JOIN v y ON x.b = y.a AND y.a = 8 WHERE y.a IN (SELECT b FROM t WHERE c > 3) AND y.a IN (SELECT b FROM v WHERE b > 3) ORDER BY x.d, y.b LIMIT 6: 
+SELECT y.d, x.a FROM t x JOIN t y ON x.a = y.c JOIN v z ON y.b = z.b AND z.b IN ('x2') WHERE x.c > 8 ORDER BY x.a, z.a: 
+SELECT x.c, y.c, x.d FROM t x LEFT JOIN t y ON x.d = y.a AND y.c = 2 WHERE y.a = 'x6' AND y.d > 6: 
+SELECT y.c, y.b FROM u x JOIN u y WHERE x.b BETWEEN 3 AND 4: 
+SELECT y.a, x.a, y.a FROM v x JOIN u y ON x.c = y.a AND (y.b = 'x0' OR y.b IN (SELECT a FROM t WHERE a > 3)) WHERE y.b <= 1 ORDER BY x.c DESC: 
+SELECT y.d FROM u x JOIN t y ON x.c = y.d JOIN u z ON y.b = z.b WHERE z.a <= 1 AND y.c BETWEEN 1 AND 7: 
+SELECT y.b, x.c, x.b FROM t x JOIN v y ON x.a < y.c LIMIT 2:  0/2/8 1/2/8
+SELECT x.a FROM u x LEFT JOIN v y ON x.b < y.a:  1 1 1 1 2 2 2 2 9 9 9 9 x5 x5 x5 x5 3 3 3 3 x1 x1 x1 x1 8 N N N N
+== 31
+SELECT group_concat(x.a), min(x.b) FROM v x JOIN u y WHERE x.c <> 'x1' AND y.c = 7:  0,x3,8,x4,3,8,8,x1,4,x4,2,x3,4,1,x1,8,8,x1,5,0,x3,8,x4,3,8,8,x1,4,x4,2,x3,4,1,x1,8,8,x1,5,0,x3,8,x4,3,8,8,x1,4,x4,2,x3,4,1,x1,8,8,x1,5/0
+SELECT x.c, x.a FROM t x LEFT JOIN t y ON x.c = y.b WHERE y.b IS NOT NULL LIMIT 5:  0/7 0/x3 3/2 3/5 3/2
+SELECT x.b, count(*), group_concat(z.d) FROM v x JOIN t y ON x.b = y.a LEFT JOIN t z ON x.a = z.b GROUP BY x.b:  1/6/8,3,x3,7 2/2/N 5/3/8,x5 7/1/N 9/4/2,8,x5
+SELECT x.b, x.b, x.b FROM u x WHERE x.a IN (1,0) AND ((x.a IN ('x1',0) OR x.b <= 'x4') OR x.c = 'x1') ORDER BY x.b, x.c:  1/1/1 4/4/4 x0/x0/x0 x3/x3/x3 x4/x4/x4
+SELECT DISTINCT x.d, x.c, x.d FROM t x WHERE x.a IN (SELECT c FROM u WHERE c > 3) AND x.a = 8:  x5/x2/x5
+SELECT DISTINCT x.d FROM t x JOIN v y ON x.c = y.a WHERE y.c = 0: 
+SELECT x.b, x.a, x.b, x.c FROM u x WHERE x.b IN ('x1',0,2,2) ORDER BY x.c, x.d:  0/3/0/0 2/x5/2/1 2/6/2/1
+SELECT x.d, x.a, x.d FROM t x WHERE x.d = 6 ORDER BY x.a:  6/2/6
+SELECT y.a FROM t x JOIN t y ON x.c = y.d AND y.c = 2 WHERE y.c = 2 AND x.b = 8: 
+SELECT group_concat(y.b), min(x.c) FROM t x LEFT JOIN u y ON x.c = y.c:  8,x6,3,6,x5,6,x5,1,0,1,0,4,x3,6/0
+SELECT y.c, x.d, x.b FROM u x JOIN u y ON x.c = y.b JOIN t z WHERE z.a IS NOT NULL ORDER BY z.b:  8/9/7 8/9/7 8/9/7 8/9/7 8/9/7 8/9/7 8/9/7 8/9/7 8/9/7 8/9/7
+SELECT DISTINCT x.c, z.d FROM t x JOIN t y ON x.d = y.b JOIN u z ON x.c = z.c LIMIT 4:  7/x2 7/3 7/N 8/1
+SELECT y.c, z.b FROM u x JOIN u y ON x.a < y.a AND y.a IN (3,8) JOIN v z ON x.c = z.a AND z.b IN (2,NULL,3,4) ORDER BY x.b: 
+SELECT y.d, x.b FROM v x JOIN u y ON x.b = y.d WHERE y.b = 9 AND x.d IS NOT NULL: 
+SELECT group_concat(y.d), min(x.b) FROM u x JOIN u y WHERE x.d = 4:  5,x4,x2,8,3,9,8,8,4,5,8,x5,1,2,1,x2/x4
+SELECT group_concat(y.b), min(x.c) FROM v x CROSS JOIN u y ON x.c = y.d WHERE (y.c = 5 OR (y.d = 3 OR x.b = 8)) AND x.d <= 2:  x3,x3/3
+SELECT y.d, y.a, y.b FROM t x JOIN v y ON x.b = y.a AND (y.c = 1 OR y.b IS NOT NULL) JOIN t z ON y.b = z.a WHERE y.a BETWEEN 0 AND 4:  8/3/1 8/3/1 8/3/1 x6/4/1 4/2/9
+SELECT y.c FROM t x LEFT JOIN u y ON x.a < y.c WHERE (y.d BETWEEN 4 AND 7 OR y.d IS NOT NULL):  x5 7 7 x5 9 8 6 7 7 x5 9 8 6 7 7 x5 9 4 8 6 4 x5 2 7 7 x5 9 2 4 8 6 4 x5 9 8 7 7 x5 9 4 8 6 4 x5 x5 9
+SELECT group_concat(x.d), max(x.a) FROM v x JOIN t y ON x.a = y.b WHERE y.b IN (SELECT a FROM t WHERE c > 3):  x4,x4,2.0,2.0,3.0,3.0,x6,4.0,4.0,2.0,2.0,4.0,4.0/8
+SELECT DISTINCT y.d FROM v x LEFT JOIN v y ON x.b = y.d JOIN u z ON y.b = z.d WHERE x.b = 6: 
+SELECT x.c, y.a FROM v x JOIN v y JOIN v z ON x.c = z.a AND z.c <= 7 WHERE (y.b <= 0 OR z.c IN (SELECT b FROM u)) ORDER BY y.a, y.c:  0/N 8/N 8/N 3/N 3/N 3/N 8/N 8/N 2/N 4/N 4/N 8/N 8/N 8/N 8/N 5/N 5/N 0/0 8/0 8/0 3/0 3/0 3/0 8/0 8/0 2/0 4/0 4/0 8/0 8/0 8/0 8/0 5/0 5/0 0/1 8/1 8/1 3/1 3/1 3/1 8/1 8/1 2/1 4/1 4/1 8/1 8/1 8/1 8/1 5/1 5/1 0/2 8/2 8/2 3/2 3/2 3/2 8/2 8/2 2/2 4/2 4/2 8/2 8/2 8/2 8/2 5/2 5/2 0/3 8/3 8/3 3/3 3/3 3/3 8/3 ... 340 8daae8b27121312a735df22745b77134
+SELECT y.c, z.a, y.a FROM v x JOIN v y ON x.d = y.c JOIN u z ON x.d < z.c WHERE x.d IS NULL ORDER BY y.a, y.b: 
+SELECT x.d, y.a FROM t x LEFT JOIN t y ON x.a = y.d WHERE y.c IN (SELECT a FROM u) AND y.b <> 9 ORDER BY x.d DESC:  x5/N x5/7 9/5 8/x3 8/1 6/5
+SELECT x.a FROM u x WHERE x.d > 6 AND x.b IS NOT NULL:  1 1 1 2 3 3 6 7 x6
+SELECT group_concat(y.a), max(y.a) FROM v x JOIN t y ON x.a = y.b JOIN v z ON x.d = z.c WHERE x.a > 'x4':  N/N
+SELECT group_concat(x.c), min(x.c) FROM t x WHERE x.c <> 9 AND x.a > 2:  x2,8,3,7,0,0,8/0
+SELECT x.a FROM v x LEFT JOIN t y ON x.b = y.d JOIN v z:  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 x3 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 ... 420 7d191ff98d68c3036731b5b54a2852e3
+SELECT x.a, x.c FROM t x WHERE x.b = 1 AND x.a IS NULL ORDER BY x.b DESC: 
+SELECT x.b, x.b, x.c, x.c FROM v x WHERE x.d IN (SELECT c FROM t WHERE c > 3) ORDER BY x.c, x.a LIMIT 1:  9/9/1/1
+SELECT y.d, y.d FROM t x LEFT JOIN v y ON x.c = y.a JOIN v z:  N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 8/8 x6/x6 x6/x6 x6/x6 x6/x6 x6/x6 x6/x6 x6/x6 x6/x6 x6/x6 x6/x6 ... 400 867d73ec87e3a3888aa0d1049c7cfc59
+SELECT DISTINCT x.a, x.b FROM t x:  x4/x0 5/2 4/3 2/0 x3/4 1/x2 N/3 7/8 2/N 9/3 8/8
+SELECT x.a FROM v x JOIN t y ON x.d = y.c JOIN t z WHERE y.c IN (5,5,4,8) AND y.d IS NOT NULL:  2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 2 4 8 x1 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3
+SELECT x.a, y.b, x.c FROM u x JOIN v y ON x.c = y.c WHERE y.d <> 7 ORDER BY x.c, x.a:  1/1/0 3/1/0 6/1/1 6/3/1 6/9/1 7/1/1 7/3/1 7/9/1 x5/1/1 x5/3/1 x5/9/1 0/x1/2 4/x1/2 4/5/4 4/x0/4 x6/5/4 x6/x0/4 4/1/5 4/2/5 x3/9/6 x3/x0/6 x3/x0/6 x3/x5/6 x0/N/8 x0/5/8 x5/N/8 x5/5/8 2/7/x5
+SELECT DISTINCT x.b, x.b, x.c FROM t x WHERE ((x.b IS NULL OR x.d IN (SELECT c FROM t WHERE b > 3)) OR x.d <= 4) AND x.c = 5: 
+SELECT x.a, y.c, x.d FROM t x JOIN t y ON x.b = y.b ORDER BY x.a:  N/4/8 N/8/8 N/8/8 1/x0/7 2/3/6 4/4/3 4/8/3 4/8/3 5/3/2 7/0/8 7/x2/8 8/0/x5 8/x2/x5 9/4/x3 9/8/x3 9/8/x3 x3/0/7 x4/7/0
+SELECT x.a, x.d FROM v x WHERE x.d IN (SELECT b FROM u WHERE d > 3) AND x.a <= 9 ORDER BY x.a DESC:  8/x4 8/2 8/3 8/2 8/4 4/x6 4/4 3/8 2/4 0/1
+SELECT y.c, count(*), group_concat(x.b) FROM t x LEFT JOIN t y ON x.a = y.d WHERE x.c IS NULL AND y.d IN (SELECT c FROM t) GROUP BY y.c: 
+SELECT group_concat(z.c), max(x.a) FROM t x JOIN t y ON x.b = y.c JOIN u z ON x.d = z.d WHERE z.b <= 7:  0,0,0,0,1,1,1,1,1,1/8
+SELECT x.d, x.d, x.c FROM v x ORDER BY x.c, x.d:  0/0/0 2/2/1 4/4/1 6/6/1 x4/x4/2 0/0/3 1/1/3 4/4/3 3/3/4 5/5/4 3/3/5 8/8/5 4/4/6 4/4/6 x4/x4/6 x5/x5/6 2/2/8 9/9/8 x3/x3/x5 x6/x6/x6
+SELECT x.a FROM v x WHERE (x.c = 4 OR x.d BETWEEN 2 AND 4) LIMIT 2:  x3 x4
+SELECT x.d FROM v x JOIN u y ON x.d = y.a JOIN v z ON x.a = z.c WHERE y.b > 'x3' AND z.a <= 'x6':  4 4 4 4 4 4 4 4 4 4
+SELECT y.c, x.a, y.b FROM u x JOIN t y ON x.d = y.d CROSS JOIN v z ON y.d = z.c WHERE z.b IN (9,NULL,8) AND z.a <> 0:  8/1/3
+SELECT y.b FROM u x JOIN t y ON x.c = y.d JOIN u z ON x.d = z.b WHERE y.a = 5:  2 2 2
+SELECT x.d FROM u x ORDER BY x.b DESC:  5 N 5 4 3 N 8 8 9 N 1 x5 2 x2 x2 8 1 x4 8
+SELECT group_concat(x.b), max(x.c) FROM t x:  0,2,3,3,3,4,8,8,x0,x2/x2
+SELECT group_concat(y.d), max(z.b) FROM t x JOIN u y ON x.d = y.b JOIN u z:  3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 ... 1 a6acbb345e9711d95c3327e1707f8291
+SELECT z.d, count(*), group_concat(x.d) FROM t x JOIN v y ON x.d = y.b JOIN t z WHERE z.b = 1 AND x.c IN (8) GROUP BY z.d: 
+SELECT x.d, y.b, y.c, y.d FROM v x LEFT JOIN t y ON x.d = y.d WHERE x.a BETWEEN 1 AND 5 AND x.d <> 2 ORDER BY y.d, x.c:  4/N/N/N 4/N/N/N x6/N/N/N 6/0/3/6 8/3/4/8 8/8/0/8 x3/3/8/x3
+SELECT x.b FROM v x JOIN t y:  0 0 0 0 0 0 0 0 0 0 0 5 5 5 5 5 5 5 5 5 5 5 x1 x1 x1 x1 x1 x1 x1 x1 x1 x1 x1 2 2 2 2 2 2 2 2 2 2 2 1 1 1 1 1 1 1 1 1 1 1 5 5 5 5 5 5 5 5 5 5 5 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 x0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 N N N N N N N N N N N 9 9 9 9 9 9 9 9 9 9 9 x0 ... 220 317e094faf3b34aba3570cf7c25129bd
+SELECT y.b, y.a, y.c FROM v x LEFT JOIN u y ON x.d = y.d AND y.a = 1:  N/N/N N/N/N 1/1/0 x3/1/7 x0/1/N N/N/N x3/1/7 N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N 1/1/0 N/N/N N/N/N N/N/N N/N/N
+SELECT x.b, count(*), group_concat(x.c) FROM u x WHERE x.d <> 1 AND x.b BETWEEN 3 AND 9 GROUP BY x.b:  3/1/4 4/1/7 5/2/1,6 7/1/x5 8/1/9
+SELECT z.d, count(*), group_concat(y.a) FROM u x JOIN v y ON x.c = y.a LEFT JOIN u z ON y.a < z.a WHERE y.b IS NULL AND y.b > 8 GROUP BY z.d: 
+SELECT x.b, x.a, x.b, x.c FROM t x WHERE x.d = 'x5' AND x.d = 7 ORDER BY x.c, x.c LIMIT 5: 
+SELECT group_concat(z.d), min(y.a) FROM t x JOIN t y ON x.a = y.a CROSS JOIN t z ON y.a = z.c WHERE y.d <= 8 AND x.c = 9:  N/N
+SELECT DISTINCT x.b, x.a FROM v x JOIN v y:  0/0 5/x3 x1/8 2/x4 1/3 5/8 x0/8 x0/x1 1/N 1/4 N/x4 9/2 x0/x3 x0/4 7/1 x5/x1 3/8 9/8 9/x1 1/5
+SELECT DISTINCT y.b FROM v x JOIN u y ON x.c < y.b WHERE y.c = 'x3' LIMIT 5: 
+SELECT z.a, count(*), group_concat(y.a) FROM t x JOIN t y ON x.d < y.a LEFT JOIN u z ON x.b < z.c WHERE y.c IS NOT NULL AND x.c <> 4 GROUP BY z.a:  N/2/x4,x3 2/41/8,8,8,8,8,8,9,9,9,9,9,9,9,5,5,5,1,x4,x4,x4,x4,x4,x4,x4,x4,x3,x3,x3,x3,x3,x3,x3,7,7,7,7,2,4,4,4,2
+SELECT DISTINCT y.a FROM t x JOIN u y ON x.a = y.c AND y.a <> 9:  0 1 3 4 6 7 x0 x5 x6
+SELECT y.a FROM t x LEFT JOIN v y ON x.a = y.b JOIN t z ON x.b = z.a AND z.b IS NULL ORDER BY y.c:  x3 8
+SELECT x.d, count(*), group_concat(x.c) FROM t x JOIN u y ON x.d < y.d WHERE x.c IN ('x4',6,9) GROUP BY x.d:  9/4/9,9,9,9
+== 36
+SELECT x.d, y.a, x.c FROM t x JOIN t y ON x.c = y.d LEFT JOIN t z ON y.d = z.b WHERE z.a = 6: 
+SELECT x.a FROM u x JOIN t y ON x.b = y.a WHERE y.a <= 'x5' AND y.c = 6: 
+SELECT x.c, x.c FROM u x WHERE x.a <= 5 AND x.b <> 3 ORDER BY x.c, x.b:  1/1 5/5 7/7 x4/x4
+SELECT x.b, y.a FROM t x JOIN u y ON x.b = y.d AND ((y.c IN (2) OR y.b = 3) OR y.d = 3) WHERE (x.a = NULL OR y.c <> 2) LIMIT 4: 
+SELECT x.d, x.c, x.d, x.c FROM u x ORDER BY x.c, x.c:  7/0/7/0 1/1/1/1 4/2/4/2 6/2/6/2 7/3/7/3 9/5/9/5 2/5/2/5 1/6/1/6 3/7/3/7 5/x4/5/x4
+SELECT x.c FROM t x WHERE x.d = 9 AND x.a = NULL: 
+SELECT group_concat(y.c), min(x.d) FROM t x JOIN v y LEFT JOIN t z ON y.a = z.d AND z.c <> 6:  5,5,5,5,5,5,5,x5,x5,x5,x5,x5,x5,x5,x5,x5,x5,x5,x5,x5,x5,3,3,3,3,3,3,3,0,0,0,0,0,0,0,2,2,2,2,2,2,2,x2,x2,x2,x2,x2,x2,x2,2,2,2,2,2,2,2,x2,x2,x2,x2,x2,x2,x2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,7,7,7,7,7,7,7,2,2,2,2,2,2,2,2,2,2,2,2,2,2,7,7,7,7,7,7,7,x6,x6,x6,x6,x6,x6,x6,4,4,4,4,4,4,4,1,1,1,1,1,1,1,2,2,2,2,2,2,2,9,9,9,9,9,9,9,1,1,1,1,1,1,1/2
+SELECT x.d FROM t x WHERE x.b IS NOT NULL:  x1 2 9 x4 3 x4 9
+SELECT z.a, z.a, y.c FROM v x JOIN u y ON x.d < y.c JOIN t z ON y.c = z.b AND z.d IS NOT NULL ORDER BY y.c DESC:  3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 3/3/5 5/5/5 x0/x0/5 x2/x2/2 x2/x2/2 x2/x2/2 x2/x2/2
+SELECT x.c, z.d, y.c FROM v x JOIN u y ON x.d = y.b JOIN t z ON x.d = z.d WHERE z.a BETWEEN 1 AND 7 AND y.a IS NOT NULL: 
+SELECT x.c, count(*), group_concat(x.d) FROM u x WHERE x.b IS NULL GROUP BY x.c: 
+SELECT DISTINCT z.a FROM v x JOIN t y LEFT JOIN t z ON y.b = z.a WHERE x.d > 4:  5 x2 9 8 N
+SELECT x.b, x.c, x.c FROM u x WHERE x.d = 9:  5/5/5
+SELECT z.d, z.d FROM v x JOIN u y LEFT JOIN t z ON y.b = z.c WHERE x.a = 6 ORDER BY z.d, z.a:  N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N N/N 9/9 9/9 x4/x4 x4/x4 x4/x4 x4/x4
+SELECT y.b, x.d FROM u x JOIN t y ON x.c = y.a ORDER BY x.c:  5/7 5/9 5/2 x2/1
+SELECT x.d FROM u x WHERE x.a = 2 ORDER BY x.b DESC:  3
+SELECT x.d, z.b, y.b FROM t x JOIN u y LEFT JOIN t z ON y.a = z.a WHERE x.c <> 'x6' LIMIT 2:  2/N/5 2/N/6
+SELECT x.a, count(*), group_concat(y.c) FROM u x JOIN t y WHERE y.b IS NULL AND x.a BETWEEN 0 AND 5 GROUP BY x.a: 
+SELECT z.d, x.c FROM u x JOIN v y ON x.c = y.b AND y.d = 8 JOIN v z ON x.d = z.d LIMIT 3: 
+SELECT x.a, x.c FROM t x WHERE x.c = 'x6' AND x.d > 7: 
+SELECT x.a FROM u x WHERE x.c IS NULL AND x.c = 7: 
+SELECT DISTINCT x.a, x.d FROM v x:  1/N 3/N 7/0 7/1 1/2 6/2 7/3 7/4 8/4 6/5 2/7 3/7 x1/7 8/8 2/9 9/9 1/x1 x2/x4 8/x6 x1/x6
+SELECT y.b, x.b, y.b, x.b FROM t x LEFT JOIN v y ON x.b = y.b WHERE y.c = 'x6' AND y.a > 5 ORDER BY x.b, y.c: 
+SELECT x.c, x.a FROM v x:  5/1 x5/9 3/7 0/x1 2/x2 x2/7 2/3 x2/6 2/8 3/2 7/2 2/x1 2/8 7/7 x6/3 4/1 1/1 2/8 9/7 1/6
+SELECT x.d, x.d FROM u x JOIN v y JOIN v z ON y.d = z.c AND z.b BETWEEN 1 AND 8:  9/9 4/4 7/7 6/6 1/1 7/7 3/3 1/1 2/2 5/5 9/9 4/4 7/7 6/6 1/1 7/7 3/3 1/1 2/2 5/5 9/9 4/4 7/7 6/6 1/1 7/7 3/3 1/1 2/2 5/5 9/9 4/4 7/7 6/6 1/1 7/7 3/3 1/1 2/2 5/5 9/9 4/4 7/7 6/6 1/1 7/7 3/3 1/1 2/2 5/5 9/9 4/4 7/7 6/6 1/1 7/7 3/3 1/1 2/2 5/5 9/9 4/4 7/7 6/6 1/1 7/7 3/3 1/1 2/2 5/5 9/9 4/4 7/7 6/6 1/1 ... 170 90305a6b3f1df2b388383361fc7e3aa0
+SELECT x.d, y.a FROM v x JOIN v y ORDER BY y.a, x.c:  7/1 7/1 7/1 N/1 2/1 N/1 2/1 N/1 2/1 x4/1 N/1 8/1 x6/1 x6/1 4/1 x4/1 N/1 8/1 x6/1 x6/1 4/1 x4/1 N/1 8/1 x6/1 x6/1 4/1 0/1 9/1 0/1 9/1 0/1 9/1 2/1 2/1 2/1 x1/1 x1/1 x1/1 7/1 3/1 7/1 3/1 7/1 3/1 1/1 1/1 1/1 4/1 5/1 4/1 5/1 4/1 5/1 9/1 9/1 9/1 7/1 7/1 7/1 7/2 7/2 N/2 2/2 N/2 2/2 x4/2 N/2 8/2 x6/2 x6/2  ... 400 629ce925c0a214c8bf287e8ad7307f99
+SELECT x.a, x.a FROM u x:  x1/x1 7/7 6/6 6/6 9/9 8/8 2/2 3/3 1/1 0/0
+SELECT x.a FROM v x CROSS JOIN u y JOIN v z ON x.c = z.d LIMIT 6:  1 1 1 1 1 1
+SELECT y.a, x.b FROM v x LEFT JOIN t y ON x.a = y.b LEFT JOIN t z ON y.c = z.d AND z.a IS NOT NULL WHERE x.a IN (0,NULL): 
+SELECT y.c, x.b FROM u x JOIN u y ON x.b = y.b WHERE x.b = 1 AND x.c IN (SELECT a FROM v): 
+SELECT y.d, y.d, y.d, x.a FROM v x JOIN v y ON x.d = y.c WHERE y.d <= 'x1' ORDER BY x.a, y.c:  4/4/4/1 8/8/8/1 3/3/3/2 7/7/7/2 1/1/1/2 3/3/3/3 7/7/7/3 4/4/4/6 8/8/8/6 x1/x1/x1/6 7/7/7/7 2/2/2/7 0/0/0/7 9/9/9/7 2/2/2/7 2/2/2/8 7/7/7/8 1/1/1/9 3/3/3/x1 7/7/7/x1 7/7/7/x1
+SELECT x.d, count(*), group_concat(x.d) FROM u x WHERE x.c = 2 AND x.b BETWEEN 1 AND 9 GROUP BY x.d:  4/1/4 6/1/6
+SELECT x.d, x.c FROM v x WHERE x.b > 1 AND x.d IS NOT NULL:  9/3 7/x6 3/7 4/x2 2/4 5/x2 x6/2 7/0 8/2 0/3 9/x5 x6/2 7/7
+SELECT DISTINCT y.b, y.a FROM t x JOIN v y WHERE y.b > 4:  5/1 6/1 x3/2 x4/3 5/6 x0/7 9/8 x0/8 x0/9 5/x1 6/x1
+SELECT group_concat(x.b), min(x.d) FROM v x JOIN t y:  0.0,0.0,1.0,1.0,1.0,2.0,3.0,4.0,4.0,5.0,5.0,5.0,6.0,6.0,9.0,x0,x0,x0,x3,x4,0.0,0.0,1.0,1.0,1.0,2.0,3.0,4.0,4.0,5.0,5.0,5.0,6.0,6.0,9.0,x0,x0,x0,x3,x4,0.0,0.0,1.0,1.0,1.0,2.0,3.0,4.0,4.0,5.0,5.0,5.0,6.0,6.0,9.0,x0,x0,x0,x3,x4,0.0,0.0,1.0,1.0,1.0,2.0,3.0,4.0,4.0,5.0,5.0,5.0,6.0,6.0,9.0,x0,x0,x0,x3,x4 ... 1 388dc449aebab9032d837c5ec089aa03
+SELECT group_concat(x.d), min(y.d) FROM v x JOIN u y ON x.b = y.c AND y.b IS NULL JOIN t z ON y.d = z.a WHERE z.c = 0:  N/N
+SELECT x.b, x.c FROM v x WHERE x.d = 4 AND x.b = 'x1': 
+SELECT x.a FROM u x LIMIT 4:  x1 7 6 6
+SELECT x.c, x.d FROM u x LEFT JOIN v y ON x.b = y.b WHERE x.d <> 3 ORDER BY x.c DESC:  x4/5 6/1 5/9 5/9 5/9 5/2 5/2 3/7 3/7 2/4 2/4 2/6 2/6 2/6 1/1 1/1 0/7
+SELECT DISTINCT x.c, x.b FROM v x WHERE x.d IS NOT NULL AND x.d <= 8 LIMIT 2:  3/x0 9/0
+SELECT y.a, x.d FROM u x JOIN v y ON x.b = y.b AND (y.a BETWEEN 0 AND 8 OR y.a <> 'x6') JOIN u z ON y.b = z.b AND z.a <> NULL WHERE x.c <= 0 AND y.c <> 4 LIMIT 2: 
+SELECT x.a, count(*), group_concat(x.b) FROM t x WHERE x.c <= 8 GROUP BY x.a:  x0/1/5 x2/1/2
+SELECT x.d, x.b FROM v x JOIN u y ON x.b = y.c:  2/5 5/5 x6/5 9/2 1/0 2/0 9/2 N/6 7/6 7/3 4/1 x1/1 x4/1 2/5 5/5 x6/5 N/x4
+SELECT x.d, count(*), group_concat(y.a) FROM t x JOIN v y WHERE y.c = 'x4' AND (x.c = 6 OR y.c BETWEEN 4 AND 4) GROUP BY x.d: 
+SELECT DISTINCT x.d, y.d FROM v x JOIN u y ON x.d = y.d WHERE y.d BETWEEN 1 AND 5:  1/1 2/2 3/3 4/4 5/5
+SELECT x.c, x.d, x.c FROM v x LEFT JOIN t y ON x.c = y.a WHERE y.c = 6 AND y.a <> 1: 
+SELECT x.c, x.d FROM t x:  x5/2 2/9 x5/x4 x3/9 x2/x1 x3/3 6/x4
+SELECT x.d, count(*), group_concat(y.d) FROM t x JOIN v y ON x.d = y.d WHERE x.a IN (SELECT b FROM u) AND (x.c BETWEEN 1 AND 5 OR y.d <> 2) GROUP BY x.d: 
+SELECT x.b, count(*), group_concat(y.b) FROM t x JOIN t y ON x.d = y.d LEFT JOIN t z ON x.b < z.d WHERE x.d IN (SELECT c FROM v) GROUP BY x.b:  2/12/2,2,2,2,2,2,x2,x2,x2,x2,x2,x2 5/5/5,5,5,5,5 8/5/8,8,8,8,8 x2/4/2,2,x2,x2
+SELECT x.b, y.c, x.d, y.c FROM u x JOIN u y ON x.b < y.b WHERE x.d = 0 ORDER BY y.c, x.a: 
+SELECT z.b, z.d FROM v x JOIN u y LEFT JOIN v z ON x.a < z.b WHERE z.a IS NULL AND z.c > NULL ORDER BY y.c DESC: 
+SELECT y.b, x.c, x.d FROM t x JOIN t y ON x.d = y.b WHERE y.d <= 3 ORDER BY y.a: 
+SELECT DISTINCT y.a, y.a, x.d FROM v x JOIN u y ON x.a < y.b WHERE x.c IS NOT NULL LIMIT 3:  x1/x1/x1 x1/x1/2 x1/x1/N
+SELECT group_concat(x.b), max(x.a) FROM v x WHERE x.a IS NOT NULL:  1.0,5.0,6.0,2.0,x3,3.0,x4,0.0,5.0,0.0,4.0,4.0,x0,1.0,9.0,x0,x0,5.0,6.0,1.0/x2
+SELECT x.a FROM u x WHERE x.c = 8 AND x.b IN (SELECT b FROM t): 
+SELECT group_concat(x.d), max(x.d) FROM t x:  x1,2.0,9.0,x4,3.0,x4,9.0/x4
+SELECT z.d, count(*), group_concat(x.d) FROM u x JOIN t y JOIN t z WHERE x.c = 'x5' AND x.c > 6 GROUP BY z.d: 
+SELECT x.d, x.b FROM t x WHERE x.d IS NULL AND x.d = 'x0' ORDER BY x.c: 
+SELECT x.b, x.c, y.d, y.d FROM t x LEFT JOIN v y ON x.b = y.d ORDER BY y.d, y.b LIMIT 1:  x2/x3/N/N
+SELECT y.d FROM v x JOIN v y ON x.d < y.a CROSS JOIN u z ON x.b = z.b WHERE z.a IS NOT NULL AND z.c IS NULL: 
+== 44
+SELECT DISTINCT y.d FROM u x LEFT JOIN v y ON x.d = y.b WHERE x.a = 2:  N 3
+SELECT x.c, x.a, x.b FROM u x WHERE x.a <= 1 AND x.c IS NULL: 
+SELECT x.d, z.b, z.b FROM u x JOIN t y ON x.a = y.a AND (y.d <= 5 OR y.a = 'x5') JOIN u z ON x.d < z.c WHERE z.a IS NOT NULL:  8/7/7 8/6/6 8/3/3 8/6/6 8/2/2 8/3/3 8/7/7 8/4/4 8/7/7 8/7/7 8/6/6 8/3/3 8/6/6 8/2/2 8/3/3 8/7/7 8/4/4 8/7/7 8/7/7 8/6/6 8/3/3 8/6/6 8/2/2 8/3/3 8/7/7 8/4/4 8/7/7
+SELECT y.d, y.a FROM v x JOIN u y JOIN t z WHERE y.b = 'x5' AND y.a IN (6): 
+SELECT x.c FROM t x WHERE x.a = NULL AND x.c <= 6: 
+SELECT DISTINCT x.b, y.b, y.b FROM v x JOIN u y ON x.b = y.a WHERE y.a IN (SELECT c FROM v WHERE c > 3): 
+SELECT x.d FROM t x JOIN t y ON x.b = y.a WHERE y.a IN (SELECT c FROM u WHERE b > 3) AND x.a IS NULL: 
+SELECT x.b, y.c FROM u x JOIN v y ON x.d = y.b AND y.c > 5 WHERE (y.b = 3 OR (x.c = 4 OR x.b = 0)) AND x.a IN (SELECT c FROM u):  0/7
+SELECT DISTINCT x.b, y.d, y.a FROM u x LEFT JOIN u y ON x.b < y.b WHERE y.b = 2:  1/8/2 1/4/x0 1/8/x3 0/8/2 0/4/x0 0/8/x3
+SELECT DISTINCT x.c, y.b FROM u x JOIN t y ON x.b < y.a WHERE y.d IS NULL: 
+SELECT DISTINCT y.c, x.c FROM u x JOIN u y ON x.d = y.a LIMIT 5:  9/7 x6/7 8/x5 9/x5 8/9
+SELECT x.d, x.b, x.b FROM t x:  4/N/N 3/x4/x4 1/5/5 x5/4/4 8/2/2 6/8/8 5/x4/x4
+SELECT x.d, y.d FROM t x LEFT JOIN u y ON x.b = y.d JOIN t z ON x.a = z.a WHERE y.c > 'x5' LIMIT 1: 
+SELECT x.a FROM t x WHERE x.c <= 1 AND x.a IS NOT NULL ORDER BY x.d LIMIT 1: 
+SELECT x.d FROM v x WHERE x.b BETWEEN 0 AND 6:  0 3 7
+SELECT x.c, count(*), group_concat(x.b) FROM v x WHERE (x.b = 7 OR x.c <> 0) GROUP BY x.c:  7/1/0 x2/1/2 x4/1/x0
+SELECT x.b, x.c, x.a FROM v x ORDER BY x.a, x.a:  x3/0/1 0/7/2 x0/x4/3 6/0/4 2/x2/7
+SELECT group_concat(y.d), min(x.c) FROM u x LEFT JOIN v y ON x.a = y.d:  7,7/1
+SELECT x.b, x.d, x.b FROM v x WHERE x.d = 5 AND x.d <= 'x1' LIMIT 6: 
+SELECT z.c, count(*), group_concat(x.a) FROM v x JOIN t y ON x.d = y.d JOIN u z ON x.d < z.c WHERE y.c IN (SELECT a FROM v WHERE a > 3) GROUP BY z.c: 
+SELECT group_concat(x.b), min(y.b) FROM u x JOIN t y ON x.b = y.a JOIN v z ON x.c = z.c WHERE ((x.d <> NULL OR x.a = 'x6') OR z.c BETWEEN 2 AND 4):  N/N
+SELECT x.d, x.c, x.d FROM u x:  8/7/8 7/x5/7 x1/9/x1 N/N/N 3/x6/3 8/5/8 2/x4/2 1/4/1 4/x4/4 8/9/8 8/6/8 x2/8/x2 9/N/9 8/4/8 N/x3/N 2/9/2 0/8/0 0/2/0 1/9/1 0/1/0
+SELECT y.b, z.c FROM v x LEFT JOIN v y ON x.c = y.a JOIN u z WHERE z.c IN (SELECT d FROM v WHERE b > 3):  2/7 N/7 N/7 N/7 N/7
+SELECT DISTINCT y.b FROM t x JOIN u y ON x.a = y.b:  1 0 8
+SELECT x.c FROM u x WHERE (x.d <= 5 OR x.a BETWEEN 2 AND 4):  x6 x4 4 x4 6 N 9 8 2 9 1
+SELECT DISTINCT x.c FROM t x WHERE x.c <= 8:  8 3 7
+SELECT x.c, x.c, x.a FROM u x JOIN v y ON x.a = y.b:  x5/x5/x0 x4/x4/6 4/4/6 x4/x4/x0 6/6/2 N/N/2 4/4/x3 x3/x3/6 9/9/2
+SELECT z.b FROM v x JOIN v y ON x.b < y.a AND y.d <= 8 LEFT JOIN t z ON y.a < z.d:  N x4 4 2 8 x4 4 2 8 x4 4 2 8 x4 N x4 4 2 8 x4 4 2 4 2 4 2
+SELECT x.a, x.c, y.d FROM v x JOIN u y ON x.d = y.c WHERE y.a IN (SELECT b FROM u):  4/0/8
+SELECT x.c, count(*), group_concat(y.d) FROM t x JOIN v y ON x.a = y.d WHERE x.d = 'x1' GROUP BY x.c: 
+SELECT x.a, x.d, x.d FROM v x WHERE x.a IN (SELECT d FROM u) AND (x.a IN (6,1,4) OR x.a IS NULL):  4/7/7 1/0/0
+SELECT y.d, count(*), group_concat(y.a) FROM u x JOIN u y ON x.b = y.c WHERE (x.c > 5 OR (y.b <> 7 OR x.b IS NULL)) AND x.c BETWEEN 1 AND 9 GROUP BY y.d:  0/4/x6,9.0,9.0,x1 1/1/6.0 2/1/2.0 8/5/2.0,2.0,7.0,x3,1.0 x1/1/8.0 x2/1/7.0
+SELECT y.a, y.a FROM u x JOIN u y ON x.c = y.d WHERE x.b IS NULL ORDER BY y.a, y.d LIMIT 5: 
+SELECT group_concat(x.a), min(x.b) FROM v x LEFT JOIN v y ON x.b = y.b JOIN v z ON x.d = z.c AND z.c <> 4 WHERE z.c > 8 AND y.d = 4:  N/N
+SELECT x.d, count(*), group_concat(x.c) FROM u x WHERE x.c = 5 GROUP BY x.d:  8/1/5
+SELECT x.b FROM u x WHERE x.c > 8:  7 6 3 6 2 3 7 4 7
+SELECT y.a, count(*), group_concat(y.b) FROM v x JOIN v y ON x.a = y.c GROUP BY y.a:  2/1/0
+SELECT x.a, x.d, x.c FROM t x ORDER BY x.c:  0/1/3 1/x5/3 x5/6/7 8/8/8 1/5/x0 x3/4/x2 1/3/x4
+SELECT x.a, x.d, x.d FROM v x LIMIT 3:  2/0/0 4/7/7 3/N/N
+SELECT y.d, x.b, y.c FROM t x JOIN v y ON x.d = y.b ORDER BY x.b:  7/8/0
+SELECT x.c, count(*), group_concat(x.b) FROM u x JOIN u y ON x.c = y.a GROUP BY x.c:  1/1/8 2/3/0,0,0 5/1/9 6/3/2,2,2 7/2/6,6 8/4/0,0,3,3 9/4/6,3,4,7 x3/1/7 x6/1/3
+SELECT x.d, x.b FROM u x WHERE x.b BETWEEN 1 AND 9 AND x.a <> 7:  8/6 7/7 x1/6 N/3 3/3 8/9 2/6 1/1 4/2 8/2 8/2 N/7 2/4 0/3 1/7 0/8
+SELECT x.a, x.a, x.a FROM v x JOIN t y ON x.a = y.c WHERE x.a <= 8 AND y.a > 2:  7/7/7
+SELECT y.b, z.b, z.b FROM v x JOIN u y JOIN v z ON x.c = z.a WHERE y.d IS NULL AND z.c <> 0:  3/2/2 7/2/2
+SELECT group_concat(x.a), min(x.a) FROM u x WHERE (x.b <> 9 OR x.d IS NOT NULL):  1.0,x0,8.0,5.0,8.0,x2,6.0,6.0,x0,7.0,2.0,7.0,2.0,x3,6.0,2.0,x1,9.0,x1,x6/1
+SELECT DISTINCT x.d FROM t x WHERE (x.c = 7 OR x.a IS NOT NULL) LIMIT 4:  1 3 4 5
+SELECT group_concat(z.b), min(x.a) FROM v x JOIN u y JOIN v z ON x.b = z.c:  6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3/2
+SELECT z.d, y.c, z.a FROM v x JOIN u y ON x.b = y.a JOIN u z WHERE x.d <> 9 AND y.c = 6 LIMIT 2:  8/6/1 7/6/x0
+SELECT y.c, x.a, z.b FROM u x LEFT JOIN v y ON x.a = y.c LEFT JOIN v z ON y.b < z.a WHERE y.d IS NOT NULL AND z.b <= 2 ORDER BY x.d DESC:  7/7/0 7/7/2 7/7/0 7/7/2 x2/x2/2
+SELECT y.a, y.a, x.d FROM u x JOIN t y ON x.c = y.b JOIN v z ON x.d = z.b WHERE x.d IN (SELECT c FROM v) AND y.d <> 3:  x5/x5/0 8/8/0
+SELECT group_concat(x.b), max(y.d) FROM u x LEFT JOIN t y ON x.a = y.a JOIN t z ON x.a = z.b WHERE x.c IS NOT NULL:  3,6,2,4/8
+SELECT x.b, x.b, x.b FROM v x JOIN u y ON x.d = y.a WHERE x.a = 6: 
+SELECT x.d, y.d FROM t x JOIN u y ON x.a = y.c ORDER BY y.d, y.c:  4/N x5/0 3/0 5/0 8/0 6/7 8/x2
+SELECT x.a FROM u x ORDER BY x.a DESC:  x6 x3 x2 x1 x1 x0 x0 9 8 8 7 7 6 6 6 5 2 2 2 1
+SELECT group_concat(x.d), max(x.b) FROM v x WHERE (x.d IS NULL OR x.b = 8):  N/x0
+SELECT group_concat(x.b), min(x.c) FROM u x LEFT JOIN u y ON x.a = y.d WHERE y.b = 1:  6/7
+SELECT y.d, z.d FROM t x LEFT JOIN u y ON x.a = y.d AND y.b BETWEEN 2 AND 6 JOIN v z ON y.c = z.b:  8/7
+SELECT group_concat(y.a), max(x.d) FROM v x LEFT JOIN v y ON x.b = y.c JOIN u z ON y.c = z.b WHERE y.a IS NULL AND z.d BETWEEN 1 AND 6:  N/N
+SELECT x.d, x.b, x.a FROM t x WHERE x.b = 1 ORDER BY x.c: 
+SELECT x.d FROM u x WHERE x.b = 1:  1
+== 59
+SELECT x.a, count(*), group_concat(x.b) FROM t x LEFT JOIN u y ON x.d = y.d CROSS JOIN v z ON y.b = z.a GROUP BY x.a: 
+SELECT x.b, count(*), group_concat(x.d) FROM t x WHERE x.d <> 4 GROUP BY x.b:  0/1/1 3/1/x3 5/2/5,7 x1/1/x0 x4/1/2 x6/1/x4
+SELECT y.c, count(*), group_concat(y.b) FROM v x JOIN t y ON x.a = y.c WHERE y.c <> 'x0' AND x.c > 3 GROUP BY y.c:  4/2/9,5 8/1/5
+SELECT y.a, count(*), group_concat(y.b) FROM v x LEFT JOIN v y ON x.d = y.b JOIN t z WHERE y.b = 'x3' AND z.a IS NOT NULL GROUP BY y.a:  1/9/x3,x3,x3,x3,x3,x3,x3,x3,x3
+SELECT z.d FROM u x LEFT JOIN u y ON x.a = y.d JOIN t z ON y.b < z.c WHERE z.b > 5 AND x.c IN (8,'x4') LIMIT 6: 
+SELECT y.d, count(*), group_concat(z.c) FROM t x JOIN u y ON x.b = y.b JOIN u z ON x.a = z.c WHERE x.c IS NOT NULL AND x.b = 8 GROUP BY y.d: 
+SELECT x.b, x.a FROM t x WHERE x.c IS NOT NULL AND x.c IS NOT NULL LIMIT 4:  9/2 5/8 0/3 5/x4
+SELECT x.a, z.d, y.d FROM u x JOIN u y ON x.b = y.c JOIN t z ON x.c = z.b WHERE y.d IN (9,'x5','x1') AND z.b = 3 ORDER BY y.d, z.b: 
+SELECT x.c, y.a, y.c FROM u x LEFT JOIN t y ON x.a = y.a WHERE x.a <= 'x4' AND x.a IS NULL: 
+SELECT DISTINCT x.a, y.b FROM v x JOIN u y WHERE x.c > 2: 
+SELECT x.b FROM u x WHERE x.a = 9 AND x.b = 'x6' LIMIT 1: 
+SELECT x.a, x.d, x.b FROM v x WHERE x.d BETWEEN 4 AND 5 AND (x.d > 5 OR x.a > 9) ORDER BY x.b, x.a: 
+SELECT x.d, x.d, x.a FROM t x WHERE x.a > 7 ORDER BY x.a, x.b:  5/5/8 x3/x3/x1 7/7/x4 x0/x0/x4
+SELECT y.b, z.c, y.c FROM t x JOIN u y ON x.b = y.a JOIN u z: 
+SELECT x.b, x.c FROM v x LIMIT 1:  5/0
+SELECT DISTINCT x.a, x.d, x.b FROM u x WHERE x.a IN (SELECT c FROM u): 
+SELECT x.b, x.c, x.d FROM u x WHERE x.b IS NULL: 
+SELECT z.d, x.a FROM u x LEFT JOIN u y ON x.b = y.a JOIN u z ON y.b = z.d WHERE z.b = 4: 
+SELECT x.d, x.b, x.d FROM t x ORDER BY x.c:  x4/x6/x4 x3/3/x3 2/x4/2 N/9/N 7/5/7 N/0/N 1/0/1 x0/x1/x0 5/5/5
+SELECT group_concat(y.a), max(y.a) FROM v x CROSS JOIN t y ON x.c = y.d LEFT JOIN u z ON x.b = z.a AND z.c = 9 WHERE (x.b BETWEEN 4 AND 4 OR z.c IS NOT NULL) AND z.a = 9:  N/N
+SELECT y.a, y.c, x.b FROM v x JOIN t y ON x.b = y.c LEFT JOIN t z ON x.a = z.a WHERE x.d <= 0: 
+SELECT DISTINCT y.b FROM v x JOIN v y ON x.c = y.d LEFT JOIN v z ON x.a = z.a WHERE y.a > 'x2': 
+SELECT DISTINCT y.a FROM v x LEFT JOIN v y ON x.b < y.a LEFT JOIN u z ON y.a = z.b:  5 8 2 9 4 N
+SELECT DISTINCT x.b, y.c, x.a FROM u x JOIN v y ON x.b = y.b WHERE y.b BETWEEN 1 AND 8 AND y.d = 3 LIMIT 4: 
+SELECT x.d, count(*), group_concat(y.a) FROM v x LEFT JOIN t y ON x.c < y.c AND y.c > 7 GROUP BY x.d:  1/1/8 3/1/N 5/1/8 6/1/8 x0/1/8 x3/1/N x5/1/N x6/1/N
+SELECT DISTINCT z.c, z.c FROM v x LEFT JOIN t y ON x.b < y.d LEFT JOIN u z ON y.d = z.c:  N/N
+SELECT DISTINCT x.c, x.d FROM t x LIMIT 2:  4/N 8/5
+SELECT z.a, y.c FROM v x CROSS JOIN v y ON x.b < y.d JOIN t z ON x.d < z.b WHERE y.d = NULL AND z.a BETWEEN 0 AND 4 ORDER BY x.d DESC LIMIT 5: 
+SELECT x.d, x.c FROM v x JOIN v y ON x.b = y.b AND (y.a IS NULL OR y.b BETWEEN 1 AND 7) WHERE y.d = 8 LIMIT 5: 
+SELECT x.b, count(*), group_concat(x.d) FROM v x GROUP BY x.b:  1/1/x6 2/1/x0 4/1/x5 5/1/1 7/1/5 8/1/3 9/1/x3 x3/1/6
+SELECT x.a FROM t x WHERE x.b = 9:  2
+SELECT x.a, x.c, x.b FROM u x: 
+SELECT y.c, y.b, x.b FROM v x LEFT JOIN v y ON x.b = y.b ORDER BY x.b, y.d:  x1/1/1 4/2/2 9/4/4 0/5/5 2/7/7 x5/8/8 8/9/9 1/x3/x3
+SELECT y.a, y.b, x.c FROM u x LEFT JOIN t y ON x.a = y.a WHERE x.b > 6 AND (x.c <= 7 OR y.d IS NULL): 
+SELECT group_concat(y.d), min(x.a) FROM u x JOIN t y WHERE x.b = 2 AND x.a IS NULL:  N/N
+SELECT x.c, x.d, x.a, y.a FROM v x JOIN t y ON x.d = y.d WHERE y.d = 4 ORDER BY y.a, x.c: 
+SELECT x.c, y.d FROM t x JOIN v y ON x.b = y.b JOIN v z ON x.b = z.a ORDER BY y.d, y.d:  8/1 4/1 4/x3
+SELECT DISTINCT x.b, x.a FROM t x WHERE x.d IS NOT NULL:  5/8 0/3 5/x4 x6/0 3/x1 x4/1 x1/x4
+SELECT y.b, x.a, y.b FROM t x CROSS JOIN t y ON x.a = y.a WHERE y.a IN (SELECT b FROM u) AND (x.c IN (1,2) OR y.a > 'x2'): 
+SELECT x.b, x.a FROM t x WHERE x.b IS NULL: 
+SELECT DISTINCT x.b, y.c, y.c FROM u x JOIN u y ON x.a = y.a JOIN v z ON y.c = z.c WHERE y.c IS NULL: 
+SELECT DISTINCT y.a FROM t x CROSS JOIN t y ON x.c = y.a JOIN t z WHERE x.d BETWEEN 2 AND 8:  1 8 4
+SELECT y.c, x.a, y.c FROM t x LEFT JOIN t y ON x.c = y.b AND y.a IN (3,0,0) JOIN t z ORDER BY y.c, z.b:  N/2/N N/2/N N/8/N N/8/N N/3/N N/3/N N/x4/N N/x4/N N/0/N N/0/N N/1/N N/1/N N/4/N N/4/N N/x4/N N/x4/N N/2/N N/8/N N/3/N N/x4/N N/0/N N/1/N N/4/N N/x4/N N/2/N N/2/N N/8/N N/8/N N/3/N N/3/N N/x4/N N/x4/N N/0/N N/0/N N/1/N N/1/N N/4/N N/4/N N/x4/N N/x4/N N/2/N N/8/N N/3/N N/x4/N N/0/N N/1/N N/4/N N/x4/N ... 81 121c988b7e896a5c4ebce28f90330eab
+SELECT y.c, x.c, y.a FROM u x JOIN v y LEFT JOIN v z ON y.d = z.c: 
+SELECT x.c, x.a, x.a, x.a FROM v x WHERE x.a = 'x5' ORDER BY x.a, x.b: 
+SELECT DISTINCT x.d, x.d, x.b FROM u x: 
+SELECT DISTINCT y.d FROM v x LEFT JOIN u y ON x.d < y.c WHERE x.b = 7 AND y.a = 'x2': 
+SELECT y.c, y.b, x.a FROM u x LEFT JOIN u y ON x.b = y.c WHERE ((x.a <= 2 OR x.d IN (6,8)) OR y.c <> 8) AND x.d = 2: 
+SELECT x.b, x.b FROM v x WHERE x.c IS NULL ORDER BY x.b, x.a: 
+SELECT z.d FROM t x CROSS JOIN t y LEFT JOIN v z ON y.a = z.c AND z.b IN (SELECT b FROM t) WHERE x.d IN (SELECT d FROM v WHERE a > 3) ORDER BY y.a:  1 N N N N x3 N N N
+SELECT DISTINCT x.d, x.b FROM v x WHERE (x.b <> 2 OR x.c IN (2,'x1',8)) LIMIT 1:  1/5
+SELECT x.a FROM v x WHERE x.d IS NOT NULL AND x.a <> 'x6':  5 8 2 9 1 2 4
+SELECT x.c, x.b FROM t x WHERE x.d = 'x3' AND x.b = 4: 
+SELECT y.a, x.c FROM t x JOIN u y ON x.a = y.d CROSS JOIN u z ON y.d = z.b WHERE ((x.b = 6 OR y.b > 7) OR z.d = 9): 
+SELECT group_concat(x.c), min(x.d) FROM u x CROSS JOIN t y JOIN u z ON x.c = z.b WHERE z.c IS NULL:  N/N
+SELECT x.c, count(*), group_concat(x.c) FROM v x JOIN t y ON x.c < y.c JOIN v z ON y.b = z.c WHERE x.c = 5 AND z.c BETWEEN 4 AND 8 GROUP BY x.c: 
+SELECT x.d FROM v x:  1 3 5 6 x0 x3 x5 x6
+SELECT x.b, count(*), group_concat(x.c) FROM v x GROUP BY x.b:  1/1/x1 2/1/4 4/1/9 5/1/0 7/1/2 8/1/x5 9/1/8 x3/1/1
+SELECT y.d, y.c, z.c FROM u x JOIN u y ON x.c = y.c JOIN v z WHERE (x.b IS NOT NULL OR ((z.c IN (SELECT b FROM u WHERE a > 3) OR y.c IS NOT NULL) OR y.a <> 'x5')) ORDER BY z.c, y.d LIMIT 4: 
+SELECT y.d, y.d FROM u x JOIN v y ON x.b = y.d: 
+== 61
+SELECT y.d, z.d, y.a FROM v x JOIN t y ON x.b = y.d JOIN v z ON y.d = z.c LIMIT 1:  3/4/6
+SELECT x.b, y.c, y.c FROM v x JOIN u y ON x.c < y.b:  8/7/7 8/1/1 8/x2/x2 8/4/4 8/7/7 8/1/1 8/0/0 8/2/2 3/7/7 3/1/1 3/x2/x2 3/4/4 3/8/8 3/7/7 3/1/1 3/0/0 3/2/2 1/7/7 1/4/4 1/7/7 1/1/1 x2/7/7 x2/7/7 x2/1/1 x0/1/1 5/7/7 5/4/4 5/7/7 5/1/1 7/7/7 7/1/1 7/x2/x2 7/4/4 7/8/8 7/7/7 7/1/1 7/0/0 7/2/2 x4/7/7 x4/1/1 x4/x2/x2 x4/4/4 x4/7/7 x4/1/1 x4/0/0 x4/2/2 6/7/7 6/4/4 6/7/7 6/1/1 9/7/7 9/1/1 9/x2/x2 9/4/4 9/7/7 9/1/1 9/0/0 9/2/2 0/7/7 0/7/7 0/1/1
+SELECT DISTINCT x.b FROM t x JOIN t y ON x.b = y.a JOIN u z ON x.a = z.a WHERE z.b <= 'x0' AND x.d > 6 LIMIT 2: 
+SELECT y.a, count(*), group_concat(x.c) FROM t x JOIN u y WHERE y.a = 8 GROUP BY y.a:  8/3/0,0,8
+SELECT z.a, z.c, x.b FROM u x LEFT JOIN t y ON x.a = y.d JOIN u z ON x.d = z.a WHERE y.c > 7 AND z.b = 3: 
+SELECT x.b, count(*), group_concat(z.b) FROM u x JOIN v y ON x.c = y.a LEFT JOIN u z ON y.b = z.d WHERE z.c IN (4,3) GROUP BY x.b: 
+SELECT x.c, x.b FROM v x JOIN v y ON x.b < y.b ORDER BY x.d DESC:  2/9 2/9 2/9 2/9 9/1 9/1 9/1 9/1 9/1 9/1 9/1 9/1 9/1 9/1 x4/x0 x4/x0 x4/x0 x0/0 x0/0 x0/0 x0/0 x0/0 x0/0 x0/0 x0/0 x0/0 x0/0 x0/0 7/5 7/5 7/5 7/5 7/5 7/5 7/5 7/5 1/3 1/3 1/3 1/3 1/3 1/3 1/3 1/3 1/3 3/8 3/8 3/8 3/8 3/8 1/7 1/7 1/7 1/7 1/7 1/7 2/x4 8/6 8/6 8/6 8/6 8/6 8/6 8/6 x3/x2 x3/x2
+SELECT x.b FROM u x WHERE x.d IS NOT NULL AND x.d IN (5,5,0,4):  x4 x0 1
+SELECT group_concat(x.a), max(x.c) FROM t x WHERE x.d = 5:  N/N
+SELECT group_concat(y.c), min(x.c) FROM u x LEFT JOIN t y ON x.a = y.b AND y.d IN (SELECT d FROM t):  8/0
+SELECT y.d, x.b FROM t x CROSS JOIN t y ON x.a = y.c ORDER BY x.b, y.b: 
+SELECT group_concat(y.a), min(y.c) FROM u x LEFT JOIN u y ON x.c = y.b WHERE x.c > 2 AND x.b IN (SELECT b FROM t WHERE d > 3):  N/N
+SELECT y.c, y.b FROM t x JOIN v y ON x.b = y.c AND y.d IS NOT NULL ORDER BY y.d:  7/5
+SELECT x.a, x.d FROM u x ORDER BY x.d, x.b:  5/0 x2/0 8/2 7/2 3/2 1/3 4/3 2/5 6/6 9/9
+SELECT x.c FROM v x JOIN v y ON x.c = y.b WHERE x.c IN (4,1) AND x.b IS NULL LIMIT 4: 
+SELECT y.c, count(*), group_concat(x.a) FROM u x JOIN u y ON x.a = y.b GROUP BY y.c:  0/1/7 1/1/4 2/1/6 5/1/1 8/1/2 x2/1/6
+SELECT z.a, y.d FROM u x LEFT JOIN t y ON x.a = y.c CROSS JOIN v z ON y.b = z.b AND z.c IN (SELECT c FROM v) WHERE x.d = 'x5' AND z.d IS NOT NULL: 
+SELECT x.c, y.c, y.a, x.c FROM u x LEFT JOIN t y ON x.a = y.b WHERE y.a BETWEEN 4 AND 4 AND x.b > 'x6' ORDER BY x.c, y.b: 
+SELECT x.c, x.b FROM v x WHERE x.b IN (SELECT a FROM u) AND x.a = 5 ORDER BY x.d DESC:  3/8
+SELECT x.c FROM v x WHERE x.d = 'x2':  x5
+SELECT z.a, y.a, y.d, x.c FROM t x LEFT JOIN u y ON x.c = y.c JOIN t z WHERE (y.d IN (2,'x1') OR y.d <> 0) ORDER BY x.c, x.b:  6/9/9/0 9/9/9/0 x1/9/9/0 6/9/9/0 9/9/9/0 x1/9/9/0 6/8/2/8 9/8/2/8 x1/8/2/8
+SELECT y.b, x.c, y.c FROM v x JOIN t y ON x.c = y.d WHERE y.a = 7: 
+SELECT x.a, count(*), group_concat(x.b) FROM u x GROUP BY x.a:  1/1/x4 2/1/x0 3/1/6.0 4/1/x5 5/1/1.0 6/1/6.0 7/1/4.0 8/1/2.0 9/1/7.0 x2/1/x4
+SELECT y.a FROM u x JOIN u y ON x.a = y.b JOIN u z ON y.b = z.b WHERE x.d = 0: 
+SELECT y.d, y.a, x.b, x.d FROM v x LEFT JOIN v y ON x.a = y.b AND y.a <= 4 WHERE x.a = 3 AND x.d <= 'x5' ORDER BY x.d, y.d:  N/N/5/5
+SELECT DISTINCT x.c, z.c, y.c FROM v x JOIN u y ON x.c = y.b JOIN t z:  1/0/5 1/8/5 2/0/8 2/8/8 7/0/0 7/8/0 x0/0/4 x0/8/4 x4/0/7 x4/8/7 x5/0/1 x5/8/1
+SELECT x.d, z.b, x.c FROM u x JOIN v y ON x.b < y.d JOIN v z ON x.c = z.c ORDER BY x.c, z.b:  2/3/1 2/3/1 2/3/1 2/3/1 2/3/1 2/3/1 2/7/1 2/7/1 2/7/1 2/7/1 2/7/1 2/7/1 6/9/2 6/9/2 6/9/2 6/9/2 6/x4/2 6/x4/2 6/x4/2 6/x4/2 2/6/8 2/6/8 2/6/8 2/6/8 2/6/8 2/6/8 2/6/8 2/6/8
+SELECT DISTINCT x.a FROM t x WHERE (x.a BETWEEN 3 AND 4 OR x.b = 0) AND x.d <= 2: 
+SELECT y.b, count(*), group_concat(x.c) FROM v x JOIN t y GROUP BY y.b:  0/24/1,1,2,2,3,7,8,9,x0,x3,x4,x5,1,1,2,2,3,7,8,9,x0,x3,x4,x5 7/12/1,1,2,2,3,7,8,9,x0,x3,x4,x5
+SELECT x.c, y.a FROM v x LEFT JOIN u y ON x.b < y.b WHERE x.a = NULL AND x.d = 2: 
+SELECT DISTINCT z.b, y.c FROM u x JOIN v y ON x.c = y.d CROSS JOIN v z ON x.c = z.d WHERE z.c BETWEEN 0 AND 6 LIMIT 1:  3/3
+SELECT x.b, y.d, x.a FROM t x CROSS JOIN v y ON x.c = y.a AND y.b = 1 ORDER BY x.a, x.a: 
+SELECT z.b, count(*), group_concat(z.b) FROM v x LEFT JOIN t y ON x.d = y.b AND (y.b IS NOT NULL OR y.c <= 5) JOIN t z GROUP BY z.b:  0/30/0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 7/15/7,7,7,7,7,7,7,7,7,7,7,7,7,7,7
+SELECT x.a, x.a FROM t x WHERE x.c > 4 AND x.a IS NULL ORDER BY x.b DESC: 
+SELECT y.d, y.d, x.d FROM t x JOIN v y WHERE (y.c IS NULL OR y.a <= 5) AND y.a <> 4:  4/4/3 5/5/3 0/0/3 6/6/3 4/4/4 5/5/4 0/0/4 6/6/4 4/4/0 5/5/0 0/0/0 6/6/0
+SELECT group_concat(x.c), max(x.c) FROM t x WHERE x.d IN (SELECT d FROM v WHERE b > 3):  0,8/8
+SELECT group_concat(y.d), min(x.a) FROM v x JOIN u y ON x.d = y.a WHERE x.a BETWEEN 4 AND 9:  3,2,2/5
+SELECT z.b, y.c FROM u x JOIN t y ON x.b = y.a JOIN t z ON x.c = z.b AND z.a <> 9 WHERE z.a IS NULL: 
+SELECT z.d, y.c, y.d FROM u x JOIN t y LEFT JOIN t z ON y.a < z.d ORDER BY x.d DESC:  N/0/3 N/0/4 N/8/0 N/0/3 N/0/4 N/8/0 N/0/3 N/0/4 N/8/0 N/0/3 N/0/3 N/0/4 N/0/4 N/8/0 N/8/0 N/0/3 N/0/3 N/0/3 N/0/4 N/0/4 N/0/4 N/8/0 N/8/0 N/8/0 N/0/3 N/0/3 N/0/4 N/0/4 N/8/0 N/8/0
+SELECT group_concat(x.c), max(x.c) FROM v x:  1,1,2,2,3,7,8,9,x0,x3,x4,x5/x5
+SELECT x.c, x.d FROM t x WHERE x.c <> 6:  0/3 0/4 8/0
+SELECT z.d, y.d, y.b FROM u x JOIN u y JOIN t z ON x.d = z.a ORDER BY y.b, x.b LIMIT 5: 
+SELECT x.b, x.b, y.c FROM t x JOIN u y ON x.b < y.d WHERE x.c <> 1 AND x.c = 9: 
+SELECT y.c, count(*), group_concat(y.c) FROM t x JOIN t y ON x.d = y.a WHERE y.c <= 6 GROUP BY y.c: 
+SELECT group_concat(x.a), max(x.c) FROM u x:  x2,7,3,2,8,5,1,4,9,6/x2
+SELECT group_concat(x.d), min(x.d) FROM u x LEFT JOIN v y ON x.a = y.b:  0,2,2,5,2,0,3,3,9,6/0
+SELECT group_concat(z.a), min(x.b) FROM v x JOIN v y JOIN u z ON y.a = z.b WHERE x.c = NULL AND ((x.b IS NOT NULL OR x.d = 'x4') OR y.a > 'x2'):  N/N
+SELECT x.d, x.c, x.c, z.d FROM u x JOIN t y ON x.a = y.c AND y.a = 9 LEFT JOIN t z ON y.d = z.b ORDER BY z.d, z.d: 
+SELECT x.c, x.d, x.b FROM t x WHERE x.b <> 2 AND x.d = 2: 
+SELECT x.d, x.a FROM u x WHERE x.b IN (SELECT d FROM u WHERE c > 3) ORDER BY x.d:  2/8
+SELECT y.d, y.a, y.a FROM u x LEFT JOIN t y ON x.c < y.c AND y.c IS NULL JOIN u z ON x.d = z.b:  N/N/N N/N/N N/N/N N/N/N N/N/N
+SELECT y.b, x.d FROM t x JOIN t y ON x.b = y.c LEFT JOIN t z ON y.b = z.c AND z.c <= 5:  0/3 0/3 0/3 0/3 0/4 0/4 0/4 0/4
+SELECT x.c, x.c, y.d FROM t x JOIN u y ON x.b = y.d WHERE x.c IN (SELECT b FROM u): 
+SELECT x.b, y.d, z.c FROM t x LEFT JOIN v y ON x.c = y.a JOIN t z ON x.b = z.b WHERE z.b BETWEEN 1 AND 7 AND y.a = 4: 
+SELECT group_concat(y.d), max(y.d) FROM u x JOIN u y ON x.c = y.d WHERE x.b > 5:  0,0,2,2,2/2
+SELECT group_concat(x.d), min(x.b) FROM t x LEFT JOIN u y ON x.c = y.d AND y.d IN (SELECT a FROM u WHERE a > 3) WHERE y.a IS NULL AND x.b <= 'x2':  3,4,0/0
+SELECT x.c, x.c, x.b FROM v x LEFT JOIN v y ON x.b = y.d WHERE x.d > 'x6' AND y.d BETWEEN 1 AND 6: 
+SELECT DISTINCT y.c, x.a, y.c FROM v x JOIN t y ON x.a < y.d JOIN t z WHERE (z.c = 9 OR x.d IS NOT NULL) AND x.a = 'x3': 
+SELECT x.b, x.b FROM t x WHERE (x.c > 9 OR x.a > 'x4') AND x.b IN (SELECT a FROM u) ORDER BY x.b, x.a: 
+SELECT x.a, x.a, x.c FROM v x WHERE (x.b <= 5 OR x.b BETWEEN 2 AND 5):  1/1/x0 9/9/9 x1/x1/1 3/3/7
+== 67
+SELECT x.a, x.a, x.b FROM u x WHERE x.b IN (7,4,'x1') ORDER BY x.b, x.d LIMIT 5:  7/7/4 6/6/7 7/7/x1 x2/x2/x1
+SELECT x.d, x.c, x.d FROM v x WHERE x.d IN (SELECT a FROM v WHERE c > 3) ORDER BY x.d, x.d LIMIT 3:  3/N/3 3/x3/3 x2/x1/x2
+SELECT x.c, z.b FROM u x CROSS JOIN t y ON x.d = y.c JOIN v z: 
+SELECT group_concat(x.c), max(x.c) FROM t x WHERE x.c = 4 AND x.d = 6:  N/N
+SELECT y.c FROM v x JOIN t y ON x.d < y.d:  4 1 x5 9 3 2 9 6 1 x3 2 5 1 8 0 1 5 1 x5 9 3 2 9 6 1 x3 2 5 1 8 0 1 5 2 9 6 1 x3 2 5 1 8 0 1 5 1 x5 9 3 2 9 6 1 x3 2 5 1 8 0 1 5 9 x4 3 4 1 x5 9 3 2 9 6 1 x3 2 5 1 8 0 1 5 1 N x1 9 x4 3 4 1 x5 9 3 2 9 6 1 x3 2 5 1 8 0 1 5 1 x3 2 5 1 8 0 1 5 0 1 5 9 x4 3 4 1 x5 9 3 2 9 6 1 x3 2 5 1 8 0 1 5 x4 3 4 1  ... 206 c36555ac33370e32cc83c880384986f0
+SELECT y.b, y.d, x.c FROM v x JOIN u y WHERE y.a IS NULL: 
+SELECT group_concat(x.a), min(x.b) FROM t x JOIN v y ON x.a < y.a WHERE x.a IS NOT NULL:  4,4,4,4,4,4,4,4,4,4,4,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,9,9,9,9,9,9,9,3,3,3,3,3,3,3,3,3,3,3,3,x5,6,6,6,6,6,6,6,6,6,6,6,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,0,0,0,0,0,0,0,0,0,0,0,0,0,5,5,5,5,5,5,5,5,5,5,5,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,1,1,1,1,1,1,1,1,1,1, ... 1 b49bc592744c75821584095d00045970
+SELECT DISTINCT x.b, y.c, x.d FROM t x JOIN t y ON x.a = y.c WHERE y.c = 'x2': 
+SELECT y.a, x.c, y.c FROM t x LEFT JOIN u y ON x.d = y.c WHERE y.b IS NOT NULL AND x.a > 2 LIMIT 6:  4/1/8 5/4/4 x2/N/1 x2/x1/1 6/2/x0 1/9/2
+SELECT y.b, count(*), group_concat(x.a) FROM v x JOIN t y ON x.d = y.a GROUP BY y.b:  0/2/0.0,x3 1/1/x3 2/5/4.0,x0,x4,8.0,x6 3/1/9.0 4/2/0.0,x3 5/2/4.0,x0 6/3/3.0,8.0,x1 7/4/3.0,8.0,x1,x3 9/6/4.0,x0,8.0,3.0,8.0,x1 x0/2/0.0,x3 x2/2/4.0,x0 x6/1/8.0
+SELECT z.b, z.a FROM u x JOIN u y JOIN v z ON y.d < z.d WHERE x.b IS NOT NULL:  4/8 4/8 5/0 5/0 5/0 5/0 5/0 6/x6 6/x6 6/x6 6/x6 6/x6 6/x6 6/x6 6/x6 6/x6 0/9 0/9 0/9 0/9 x3/x4 x3/x4 x3/x4 x3/x4 x3/x4 x3/x4 x3/x4 x3/x4 x3/x4 x3/x4 0/x0 0/x0 0/x0 0/x0 9/x2 9/x2 9/x2 9/x2 9/x2 9/x2 9/x2 9/x2 9/x2 9/x2 9/x2 8/3 8/3 0/4 0/4 0/4 0/4 x1/x1 x1/x1 x4/8 x4/8 x4/8 x4/8 x4/8 x4/8 x4/8 5/8  ... 814 7fa4c76e08093f71c285711f2682083f
+SELECT x.d, x.c FROM u x WHERE x.d IS NULL:  N/7
+SELECT x.a FROM v x CROSS JOIN t y WHERE y.b IN (0) LIMIT 6:  8 0 x6 9 x4 x0
+SELECT y.b, x.d, y.c, y.a FROM v x JOIN t y ON x.c = y.d WHERE ((x.d IN (8,6,5) OR y.d BETWEEN 4 AND 9) OR y.d IS NULL) ORDER BY y.a, y.d:  2/6/1/N 6/7/9/1 3/0/1/2 2/7/x5/3 9/6/x1/6 x6/x3/6/6 8/7/3/9 2/x3/2/9 3/1/1/9 2/x3/9/x2 3/6/N/x5
+SELECT x.a, x.b, x.d FROM v x WHERE x.d IN (SELECT b FROM v) ORDER BY x.c:  0/5/4 8/x4/6 x3/4/4 x3/7/0 x6/6/7 x2/9/x3 8/5/7
+SELECT y.d, x.d, x.d, x.a FROM u x JOIN u y ON x.b < y.b ORDER BY x.a, y.d:  4/6/6/1 x2/6/6/1 N/1/1/4 0/1/1/4 0/1/1/4 3/1/1/4 4/1/1/4 4/6/6/4 6/1/1/4 6/1/1/4 9/1/1/4 x2/1/1/4 x2/6/6/4 N/1/1/5 0/1/1/5 0/1/1/5 3/1/1/5 4/1/1/5 6/1/1/5 6/1/1/5 9/1/1/5 x2/1/1/5 N/3/3/6 N/0/0/6 0/0/0/6 3/0/0/6 4/3/3/6 4/0/0/6 6/3/3/6 6/3/3/6 6/0/0/6 6/0/0/6 x2/3/3/6 x2/0/0/6 N/0/0/7 3/0/0/7 4/N/N ... 49 36ac971a0d57bd539425431177d93073
+SELECT x.a, x.b, x.d FROM u x WHERE x.d <= 9 ORDER BY x.d, x.c LIMIT 6:  7/4/0 6/2/0 5/0/1 4/0/1 6/7/3 5/N/4
+SELECT x.d FROM v x LEFT JOIN u y ON x.b = y.c AND y.d IS NULL JOIN u z ON y.c = z.c WHERE y.a IS NULL AND x.b = 1: 
+SELECT x.c FROM t x CROSS JOIN u y ON x.b = y.a AND y.a = 9 WHERE x.b BETWEEN 3 AND 5: 
+SELECT group_concat(x.d), min(x.c) FROM t x WHERE x.a <= 'x4':  3.0,0.0,6.0,0.0,x1,5.0,6.0,x6,x4,0.0,2.0,3.0,4.0,1.0,7.0,x0,7.0,8.0,6.0,0.0,x3,7.0/0
+SELECT DISTINCT x.a, x.a, x.b FROM t x:  N/N/1 N/N/2 N/N/x0 0/0/7 0/0/1 1/1/6 1/1/7 1/1/9 2/2/3 3/3/2 3/3/x2 3/3/5 3/3/9 4/4/x0 4/4/0 4/4/4 5/5/3 6/6/9 6/6/x6 7/7/2 9/9/2 9/9/3 9/9/8 x2/x2/2 x5/x5/3 x5/x5/4
+SELECT x.b, x.b FROM t x WHERE x.a BETWEEN 0 AND 9 AND x.c BETWEEN 4 AND 6 ORDER BY x.d:  7/7 3/3 x6/x6 9/9 x2/x2
+SELECT DISTINCT z.d FROM u x JOIN t y ON x.d = y.b LEFT JOIN t z ON x.a = z.a:  N 2 3 6 0 x1 7 4 1 x0
+SELECT x.b, x.d FROM v x:  4/1 5/4 6/7 0/2 x3/x2 0/3 9/x3 8/1 0/3 x1/1 x4/6 5/7 4/4 7/0
+SELECT x.a, x.c, x.b, x.c FROM u x JOIN v y ON x.d = y.d ORDER BY x.c, y.b:  5/2/N/2 5/2/N/2 1/2/9/2 4/3/9/3 5/4/0/4 5/4/0/4 5/4/0/4 7/5/4/5 4/8/0/8 4/8/0/8 4/8/0/8 x2/8/x1/8 6/x0/7/x0 6/x0/7/x0 7/x0/x1/x0 7/x0/x1/x0 6/x1/2/x1
+SELECT x.c, x.b FROM t x WHERE x.a IS NULL AND x.d IN ('x3',7):  8/x0
+SELECT group_concat(x.a), max(x.b) FROM t x CROSS JOIN v y ON x.c = y.c JOIN u z ON y.d = z.a WHERE (x.a IS NULL OR x.c <= 1) AND x.b <= 'x4':  N/N
+SELECT y.d FROM v x JOIN u y ON x.c = y.c WHERE x.d <> 6 AND y.b = 4:  0
+SELECT x.b, x.a, y.b FROM t x JOIN v y ON x.a = y.b:  x0/4/4 0/4/4 4/4/4 3/5/5 9/6/6 x6/6/6 7/0/0 1/0/0 7/0/0 1/0/0 2/9/9 3/9/9 8/9/9 8/9/9 2/9/9 7/0/0 1/0/0 3/5/5 x0/4/4 0/4/4 4/4/4 2/7/7
+SELECT DISTINCT x.d, x.b FROM t x WHERE x.a > 'x5': 
+SELECT x.d, z.a, z.d, y.c FROM v x JOIN v y ON x.b < y.d AND y.b <> 1 JOIN v z ON x.d = z.b ORDER BY y.c, y.d:  4/8/1/1 4/8/1/1 4/x3/4/1 4/x3/4/1 7/x3/0/1 4/8/1/6 4/8/1/6 4/x3/4/6 4/x3/4/6 7/x3/0/6 7/x3/0/6 4/8/1/7 4/8/1/7 0/9/2/7 x3/x4/x2/7 0/x0/3/7 0/4/3/7 4/x3/4/7 4/x3/4/7 7/x3/0/7 7/x3/0/7 4/8/1/x1 4/8/1/x1 0/9/2/x1 x3/x4/x2/x1 0/x0/3/x1 0/4/3/x1 4/x3/4/x1 4/x3/4/x1 7/x3/0/x1 7/x3/0/x1 4/8/1/x6 4/8/1/x6 4/x3/4/x6 4/x3/4/x6 7/x3/0/x6 7/x3/0/x6
+SELECT DISTINCT y.a, y.a FROM u x JOIN v y ON x.a = y.b AND y.a IN ('x2',1,6,4) WHERE y.a <= 4 AND y.b BETWEEN 3 AND 9: 
+SELECT group_concat(x.a), min(y.d) FROM u x LEFT JOIN t y ON x.c = y.d WHERE y.a IS NOT NULL:  5,4,5,6,x2,x2,7,6,1,4,4,7,7,7,7,x2/1
+SELECT x.a, x.d, x.c FROM u x WHERE x.a <= 5 AND x.b IS NOT NULL ORDER BY x.c, x.d:  1/6/2 4/6/3 5/1/4 4/1/8
+SELECT x.b, count(*), group_concat(x.d) FROM v x WHERE x.b IS NOT NULL AND x.b = 4 GROUP BY x.b:  4/2/1,4
+SELECT y.a, x.a, x.d FROM t x JOIN v y LEFT JOIN v z ON y.d = z.b WHERE z.a IS NOT NULL:  0/4/N x3/4/N 0/0/0 x3/0/0 0/1/0 x3/1/0 0/9/0 x3/9/0 0/3/0 x3/3/0 0/N/1 x3/N/1 0/x5/1 x3/x5/1 0/6/1 x3/6/1 0/4/2 x3/4/2 0/4/3 x3/4/3 0/0/3 x3/0/3 0/5/4 x3/5/4 0/2/5 x3/2/5 0/3/6 x3/3/6 0/1/6 x3/1/6 0/9/6 x3/9/6 0/9/7 x3/9/7 0/x2/7 x3/x2/7 0/6/7 x3/6/7 0/9/8 x3/9/8 0/N/x0 x3/N/x0 0/7/x0 x3/7/x0 0/1/x ... 308 47cc79353479c183e346204aacea3707
+SELECT y.a, count(*), group_concat(x.a) FROM u x JOIN t y WHERE y.b <> 6 AND x.d IN (2,9,0,2) GROUP BY y.a:  N/9/x2,7,6,x2,7,6,x2,7,6 0/6/x2,7,6,x2,7,6 1/6/x2,7,6,x2,7,6 2/3/x2,7,6 3/12/x2,7,6,x2,7,6,x2,7,6,x2,7,6 4/9/x2,7,6,x2,7,6,x2,7,6 5/3/x2,7,6 6/6/x2,7,6,x2,7,6 7/3/x2,7,6 9/15/x2,7,6,x2,7,6,x2,7,6,x2,7,6,x2,7,6 x2/3/x2,7,6 x5/6/x2,7,6,x2,7,6
+SELECT x.b, count(*), group_concat(x.b) FROM u x WHERE x.b <> 9 AND ((x.c > 'x0' OR x.c IS NOT NULL) OR x.c BETWEEN 4 AND 6) GROUP BY x.b:  0/2/0,0 2/2/2,2 4/1/4 7/1/7 x1/2/x1,x1
+SELECT DISTINCT x.d, x.d, x.b FROM t x WHERE x.b <= 'x5' AND x.b = 1 LIMIT 6:  0/0/1 x0/x0/1
+SELECT x.a, count(*), group_concat(x.a) FROM t x WHERE x.a <> 5 AND x.c <> 6 GROUP BY x.a:  0/2/0,0 1/3/1,1,1 2/1/2 3/4/3,3,3,3 4/2/4,4 6/1/6 7/1/7 9/5/9,9,9,9,9 x2/1/x2 x5/1/x5
+SELECT x.b FROM v x JOIN v y WHERE x.d = 'x3' AND y.b <= 3 ORDER BY y.d:  9 9 9
+SELECT x.c, x.d, x.c, y.a FROM u x JOIN u y ON x.d = y.c WHERE (y.b = 1 OR x.d IN (SELECT c FROM t)) AND x.d > 2 ORDER BY y.a, y.c: 
+SELECT x.d FROM t x WHERE x.a = 2 AND x.d <= 'x2':  5
+SELECT x.c FROM v x ORDER BY x.c:  N 0 1 2 3 5 6 7 8 9 x1 x3 x4 x6
+SELECT x.b, count(*), group_concat(x.a) FROM u x WHERE x.c <= 8 AND x.c IS NULL GROUP BY x.b: 
+SELECT x.d, x.b FROM t x WHERE x.c IN ('x4') ORDER BY x.a:  3/4
+SELECT DISTINCT x.a, x.d, x.a FROM v x JOIN t y ON x.a = y.c WHERE x.c IS NULL:  4/3/4
+SELECT x.d, x.c FROM v x LEFT JOIN u y ON x.d = y.c AND y.c IN (SELECT a FROM u WHERE c > 3) JOIN u z ON x.c = z.c WHERE x.a IN (9,1,4,5) AND y.c > NULL: 
+SELECT x.b, z.b FROM v x LEFT JOIN t y ON x.c = y.b JOIN v z ON y.d = z.b:  x1/4 x1/5 4/6 6/6 4/6 x4/0 9/0 4/0 0/0 4/x3 x4/0 9/0 4/0 0/0 x1/8 x4/0 9/0 4/0 0/0 0/x1 7/x4 x1/5 x1/4 4/7 4/7 5/7
+SELECT y.a, x.a, x.b FROM t x LEFT JOIN t y ON x.a = y.d AND y.a IN (SELECT d FROM v) WHERE x.c IS NULL LIMIT 2:  N/x5/3 N/4/x0
+SELECT y.b FROM t x JOIN u y LEFT JOIN v z ON y.a = z.b WHERE z.a = 1 AND x.d BETWEEN 0 AND 5: 
+SELECT x.b, x.d, x.c, x.a FROM t x WHERE x.d = 6 ORDER BY x.a, x.c:  6/6/9/1 2/6/x5/3 8/6/3/9
+SELECT z.b, z.b FROM v x CROSS JOIN t y ON x.a = y.b JOIN v z ON x.b = z.b WHERE x.c = 9:  0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0
+SELECT x.d, x.b FROM v x WHERE x.c <= 0 ORDER BY x.b, x.b:  4/5
+SELECT x.a, x.d FROM t x ORDER BY x.c:  x5/1 4/N 3/x4 x5/x5 9/8 9/x3 2/5 N/1 9/7 7/x0 0/0 9/6 0/3 5/4 1/0 3/x6 1/x1 6/7 N/x3 3/0 4/2 1/6 x2/7 6/1 9/0 N/x0 4/3 3/6
+SELECT x.d FROM u x JOIN v y:  x2 x2 x2 x2 x2 x2 x2 x2 x2 x2 x2 x2 x2 x2 9 9 9 9 9 9 9 9 9 9 9 9 9 9 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 3 3 3 3 3 3 3 3 3 3 3 3 3 3 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 N N N N N N N N N N N N N N
+SELECT y.b FROM v x JOIN u y ON x.c = y.a ORDER BY y.c:  N 9 0 4 9 7 x1 2
+SELECT y.b, count(*), group_concat(y.b) FROM u x LEFT JOIN u y ON x.d = y.d AND y.c = 0 WHERE x.b <= 4 AND x.c = 3 GROUP BY y.b: 
+SELECT group_concat(y.c), max(y.a) FROM u x JOIN t y ON x.a = y.c WHERE x.d IN (8,9,'x5') AND x.d = 'x2':  N/N
+SELECT x.b, x.c, x.d FROM t x WHERE x.c IS NOT NULL AND x.d IS NULL ORDER BY x.d, x.a: 
+== 76
+SELECT DISTINCT x.b, x.b FROM t x WHERE x.b IN (8,'x4',8,3):  8/8 x4/x4 3/3
+SELECT x.b, x.c FROM v x ORDER BY x.a LIMIT 3:  0/3 6/4 0/6
+SELECT x.c, x.a FROM u x WHERE x.d BETWEEN 1 AND 9 AND x.c IN (SELECT a FROM v) ORDER BY x.a DESC:  7/x5 x3/9 4/7 7/6 6/5 6/5
+SELECT z.c, count(*), group_concat(z.c) FROM t x JOIN u y JOIN t z ON y.b = z.d WHERE x.d <> 3 AND x.d BETWEEN 0 AND 9 GROUP BY z.c:  N/26/N 1/13/1,1,1,1,1,1,1,1,1,1,1,1,1 3/13/3,3,3,3,3,3,3,3,3,3,3,3,3 4/13/4,4,4,4,4,4,4,4,4,4,4,4,4 7/26/7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7 8/13/8,8,8,8,8,8,8,8,8,8,8,8,8 x2/13/x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2 x4/13/x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4
+SELECT y.d, y.b FROM v x LEFT JOIN t y ON x.c = y.b WHERE y.b = 5: 
+SELECT z.d, count(*), group_concat(x.b) FROM t x LEFT JOIN t y ON x.a = y.a JOIN t z GROUP BY z.d:  N/87/x5,x5,x5,6,6,6,0,0,0,0,0,0,6,6,6,x6,x6,x6,x6,x6,x6,2,2,2,2,2,2,0,0,0,0,0,0,8,8,8,8,8,8,x4,x4,x4,x4,x4,x4,3,3,3,3,3,3,9,9,9,9,9,9,3,3,3,5,5,5,x1,x1,x1,8,8,8,x0,x0,x0,x0,x0,x0 0/87/x5,x5,x5,6,6,6,0,0,0,0,0,0,6,6,6,x6,x6,x6,x6,x6,x6,2,2,2,2,2,2,0,0,0,0,0,0,8,8,8,8,8,8,x4,x4,x4,x4,x4,x4,3,3,3,3,3, ... 10 219a9391d0be3312ab016bce6f984f36
+SELECT x.b, x.b, x.b, x.b FROM v x ORDER BY x.b, x.b LIMIT 5:  0/0/0/0 0/0/0/0 0/0/0/0 0/0/0/0 1/1/1/1
+SELECT DISTINCT x.c FROM t x LEFT JOIN v y ON x.a = y.d LEFT JOIN u z ON x.d = z.b WHERE y.a <> 'x0':  7 4 1 3 x4 8 5 N
+SELECT z.d, x.a FROM u x JOIN v y ON x.b = y.d JOIN v z ON x.b = z.c:  6/7 6/7
+SELECT x.d FROM v x JOIN v y ON x.d = y.c:  8 8 8 6 6 0 0 8 8 8 6 6 8 8 8 5 5 5 x0 x0 3 4 6 6 4 3 2 2 2 2 2 2 6 6
+SELECT z.c, x.d, x.d FROM v x JOIN v y ON x.a < y.c JOIN v z ON y.d = z.b AND z.c = 3 WHERE x.b IN (0,9,9) AND y.d = 1 LIMIT 5: 
+SELECT DISTINCT x.a, x.c, x.d FROM v x WHERE x.c IN (SELECT b FROM v):  8/8/8 3/7/5 8/6/x6 x2/0/2 x4/7/x0 7/0/4 6/8/0 x0/6/8 3/8/x2 4/5/3 x5/x0/6 9/4/6 x4/6/x4 8/9/x2 0/4/x6 8/2/x0 x2/2/x3 8/7/2 1/6/N
+SELECT x.a, x.d, x.a FROM u x ORDER BY x.a, x.c:  N/6/N 2/0/2 2/x0/2 5/8/5 5/2/5 6/8/6 6/2/6 7/3/7 9/4/9 x5/6/x5
+SELECT x.b, y.b FROM t x JOIN v y WHERE x.d BETWEEN 3 AND 9 AND y.a IN (SELECT c FROM u WHERE b > 3) ORDER BY x.b:  N/0 N/2 N/x1 N/8 N/7 0/0 0/2 0/x1 0/8 0/7 0/0 0/2 0/x1 0/8 0/7 6/0 6/2 6/x1 6/8 6/7 x0/0 x0/2 x0/x1 x0/8 x0/7 x1/0 x1/2 x1/x1 x1/8 x1/7
+SELECT x.a, x.c, x.d, x.d FROM v x WHERE x.c = NULL ORDER BY x.d, x.a: 
+SELECT z.d, z.d, z.d FROM t x JOIN v y ON x.c = y.b CROSS JOIN u z ON x.a = z.d: 
+SELECT z.a, z.a, y.d FROM u x JOIN u y ON x.b = y.b AND y.d IS NULL JOIN u z ON y.b = z.a WHERE x.b IN (SELECT d FROM u WHERE c > 3) AND x.a IS NULL ORDER BY z.d DESC: 
+SELECT group_concat(y.a), min(y.a) FROM t x JOIN v y ON x.a = y.a AND y.a IS NULL:  N/N
+SELECT DISTINCT x.a, x.a, y.b FROM v x JOIN u y WHERE y.b <= 'x2' AND y.a > 1:  8/8/x1 3/3/x1 7/7/x1 x2/x2/x1 x4/x4/x1 6/6/x1 x0/x0/x1 4/4/x1 x5/x5/x1 x3/x3/x1 x1/x1/x1 9/9/x1 0/0/x1 N/N/x1 1/1/x1 8/8/x0 3/3/x0 7/7/x0 x2/x2/x0 x4/x4/x0 6/6/x0 x0/x0/x0 4/4/x0 x5/x5/x0 x3/x3/x0 x1/x1/x0 9/9/x0 0/0/x0 N/N/x0 1/1/x0 8/8/7 3/3/7 7/7/7 x2/x2/7 x4/x4/7 6/6/7 x0/x0/7 4/4/7 x5/x5/7 x3/ ... 120 2400a89f558e7ad2c86183563609d053
+SELECT y.b, z.c FROM v x CROSS JOIN v y ON x.b = y.d JOIN v z ON x.b = z.d WHERE x.d IN (7,3,8):  0/N 0/3 0/7 2/N 2/3 2/7 7/N 7/3 7/7 x1/8 7/3 0/N 0/6 0/8 1/N 1/6 1/8 5/N 5/6 5/8
+SELECT y.c FROM u x JOIN t y ON x.b < y.d JOIN u z ON y.b = z.a:  7
+SELECT x.b, x.c, z.b, y.d FROM v x JOIN v y JOIN v z ON x.d = z.c AND z.d <= 3 WHERE x.a IN (SELECT b FROM v) AND (x.c IN (9,2,'x4') OR y.b IS NOT NULL) ORDER BY y.d, y.a:  x1/8/0/N 0/N/x1/N 5/8/x1/N 1/6/x1/N 7/N/8/N 8/5/7/N x1/8/0/0 0/N/x1/0 5/8/x1/0 1/6/x1/0 7/N/8/0 8/5/7/0 x1/8/0/1 0/N/x1/1 5/8/x1/1 1/6/x1/1 7/N/8/1 8/5/7/1 x1/8/0/2 0/N/x1/2 5/8/x1/2 1/6/x1/2 7/N/8/2 8/5/7/2 x1/8/0/2 0/N/x1/2 5/8/x1/2 1/6/x1/2 7/N/8/2 8/5/7/2 x1/8/0/2 0/N/x1/2 5/8/x1/2 1/6/x1/2 7/N ... 150 d2663b1452462478275bb5d60d43b5a1
+SELECT x.b, y.c FROM u x JOIN u y ON x.a = y.a AND y.a <= 3 WHERE y.b <= 'x1' ORDER BY y.c, x.c:  x5/9 0/9
+SELECT x.d, x.d FROM v x WHERE x.c = 7 AND (x.a IN (1,7) OR x.c = 4) LIMIT 2: 
+SELECT group_concat(x.d), max(y.c) FROM u x LEFT JOIN u y ON x.d < y.b WHERE x.a = 1 AND x.a = 7:  N/N
+SELECT group_concat(x.c), min(x.d) FROM t x LEFT JOIN t y ON x.b = y.b JOIN v z ON y.c = z.c WHERE z.d = 5 AND y.d <> 6:  3,7,7,3,7,3,4,3,8/0
+SELECT y.b, x.d FROM u x JOIN v y ON x.d = y.b WHERE x.a <= 8:  8/8 8/8 8/8 2/2 2/2 2/2 x0/x0 8/8 8/8 8/8 0/0 0/0 0/0 0/0 2/2 2/2 2/2
+SELECT y.d, x.d FROM u x JOIN u y ON x.d = y.b WHERE y.b <= 5 AND y.d IN (SELECT a FROM u WHERE b > 3): 
+SELECT x.a, x.b FROM u x LEFT JOIN u y ON x.d = y.c WHERE x.b BETWEEN 4 AND 9:  N/9 5/7 6/6 x5/4
+SELECT x.a FROM t x JOIN v y:  x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 x4 N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N N 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 ... 475 b06c73cb150042a0081dae24bd6b8028
+SELECT group_concat(x.a), min(z.a) FROM u x LEFT JOIN t y ON x.c = y.d JOIN u z ON y.b = z.a AND z.a = 8:  N/N
+SELECT group_concat(y.b), max(y.b) FROM v x JOIN u y WHERE y.b > 1 AND x.c IS NULL:  x5,x1,x0,9,7,6,4,3,2,x5,x1,x0,9,7,6,4,3,2,x5,x1,x0,9,7,6,4,3,2,x5,x1,x0,9,7,6,4,3,2/x5
+SELECT DISTINCT x.a, x.d FROM t x JOIN v y WHERE (x.b = 'x1' OR y.c IS NOT NULL):  x4/1 N/4 6/2 x5/N 9/N 5/0 0/9 2/8 4/0 5/1 0/x2 3/1 8/x2 1/3 N/2 2/6
+SELECT x.c, count(*), group_concat(x.a) FROM t x GROUP BY x.c:  N/2/1 1/1/0 3/3/2,4,5 4/2/5,3 5/1/8 7/3/x4,6,2 8/2/0 x0/1/9 x1/1/9 x2/1/N x3/1/x5 x4/1/4
+SELECT group_concat(x.d), min(y.d) FROM v x LEFT JOIN t y ON x.c < y.c WHERE y.d IS NOT NULL:  x6,2.0,4.0,8.0,3.0,1.0,6.0,x4,x6,5.0,x0,x3,8.0,5.0,x6,2.0,x0,4.0,0.0,8.0,x2,3.0,6.0,1.0,6.0,x4,x2,x6,5.0,x0,x3,2.0,x6,2.0,4.0,8.0,3.0,1.0,6.0,x4,x6,5.0,x0,x3,2.0,4.0,1.0,5.0,x0,x3,2.0,4.0,2.0,4.0,x0,x3,2.0,4.0,x0,x3,8.0,5.0,x6,2.0,x0,4.0,0.0,8.0,x2,3.0,6.0,1.0,6.0,x4,x2,x6,5.0,x0,x3,2.0,2.0,4.0,x0, ... 1 4e3e9fa3ad5e0d9abff5b86273879cc2
+SELECT x.c, count(*), group_concat(x.d) FROM u x LEFT JOIN v y ON x.b = y.a AND y.a IN (2,1,'x4',8) GROUP BY x.c:  4/2/3,0 5/2/6,8 6/2/8,2 7/2/6,2 9/1/x0 x3/1/4
+SELECT group_concat(x.d), min(x.a) FROM u x WHERE x.c IS NOT NULL AND x.c IS NOT NULL:  8,3,6,2,6,x0,4,8,0,2/2
+SELECT group_concat(x.a), min(x.c) FROM u x:  5,7,5,x5,2,9,6,2,6/4
+SELECT x.d FROM t x WHERE x.a > 'x3':  1 N
+SELECT x.a, count(*), group_concat(x.b) FROM t x WHERE (x.c = 7 OR x.b IS NULL) GROUP BY x.a:  0/1/N 2/1/x0 6/1/0 9/1/N x4/1/x5
+SELECT y.d, y.b, x.d FROM v x JOIN u y JOIN u z ON y.d = z.b WHERE z.c <= 4 AND x.d > 'x4' ORDER BY x.c:  x0/0/x6 x0/0/x6
+SELECT DISTINCT x.b FROM u x WHERE x.a IS NOT NULL AND x.b IN (0,1,'x3',4) LIMIT 1:  4
+SELECT DISTINCT x.b FROM u x LEFT JOIN u y ON x.a = y.b:  x5 x1 x0 9 7 6 4 3 2 0
+SELECT DISTINCT z.d, z.b FROM t x JOIN v y ON x.a < y.b JOIN v z ON x.a < z.d WHERE x.d IS NULL:  x6/x3 x0/4 x2/9 x4/4 x4/1 x2/x5 x6/6 x0/6 x3/2
+SELECT z.c, x.b, z.c FROM v x LEFT JOIN u y ON x.c < y.d LEFT JOIN t z ON y.c = z.c WHERE y.d <= 8 LIMIT 5:  N/2/N N/x3/N N/0/N N/4/N N/2/N
+SELECT DISTINCT x.a, x.c FROM v x WHERE x.b BETWEEN 2 AND 9 AND x.b = 0 LIMIT 5: 
+SELECT z.b, count(*), group_concat(y.a) FROM u x JOIN v y ON x.c = y.a JOIN u z ON x.c = z.a AND z.c = 'x3' WHERE z.a = 'x5' AND y.d IS NULL GROUP BY z.b: 
+SELECT x.c, y.b, y.c, z.d FROM v x LEFT JOIN t y ON x.c < y.d JOIN u z ORDER BY z.d, x.a:  3/6/x2/0 3/0/N/0 3/N/1/0 3/0/3/0 3/9/8/0 3/5/5/0 3/x0/7/0 4/N/1/0 4/0/3/0 4/9/8/0 4/5/5/0 4/x0/7/0 6/N/1/0 6/0/3/0 6/9/8/0 6/5/5/0 7/N/1/0 7/0/3/0 7/9/8/0 7/5/5/0 8/N/1/0 8/9/8/0 8/5/5/0 5/N/1/0 5/0/3/0 5/9/8/0 5/5/5/0 5/x0/7/0 8/N/1/0 8/9/8/0 8/5/5/0 N/N/N/0 0/x5/7/0 0/6/x2/0 0/0/N/0 0/0/7/0 0/N/1 ... 1160 f700aa4d069aae2763ac787304129086
+SELECT y.c, y.b, x.c FROM u x CROSS JOIN t y ON x.b = y.c WHERE x.c <= 8 ORDER BY x.c, y.d:  x0/2/4 3/8/6 3/3/6 7/x5/6 7/0/6 7/x0/6 3/0/6 4/x6/7 4/3/7
+SELECT x.c FROM v x:  8 7 N 6 0 7 0 8 6 8 5 x0 3 N N 4 6 9 N 4 3 2 2 7 6
+SELECT x.b, count(*), group_concat(x.c) FROM t x WHERE x.c IN ('x6',2,2,7) AND x.a <> 0 GROUP BY x.b:  0/1/7 x0/1/7 x5/1/7
+SELECT x.b FROM u x JOIN t y ON x.a = y.c AND y.c = 5 WHERE x.d IN (SELECT d FROM v) AND y.a IN ('x2',5): 
+SELECT y.d, z.c, y.a FROM t x LEFT JOIN t y ON x.d = y.d JOIN v z ON y.b = z.c ORDER BY z.d DESC:  6/x0/2
+SELECT DISTINCT x.b, y.c FROM v x LEFT JOIN u y ON x.b = y.a WHERE y.a BETWEEN 3 AND 5 LIMIT 3:  5/6
+SELECT y.d, count(*), group_concat(x.c) FROM t x JOIN t y JOIN t z ON x.a = z.d WHERE y.d IN (6,3,8) GROUP BY y.d:  3/22/7,x1,1,1,1,x0,3,3,3,3,x4,x4,8,8,8,4,5,7,7 6/22/7,x1,1,1,1,x0,3,3,3,3,x4,x4,8,8,8,4,5,7,7 8/22/7,x1,1,1,1,x0,3,3,3,3,x4,x4,8,8,8,4,5,7,7
+SELECT x.d, y.d, y.a FROM u x JOIN v y ON x.c = y.d WHERE y.a <= 'x5':  8/6/9 8/6/x5 3/4/7 6/5/3 6/5/8 2/6/9 2/6/x5 4/x3/x2 8/5/3 8/5/8 0/4/7
+SELECT y.b, x.b, x.a FROM u x JOIN t y ON x.d < y.d WHERE y.b IS NOT NULL AND y.c IN (0): 
+SELECT y.c, x.a, x.a FROM t x JOIN t y ON x.b = y.b AND y.d IN (6) LIMIT 5:  7/2/2
+SELECT x.a, x.b, x.a FROM t x WHERE x.b IN (4,7): 
+SELECT DISTINCT x.b FROM u x JOIN u y ON x.a = y.d WHERE y.a IN (SELECT c FROM v WHERE a > 3) LIMIT 2:  x5 0
+== 77
+SELECT x.d FROM t x JOIN v y WHERE x.b = 1 AND x.d IN (SELECT c FROM v) ORDER BY x.b: 
+SELECT x.b FROM u x JOIN u y ON x.c = y.c JOIN u z ON x.d = z.b AND z.a IN (9,5,8,'x3') WHERE y.a = 1 ORDER BY x.b: 
+SELECT z.b, count(*), group_concat(x.b) FROM t x LEFT JOIN u y ON x.d = y.a JOIN u z ON y.b < z.d WHERE x.b = 3 AND y.a = 'x1' GROUP BY z.b: 
+SELECT y.b, y.c, y.c, z.b FROM u x LEFT JOIN t y ON x.b = y.a JOIN v z ON y.a = z.a ORDER BY z.b, x.c:  9/5/5/0 9/5/5/0 9/5/5/0 8/x4/x4/5
+SELECT x.c, count(*), group_concat(z.c) FROM t x JOIN t y ON x.c = y.d JOIN v z ON y.b = z.b WHERE z.c IS NULL GROUP BY x.c: 
+SELECT DISTINCT x.a, z.c, z.a FROM u x JOIN u y ON x.d = y.b JOIN v z ON x.a = z.c WHERE x.c IS NULL AND z.a <= 8: 
+SELECT x.a, y.b, y.b FROM v x JOIN u y ON x.b = y.a AND y.d = 'x3' WHERE (y.a IS NOT NULL OR x.a <= 2) AND (x.b = 1 OR x.a = 4): 
+SELECT DISTINCT x.b FROM u x JOIN v y ON x.c = y.a LEFT JOIN u z ON y.b = z.d LIMIT 1: 
+SELECT x.c FROM v x WHERE x.d <> 'x3' AND (x.b > 6 OR x.b = 2) LIMIT 1:  9
+SELECT x.d, x.c FROM u x JOIN v y:  1/6 1/6 1/6 1/6 1/6 1/6 1/6 1/6 8/9 8/9 8/9 8/9 8/9 8/9 8/9 8/9 0/3 0/3 0/3 0/3 0/3 0/3 0/3 0/3 x2/8 x2/8 x2/8 x2/8 x2/8 x2/8 x2/8 x2/8 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 2/8 2/8 2/8 2/8 2/8 2/8 2/8 2/8 x1/4 x1/4 x1/4 x1/4 x1/4 x1/4 x1/4 x1/4 2/x4 2/x4 2/x4 2/x4 2/x4 2/x4 2/x4 2/x4 3/9 3/9 3/9 3/9 3/9 ... 120 069bae8556cd8ce64586447adf575830
+SELECT x.a, count(*), group_concat(y.b) FROM v x LEFT JOIN t y ON x.b = y.c GROUP BY x.a:  x3/4/1,5,9,x1 x2/4/2,3,6,x0 x0/3/4,2 4/1/3 3/1/1 N/3/0,x2,x5
+SELECT DISTINCT y.c FROM v x LEFT JOIN t y ON x.b = y.c WHERE x.b IN (SELECT a FROM u) AND y.d > 4 LIMIT 6: 
+SELECT x.c, count(*), group_concat(x.a) FROM u x WHERE x.d <> 'x1' GROUP BY x.c:  1/2/7,1 2/3/x5,x0,x1 3/1/x4 6/1/0 7/2/0,0 8/2/2,x3 9/2/9,x2 x4/1/6
+SELECT x.a, count(*), group_concat(z.d) FROM u x LEFT JOIN u y ON x.a = y.d CROSS JOIN v z ON x.a = z.a WHERE y.a = 0 GROUP BY x.a: 
+SELECT group_concat(z.c), max(x.c) FROM v x LEFT JOIN v y ON x.d = y.a LEFT JOIN v z ON x.c = z.b WHERE x.c BETWEEN 0 AND 9 AND y.c <= 7:  N/N
+SELECT y.c FROM v x LEFT JOIN v y ON x.b = y.a AND y.d BETWEEN 2 AND 9 JOIN u z ON y.a = z.d ORDER BY y.b DESC: 
+SELECT x.d, x.a, x.a FROM u x WHERE x.b IN (9) ORDER BY x.a:  3/x2/x2
+SELECT y.b, count(*), group_concat(x.a) FROM v x LEFT JOIN t y ON x.c = y.d AND y.b <= 3 GROUP BY y.b:  N/6/x2,x0,x0,x0,4 0/1/3 2/1/x3
+SELECT DISTINCT x.c FROM t x LIMIT 5:  3 2 x1 6 5
+SELECT x.c, count(*), group_concat(x.a) FROM t x WHERE x.d IN (SELECT b FROM v WHERE a > 3) GROUP BY x.c:  1/1/8 5/2/x1,3 7/1/1 x1/1/7
+SELECT y.c, y.a FROM u x JOIN u y WHERE (y.d IS NOT NULL OR x.b = 3) LIMIT 1:  6/0
+SELECT x.a, y.b, y.d FROM v x JOIN t y ON x.c < y.c AND y.b IN (7,3,2,6) WHERE y.a BETWEEN 0 AND 8 AND x.a IN (SELECT c FROM t WHERE a > 3) ORDER BY y.d, y.d:  3/3/1 3/2/6 3/3/6 3/3/x4
+SELECT x.c, x.c, x.c, x.b FROM v x WHERE x.d BETWEEN 3 AND 7 ORDER BY x.b, x.d:  0/0/0/0 4/4/4/5 9/9/9/7 5/5/5/9
+SELECT x.d, count(*), group_concat(x.b) FROM u x WHERE x.a = 9 AND x.c = 0 GROUP BY x.d: 
+SELECT z.b FROM t x JOIN v y ON x.c = y.d JOIN t z ON y.b = z.a:  9 3 4 x1 3
+SELECT group_concat(y.a), max(z.a) FROM t x LEFT JOIN t y ON x.c = y.c AND (y.b > 0 OR y.b IN (SELECT b FROM t)) LEFT JOIN u z ON x.b = z.a WHERE y.d > 0 AND (x.a = NULL OR (x.d = 9 OR y.a > 4)):  x5,7,7,x5,x5,1,x3,x2,x2,x2,x2,x1,x1,x1,x1,8,3,x5,x2,x2,x2,x2/x1
+SELECT y.b, y.a, z.d FROM u x CROSS JOIN t y ON x.a = y.b JOIN v z ON y.b < z.b WHERE z.a <> 5 AND z.a <= 6 ORDER BY z.d, x.b:  4/1/4 9/3/4 2/8/4 2/x2/4 0/x1/4 0/x1/4 0/x1/4 6/x2/4 6/x5/4 1/x1/4 1/x5/4 4/1/7 9/3/7 2/8/7 2/x2/7 0/x1/7 0/x1/7 0/x1/7 6/x2/7 6/x5/7 1/x1/7 1/x5/7
+SELECT y.b, x.a, y.b FROM v x LEFT JOIN t y ON x.c = y.a WHERE y.a IS NULL ORDER BY y.b, y.c:  N/x2/N N/4/N N/3/N
+SELECT x.a, y.a FROM v x LEFT JOIN u y ON x.d = y.b AND y.b = 9 WHERE y.a = NULL: 
+SELECT x.c FROM v x:  0 3 4 5 9 x1 x2 x5
+SELECT group_concat(y.c), max(x.d) FROM v x JOIN v y ON x.c = y.b LEFT JOIN v z ON y.b = z.b WHERE y.a = 3 AND y.a = 4:  N/N
+SELECT x.a, x.c, x.b, x.d FROM v x WHERE x.d = 'x5' ORDER BY x.d, x.c: 
+SELECT y.a, y.d, y.b FROM v x LEFT JOIN t y ON x.d = y.c JOIN u z ON y.d < z.b AND z.c = 6 ORDER BY y.b, x.d LIMIT 1:  x1/0/0
+SELECT x.d, count(*), group_concat(x.a) FROM t x GROUP BY x.d:  N/2/x2,8 0/4/x1,1,4,8 1/2/7,x1 2/3/x5,x3,x2 3/1/1 4/1/x2 6/2/8,1 9/1/3 x3/1/x5 x4/2/x5,2
+SELECT DISTINCT z.a, z.a, z.a FROM u x LEFT JOIN u y ON x.a = y.b JOIN t z WHERE y.b <= 5 AND y.c <= 3: 
+SELECT y.d, count(*), group_concat(y.d) FROM v x JOIN u y ON x.a < y.a AND y.a > 9 WHERE y.b = 8 GROUP BY y.d: 
+SELECT x.c, count(*), group_concat(x.a) FROM u x WHERE x.c IS NULL AND x.c BETWEEN 4 AND 6 GROUP BY x.c: 
+SELECT x.b FROM v x JOIN v y ON x.a = y.d: 
+SELECT z.a, x.b, x.c FROM u x JOIN u y ON x.b = y.c LEFT JOIN v z ON y.d < z.a AND (z.a IN (SELECT c FROM u) OR z.b = 'x0') WHERE y.c IS NOT NULL:  N/6/7 N/6/7 N/9/9 N/3/1 N/3/8 N/3/9 N/1/2 N/9/9 N/7/2 N/2/4 N/7/2 N/1/2 N/2/4 N/2/4
+SELECT DISTINCT y.a, x.b FROM t x LEFT JOIN t y ON x.b = y.c:  x5/0 1/6 8/3 x1/3 x2/3 N/8 N/4 7/x1 x5/x1 8/1 x5/2 1/5 3/5 4/5 x1/5 2/9 8/9 x2/9 N/x5 N/x0 N/x2
+SELECT x.a FROM v x WHERE x.a > 7 AND x.a IN (3,'x0','x1',0):  x0 x0 x0
+SELECT x.c, y.d, x.c FROM v x LEFT JOIN u y ON x.c = y.d JOIN v z WHERE x.c IS NULL: 
+SELECT group_concat(x.c), min(x.d) FROM v x WHERE x.a <= 2:  N/N
+SELECT group_concat(x.a), min(x.d) FROM u x WHERE x.c IN (8,1,3,1):  x4,2,7,x3,1/0
+SELECT group_concat(y.a), min(x.b) FROM u x LEFT JOIN t y ON x.c = y.d AND y.c = 9:  x2,2,x2,x2,x2/1
+SELECT group_concat(x.a), min(x.a) FROM u x WHERE ((x.c > 7 OR x.b > 4) OR x.b IS NOT NULL):  0,9,x4,2,7,x3,4,6,x2,0,x5,0,1,x0,x1/0
+SELECT x.c, x.c, y.d FROM u x JOIN v y ON x.c < y.b JOIN v z ON y.b = z.c WHERE z.c IS NULL ORDER BY y.d, y.b: 
+SELECT DISTINCT x.d FROM v x JOIN v y ON x.a = y.a JOIN v z ON x.a < z.d:  7 4 6 3 x6 N 0
+SELECT z.d, x.d, x.d FROM t x JOIN t y ON x.a = y.d JOIN u z ON y.b = z.c WHERE x.d > 3: 
+SELECT z.c FROM t x JOIN v y JOIN t z ON x.c = z.c ORDER BY y.d:  3 3 3 2 x1 x1 x1 x1 6 5 5 5 5 9 9 9 9 x4 9 9 9 9 5 5 5 5 1 5 5 5 5 5 5 5 5 3 3 3 9 9 9 9 0 9 9 9 9 3 3 3 7 3 3 3 2 x1 x1 x1 x1 6 5 5 5 5 9 9 9 9 x4 9 9 9 9 5 5 5 5 1 5 5 5 5 5 5 5 5 3 3 3 9 9 9 9 0 9 9 9 9 3 3 3 7 3 3 3 2 x1 x1 x1 x1 6 5 5 5 5 9 9 9 9 x4 9 9 9 9 5 5 5 5 1 5 5 5 5 5 5 5 5 3 3 3 9 9  ... 408 163834545772db3ad411b127a22ea9f7
+SELECT x.a, y.b, x.c FROM t x JOIN t y ON x.d < y.a ORDER BY x.c, y.d:  x5/8/0 x5/1/0 x5/6/0 8/x5/1 8/x2/1 8/0/1 8/x0/1 8/3/1 8/1/1 8/8/1 8/8/1 8/6/1 8/2/1 8/2/1 8/1/1 8/6/1 x5/8/2 x5/1/2 x5/6/2 x1/x5/3 x1/x2/3 x1/0/3 x1/4/3 x1/5/3 x1/x0/3 x1/3/3 x1/1/3 x1/8/3 x1/8/3 x1/6/3 x1/x1/3 x1/2/3 x1/2/3 x1/3/3 x1/9/3 x1/1/3 x1/6/3 x1/3/3 1/x5/5 1/x2/5 x1/x5/5 x1/x2/5 4/x5/5 4/ ... 224 0188c3407279af204ec103bc81215bf1
+SELECT z.c, count(*), group_concat(x.c) FROM v x JOIN v y JOIN u z ON x.b = z.d WHERE x.c > NULL GROUP BY z.c: 
+SELECT group_concat(y.d), min(z.d) FROM u x JOIN u y ON x.d = y.c LEFT JOIN u z ON y.b = z.d AND z.a = NULL WHERE y.a IN (SELECT a FROM t):  x2,x2,0,2,2,x3,x3,8,6,6/N
+SELECT x.b, y.a, y.d, y.b FROM u x JOIN v y ON x.d < y.a WHERE x.b BETWEEN 2 AND 8 ORDER BY y.b, y.b LIMIT 3:  5/x0/0/1 3/x0/0/1 5/x0/0/1
+SELECT group_concat(y.c), min(y.c) FROM u x JOIN v y ON x.d = y.b AND y.a = 7 WHERE x.a = 2 AND y.d > 9:  N/N
+SELECT x.a, y.b FROM v x JOIN v y ON x.c = y.a WHERE y.d <= 9 AND y.d BETWEEN 2 AND 4:  x0/9 x0/0
+SELECT y.c, count(*), group_concat(y.c) FROM u x JOIN v y WHERE x.a IN (0,'x0') AND y.c = 6 GROUP BY y.c: 
+SELECT y.c, z.b, z.a FROM v x CROSS JOIN t y ON x.c = y.c AND y.c IN (SELECT c FROM t WHERE a > 3) JOIN v z ON x.b = z.b LIMIT 2:  0/0/3 3/x6/x0
+SELECT x.b, x.c, x.a, x.d FROM v x WHERE x.a = 0 AND x.d = 0 ORDER BY x.d, x.c LIMIT 3: 
+SELECT y.a FROM u x JOIN v y ON x.d < y.b LEFT JOIN v z ON y.a = z.c WHERE y.c <= 8 LIMIT 3:  x3 x2 x0
+== 80
+SELECT y.a, count(*), group_concat(x.a) FROM t x CROSS JOIN t y ON x.d = y.a WHERE y.c IN (SELECT d FROM u WHERE b > 3) GROUP BY y.a: 
+SELECT x.d FROM v x LEFT JOIN t y ON x.d = y.a JOIN t z ON x.d = z.b WHERE z.c BETWEEN 3 AND 7 AND x.c BETWEEN 0 AND 9: 
+SELECT x.d FROM t x WHERE x.a IN (SELECT d FROM t WHERE d > 3) LIMIT 2:  x4 x6
+SELECT z.b, count(*), group_concat(x.b) FROM u x JOIN u y JOIN t z GROUP BY z.b:  1/98/7,7,7,7,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3,3,3,3,3,3,3,3,3,3,3,3,3,3,2,2,2,2,2,2,2,2,2,2,2,2,2,2,5,5,5,5,5,5,5,5,5,5,5,5,5,5,7,7,7,7,7,7,7,7,7,7,7,7,7,7,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3 2/49/7,7,7,7,7,7,7,0,0,0,0,0,0,0,3,3,3,3,3,3,3,2,2,2,2,2,2,2,5,5,5,5,5,5,5,7,7,7,7,7 ... 8 b01c2de9e4e927744e9ac4bf71cf557e
+SELECT y.d, y.c, y.b FROM u x JOIN u y WHERE x.b <> 4 AND (x.b = 7 OR x.c IS NULL) ORDER BY x.d DESC:  0/N/7 3/7/0 x0/x6/3 4/9/2 5/4/5 N/x0/7 6/N/x3 0/N/7 3/7/0 x0/x6/3 4/9/2 5/4/5 N/x0/7 6/N/x3 0/N/7 3/7/0 x0/x6/3 4/9/2 5/4/5 N/x0/7 6/N/x3
+SELECT DISTINCT x.a, y.d FROM u x JOIN v y ON x.a = y.d WHERE y.d = 'x6': 
+SELECT x.d, x.c, x.b FROM v x:  3/x2/5 1/4/4
+SELECT x.c, x.d FROM u x LEFT JOIN t y ON x.d = y.c WHERE y.d > 3 AND y.b IS NULL: 
+SELECT x.c, x.d FROM v x JOIN u y ON x.c = y.c ORDER BY x.d, x.c: 
+SELECT x.b, x.d, x.c FROM t x WHERE x.d IN (3,9,8,5):  x0/3/6 9/3/9 3/5/9 7/5/x0
+SELECT x.b, count(*), group_concat(x.d) FROM v x JOIN t y ON x.c = y.d JOIN v z ON y.a = z.b GROUP BY x.b: 
+SELECT y.c, y.c FROM t x JOIN u y ON x.d = y.d WHERE y.c IS NOT NULL AND x.c IN (6,'x0'):  7/7 4/4
+SELECT x.c FROM v x WHERE (x.a > 2 OR x.b IS NOT NULL) AND x.c IS NOT NULL:  x2 4
+SELECT group_concat(y.d), min(z.c) FROM u x JOIN u y ON x.b = y.a LEFT JOIN v z ON y.a < z.a:  x0,3,3,0,0,4,4,5,x0/4
+SELECT z.d, x.a, z.c FROM t x JOIN v y LEFT JOIN v z ON x.d = z.d:  N/6/N N/5/N N/3/N N/5/N N/x3/N N/9/N N/6/N N/2/N N/2/N N/2/N N/5/N N/6/N N/7/N N/6/N N/5/N N/3/N N/5/N N/x3/N N/9/N N/6/N N/2/N N/2/N N/2/N N/5/N N/6/N N/7/N
+SELECT group_concat(x.c), max(x.a) FROM u x WHERE x.b = 5 AND x.d = 9:  N/N
+SELECT x.b, x.a, x.a, x.a FROM v x ORDER BY x.a, x.b:  5/5/5/5 4/6/6/6
+SELECT x.b, count(*), group_concat(y.a) FROM u x LEFT JOIN u y ON x.d = y.b GROUP BY x.b:  0/1/7 2/1/N 3/1/N 5/1/5 7/2/0 x3/1/N
+SELECT y.c, count(*), group_concat(x.c) FROM u x JOIN t y ON x.c = y.c WHERE x.a IN (9,'x2',4) AND y.a <= 1 GROUP BY y.c: 
+SELECT z.a FROM t x CROSS JOIN v y ON x.c = y.d AND y.b <= 'x0' JOIN v z ON y.a = z.c ORDER BY x.d: 
+SELECT DISTINCT x.a, y.c, x.a FROM u x LEFT JOIN u y ON x.b = y.c AND y.c IN ('x4',6,5,2) JOIN t z:  3/N/3 0/N/0 7/N/7 2/N/2 5/N/5 9/N/9 4/N/4
+SELECT x.b, count(*), group_concat(x.c) FROM t x WHERE x.b = 1 GROUP BY x.b:  1/2/3,5
+SELECT y.c, count(*), group_concat(x.d) FROM u x CROSS JOIN u y ON x.b = y.d JOIN t z ON x.c = z.b AND z.a = 9 WHERE x.a IS NOT NULL AND y.a IN (SELECT b FROM v) GROUP BY y.c: 
+SELECT group_concat(x.d), min(y.a) FROM v x LEFT JOIN t y ON x.c = y.b WHERE x.c > 6 AND y.b > 2:  N/N
+SELECT z.c, z.a, y.d FROM u x JOIN t y ON x.d < y.a JOIN v z ON y.a = z.d WHERE z.d IS NOT NULL:  x2/5/7
+SELECT x.a, count(*), group_concat(x.c) FROM t x GROUP BY x.a:  2/3/9,8,9 3/1/2 5/3/3,2,x0 6/3/x1,6 7/1/x2 9/1/5 x3/1/5
+SELECT x.b, count(*), group_concat(x.a) FROM t x WHERE x.d <> 'x2' AND x.a <> 0 GROUP BY x.b:  1/2/5.0,x3 2/1/7.0 3/3/6.0,5.0,2.0 4/2/3.0,2.0 6/2/9.0,6.0 7/1/5.0 9/1/2.0 x0/1/6.0
+SELECT group_concat(x.b), max(x.a) FROM u x JOIN v y ON x.b = y.b WHERE x.d IN (7,2,4,3):  N/N
+SELECT group_concat(x.b), min(x.d) FROM v x JOIN u y ON x.b = y.c:  4/1
+SELECT group_concat(y.d), min(y.b) FROM t x JOIN t y ON x.d = y.d JOIN u z WHERE x.b IN (SELECT a FROM t WHERE b > 3):  0,0,0,0,0,0,0,0,0,0,0,0,0,0,x6,x6,x6,x6,x6,x6,x6,x1,x1,x1,x1,x1,x1,x1,3,3,3,3,3,3,3,3,3,3,3,3,3,3,5,5,5,5,5,5,5,5,5,5,5,5,5,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,4,4,4,4,4,4,4/2
+SELECT x.c, x.c, x.d FROM u x:  N/N/0 7/7/3 x6/x6/x0 9/9/4 4/4/5 x0/x0/N N/N/6
+SELECT x.d, y.c, x.a, y.d FROM v x JOIN v y WHERE x.c IS NOT NULL ORDER BY y.d, x.a:  3/4/5/1 1/4/6/1 3/x2/5/3 1/x2/6/3
+SELECT group_concat(y.b), max(y.b) FROM t x JOIN v y WHERE y.c = 8:  N/N
+SELECT x.a FROM u x JOIN t y ON x.a = y.c:  3 2 2 5 5 9 9
+SELECT group_concat(x.d), max(x.a) FROM t x JOIN v y ON x.a = y.a JOIN u z ON x.c = z.b WHERE y.d IN (SELECT c FROM t) AND y.b <= 5:  x4,x6/5
+SELECT x.a, x.a, z.b FROM t x JOIN v y ON x.d < y.c JOIN t z ON y.d = z.d WHERE z.d IN (SELECT b FROM u WHERE a > 3) ORDER BY z.b, z.b: 
+SELECT DISTINCT z.a, z.d FROM v x JOIN t y ON x.d < y.c AND y.d IN ('x4',1,3,'x2') JOIN t z ON x.c = z.d AND z.b BETWEEN 3 AND 8: 
+SELECT z.a, y.a, x.a FROM u x JOIN t y ON x.b = y.c JOIN t z ON x.a = z.a WHERE z.a <> 5 ORDER BY x.a, y.c:  2/5/2 2/3/2 2/5/2 2/3/2 2/5/2 2/3/2 7/5/7
+SELECT x.d, count(*), group_concat(x.a) FROM v x JOIN t y ON x.b = y.a JOIN v z ON y.a < z.c GROUP BY x.d:  3/3/5,5,5
+SELECT y.a, count(*), group_concat(y.c) FROM v x JOIN t y ON x.c = y.b WHERE x.b IN (SELECT d FROM u WHERE c > 3) AND y.d IN (SELECT c FROM v) GROUP BY y.a: 
+SELECT x.d, x.b FROM t x:  0/3 x6/3 7/4 x4/1 7/1 x1/6 3/x0 7/4 3/9 5/3 5/7 0/6 4/2
+SELECT x.a, count(*), group_concat(x.d) FROM t x JOIN v y ON x.d = y.d GROUP BY x.a: 
+SELECT z.c, x.b, x.a, y.c FROM v x JOIN v y JOIN t z ON y.a = z.b WHERE z.a > 1 ORDER BY y.c, z.c:  5/5/5/4 5/4/6/4 x1/5/5/4 x1/4/6/4
+SELECT y.d, count(*), group_concat(z.c) FROM t x JOIN u y ON x.a = y.c AND y.a IS NOT NULL JOIN t z ON y.c = z.c GROUP BY y.d: 
+SELECT x.c, x.d, x.d FROM v x WHERE x.a > 4:  x2/3/3 4/1/1
+SELECT x.c, x.b, x.b FROM t x WHERE x.c BETWEEN 0 AND 9 AND ((x.d IS NOT NULL OR x.a IS NULL) OR x.c = 'x6'):  2/3/3 2/4/4 3/1/1 5/1/1 5/6/6 6/x0/x0 8/4/4 9/9/9 9/3/3
+SELECT DISTINCT x.b, y.c, y.c FROM u x JOIN u y ON x.d = y.b AND y.d <> NULL: 
+SELECT x.d FROM u x LEFT JOIN t y ON x.a = y.c WHERE y.c IS NULL AND y.c > 3: 
+SELECT x.c, count(*), group_concat(x.b) FROM t x JOIN t y ON x.b = y.d WHERE x.c IN (2) GROUP BY x.c:  2/3/3,3,4
+SELECT y.a FROM t x JOIN t y ON x.d = y.b WHERE x.c BETWEEN 1 AND 4 AND x.b <= 'x6':  5
+SELECT x.c, x.d, x.b FROM v x ORDER BY x.b, x.b:  4/1/4 x2/3/5
+SELECT x.a, x.d, x.d FROM v x WHERE x.c IN (SELECT b FROM v) AND x.c <= 9 ORDER BY x.a: 
+SELECT x.d, count(*), group_concat(y.d) FROM t x JOIN t y ON x.d = y.d WHERE y.c IS NULL GROUP BY x.d:  0/2/0,0
+SELECT x.c, x.b, x.c FROM v x WHERE (x.b > 1 OR x.b <> 9) AND x.c <> 6:  x2/5/x2 4/4/4
+SELECT x.d FROM u x LEFT JOIN u y ON x.d = y.d WHERE x.d IS NULL:  N
+SELECT y.b, x.a FROM u x JOIN t y WHERE y.d <= 4 AND y.b IS NOT NULL ORDER BY x.b:  3/0 x0/0 9/0 6/0 2/0 3/2 x0/2 9/2 6/2 2/2 3/7 x0/7 9/7 6/7 2/7 3/5 x0/5 9/5 6/5 2/5 3/3 x0/3 9/3 6/3 2/3 3/9 x0/9 9/9 6/9 2/9 3/4 x0/4 9/4 6/4 2/4
+SELECT y.b FROM v x JOIN t y WHERE x.d <= 5 AND y.d IN (SELECT d FROM t) LIMIT 6:  3 3 4 1 1 6
+SELECT DISTINCT x.c, x.d FROM v x WHERE (x.b > NULL OR x.b IS NOT NULL) AND x.d IN ('x5'): 
+SELECT group_concat(x.b), min(x.c) FROM t x:  3,3,4,1,1,6,x0,4,9,3,7,6,2/2
+SELECT x.a, y.a, y.d FROM t x CROSS JOIN v y ON x.b = y.b WHERE x.d = 5 AND x.b = 4: 
+== 90
+SELECT y.c, y.a, z.c, z.a FROM u x JOIN v y ON x.d = y.d JOIN t z WHERE z.a BETWEEN 2 AND 5 ORDER BY z.a, z.a LIMIT 3:  N/4/8/2 N/4/8/2 N/4/N/3
+SELECT x.b, y.c, y.b FROM v x JOIN t y ORDER BY y.b, x.a:  1/N/1 2/N/1 7/N/1 x4/N/1 8/N/1 2/N/1 5/N/1 0/N/1 0/N/1 x6/N/1 x2/N/1 5/N/1 x1/N/1 x6/N/1 1/7/3 1/x2/3 2/7/3 2/x2/3 7/7/3 7/x2/3 x4/7/3 x4/x2/3 8/7/3 8/x2/3 2/7/3 2/x2/3 5/7/3 5/x2/3 0/7/3 0/x2/3 0/7/3 0/x2/3 x6/7/3 x6/x2/3 x2/7/3 x2/x2/3 5/7/3 5/x2/3 x1/7/3 x1/x2/3 x6/7/3 x6/x2/3 1/8/5 1/8/5 1/x0/5 ... 168 9b9085da64b5abc0bb07f92a58edc834
+SELECT x.a, count(*), group_concat(x.c) FROM v x WHERE x.d <= 4 AND x.b IN (SELECT c FROM v) GROUP BY x.a:  1/1/2 x4/1/5
+SELECT x.b, x.a, x.a FROM v x WHERE x.d <> 5 AND x.b IS NOT NULL:  1/N/N x1/x4/x4 7/1/1 5/9/9 x4/1/1 x6/5/5 5/3/3 8/1/1 x2/6/6 0/4/4 0/3/3 2/2/2 2/N/N
+SELECT x.d, x.a FROM u x JOIN u y ON x.c = y.b:  8/5 x6/7 N/1 x4/x4 8/9 7/9 8/9
+SELECT x.b, x.a FROM t x WHERE x.a > 1 AND x.d = 6 ORDER BY x.d DESC:  3/5
+SELECT x.d, count(*), group_concat(y.c) FROM v x LEFT JOIN v y ON x.b = y.d GROUP BY x.d:  0/5/N 1/1/N 3/3/5,x5 5/1/N 6/1/x5 8/5/2,3,4,9,x3 9/1/N x5/5/2,3,4,9,x3
+SELECT group_concat(x.b), max(y.d) FROM t x LEFT JOIN u y ON x.a = y.c:  7,6,6,6,1,5,9,3,6,7,x4,5,5,3/x6
+SELECT group_concat(y.a), max(y.c) FROM t x JOIN v y ON x.b = y.b WHERE x.d > 8 AND x.a = 9:  N/N
+SELECT y.d, x.b, y.b, y.c FROM v x JOIN u y WHERE x.a IS NOT NULL ORDER BY y.c, x.a:  8/7/6/0 8/x4/6/0 8/8/6/0 x6/7/8/0 x6/x4/8/0 x6/8/8/0 N/7/4/0 N/x4/4/0 N/8/4/0 8/2/6/0 x6/2/8/0 N/2/4/0 8/5/6/0 8/0/6/0 x6/5/8/0 x6/0/8/0 N/5/4/0 N/0/4/0 8/0/6/0 x6/0/8/0 N/0/4/0 8/x6/6/0 x6/x6/8/0 N/x6/4/0 8/x2/6/0 x6/x2/8/0 N/x2/4/0 8/5/6/0 x6/5/8/0 N/5/4/0 8/x1/6/0 x6/x1/8/0 N/x1/4/0 8/x6/6/0 x6/ ... 96 15cd36fc7a3b6fc9c10b78bb11363998
+SELECT y.b FROM v x JOIN v y ON x.d = y.d WHERE x.c = 'x0': 
+SELECT x.b, x.b, x.c FROM v x WHERE x.c = 6 AND x.d > 3 ORDER BY x.d: 
+SELECT x.b, x.c, x.c FROM v x JOIN t y ON x.c < y.b LEFT JOIN u z ON x.d = z.a AND z.a = 0 ORDER BY y.c:  x2/0/0 x4/2/2 7/3/3 x6/4/4 x1/5/5 1/7/7 5/8/8 2/9/9 x2/0/0 x4/2/2 7/3/3 x6/4/4 x1/5/5 1/7/7 5/8/8 2/9/9 x2/0/0 x4/2/2 7/3/3 x6/4/4 x1/5/5 1/7/7 5/8/8 2/9/9 5/x1/x1 8/x3/x3 x2/0/0 x4/2/2 7/3/3 x6/4/4 x1/5/5 1/7/7 5/8/8 2/9/9 x2/0/0 x4/2/2 7/3/3 x6/4/4 x1/5/5 1/7/7 5/8/8 2/9/9 x2/0/0 x4/2/2 7/3/3 x6/ ... 98 623b9deb792475c784f1bf96716e595f
+SELECT z.b, y.d FROM v x JOIN t y ON x.c < y.a JOIN u z ON x.b = z.b WHERE y.d <> 'x1' AND y.a <= 8 ORDER BY z.c:  1/1
+SELECT x.c, y.a FROM v x JOIN u y ON x.d = y.b JOIN t z ON y.b = z.d AND z.a = 'x1' WHERE y.c BETWEEN 1 AND 6 AND z.a <= 6 LIMIT 2: 
+SELECT z.a, z.d, y.d, z.c FROM t x LEFT JOIN u y ON x.b = y.d CROSS JOIN v z ON y.b = z.a WHERE y.a = 6 ORDER BY z.c, z.c: 
+SELECT y.a, z.b, z.b FROM t x LEFT JOIN t y ON x.d = y.a JOIN u z WHERE y.d = 6 AND y.a <> 3 ORDER BY y.b: 
+SELECT DISTINCT x.c FROM t x LEFT JOIN u y ON x.c < y.b AND y.a > 9 JOIN t z ON y.d < z.a AND z.b BETWEEN 3 AND 8:  5 8 7 3 6
+SELECT x.d, x.d, x.c FROM u x LIMIT 2:  x4/x4/1 8/8/8
+SELECT group_concat(x.b), max(x.d) FROM v x WHERE x.a BETWEEN 0 AND 9:  7,5,x4,x6,5,8,x2,0,0,2/x5
+SELECT x.a, x.c, x.a FROM u x WHERE x.a <> 6:  x4/1/x4 9/8/9 5/0/5 0/9/0 7/0/7 9/4/9 1/0/1 4/3/4
+SELECT group_concat(x.a), max(x.c) FROM u x WHERE x.c = 7 AND (x.d <> NULL OR x.c IN ('x0',3)):  N/N
+SELECT z.d, x.c, z.d FROM t x JOIN t y LEFT JOIN u z ON y.b < z.c WHERE z.d > 'x4' ORDER BY z.d, z.d: 
+SELECT y.a, count(*), group_concat(y.a) FROM v x LEFT JOIN v y ON x.c < y.a AND y.a IN ('x5') WHERE y.c = 7 AND y.d <> 2 GROUP BY y.a: 
+SELECT x.b FROM v x LEFT JOIN u y ON x.a = y.c WHERE x.a <> 3 AND x.c IS NULL LIMIT 3:  0
+SELECT x.d FROM v x LEFT JOIN v y ON x.b < y.b WHERE x.b IN (SELECT b FROM t WHERE a > 3) ORDER BY y.c:  3 3 6 0 3 3 6 0 3 3 6 3 3 6 0 3 3 6 0 3 3 3 3 3 6 0 3 3 3 6 0
+SELECT y.d FROM t x CROSS JOIN v y JOIN u z ON y.b = z.d:  0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0 5
+SELECT y.b, count(*), group_concat(y.c) FROM v x JOIN v y ON x.a = y.a GROUP BY y.b:  0/3/N 2/1/x4 5/3/8,8,x1 7/3/3,3,3 8/3/x3,x3,x3 x1/1/5 x2/1/0 x4/3/2,2,2 x6/2/4,x5
+SELECT x.c, count(*), group_concat(x.d) FROM u x GROUP BY x.c:  0/3/8,x6 1/1/x4 3/1/4 4/1/7 8/1/8 9/1/4
+SELECT DISTINCT y.a, y.b, y.c FROM t x JOIN t y ON x.c = y.b WHERE y.c IN (3,2,'x3'): 
+SELECT z.d, y.c, y.a FROM u x JOIN v y ON x.c < y.d JOIN t z ON x.d = z.a WHERE x.a <= 9 AND x.b > 5 ORDER BY y.b DESC:  1/x5/x5 x6/x5/x5 x4/x5/x5 1/0/6 x6/0/6 x4/0/6 1/0/6 1/5/x4 x6/5/x4 1/x1/9 x6/x1/9 x4/x1/9 1/8/3 x6/8/3 1/x4/2 x6/x4/2 1/7/N x6/7/N 1/N/3 x6/N/3 x4/N/3 1/N/3 1/N/4 x6/N/4 x4/N/4
+SELECT z.c, count(*), group_concat(y.d) FROM v x LEFT JOIN u y ON x.c = y.b AND y.b <= 4 LEFT JOIN v z ON x.b = z.a GROUP BY z.c:  N/8/N 2/1/N 3/1/N 4/2/N 5/1/N x3/1/N x4/2/N
+SELECT y.d, y.b FROM v x JOIN t y ON x.c = y.d:  0/6 3/5 4/9 7/6 8/7 9/x4 x3/5 x4/5
+SELECT x.a, x.a, x.d FROM t x WHERE x.d BETWEEN 4 AND 7:  x4/x4/4 5/5/6 x1/x1/7
+SELECT x.c, x.b, x.a, x.b FROM u x WHERE x.c IN (7,1,NULL,5) AND x.c IS NULL ORDER BY x.b, x.d LIMIT 3: 
+SELECT x.b FROM t x ORDER BY x.a DESC:  3 9 6 5 1 7 3 5 x4 5 7 6
+SELECT y.a FROM u x JOIN t y ON x.b = y.a CROSS JOIN t z ON y.d < z.b WHERE x.c BETWEEN 4 AND 5 AND x.c IS NULL LIMIT 1: 
+SELECT x.a FROM t x JOIN v y ON x.a = y.c JOIN v z ON y.c = z.b ORDER BY z.c:  x4 x1
+SELECT y.a, x.c FROM v x JOIN v y ON x.d = y.a AND y.d <= 3 WHERE y.a IS NOT NULL AND x.b = 7 ORDER BY x.c, y.c LIMIT 2: 
+SELECT y.a, y.a FROM u x JOIN t y ON x.c = y.c WHERE x.d = 3 AND x.d = 7: 
+SELECT x.d, x.d, x.c FROM v x ORDER BY x.c DESC:  5/5/x5 3/3/x4 0/0/x3 6/6/x1 0/0/9 3/3/8 3/3/7 1/1/5 0/0/4 0/0/3 0/0/2 9/9/0 x5/x5/N 8/8/N
+SELECT DISTINCT y.a, y.d, x.a FROM v x JOIN v y ON x.a = y.d JOIN v z ON x.b = z.a:  x4/1/1 N/3/3 2/3/3 3/3/3 6/9/9
+SELECT x.a, x.b, y.b FROM u x LEFT JOIN v y ON x.c = y.a WHERE x.b IN (SELECT d FROM t WHERE b > 3) ORDER BY y.a DESC:  4/8/5 4/8/0 x4/0/7 x4/0/x4 x4/0/8 7/8/N 1/4/N
+SELECT DISTINCT x.a FROM t x WHERE x.a IS NOT NULL:  1 0 8 2 x4 5 x1 6 3 x0 4 x6
+SELECT y.c, x.b, y.a FROM u x CROSS JOIN u y ON x.d = y.b AND y.a = 1 JOIN u z ON y.d = z.c WHERE z.c IS NULL: 
+SELECT z.b, y.d FROM u x LEFT JOIN v y ON x.c = y.c AND y.c IS NOT NULL JOIN u z ON y.d = z.c:  6/0 8/0 4/0 8/3 6/0 8/0 4/0 1/9 1/9 1/9 6/0 8/0 4/0
+SELECT z.d, count(*), group_concat(z.a) FROM v x JOIN v y ON x.c = y.b JOIN v z ON x.b = z.c AND (z.d <= 6 OR z.c > 7) WHERE x.b = 6 GROUP BY z.d: 
+SELECT x.a FROM t x LIMIT 3:  1 0 8
+SELECT x.c FROM t x LEFT JOIN t y ON x.c = y.c WHERE x.d = 6:  7
+SELECT group_concat(x.a), max(x.d) FROM u x WHERE x.d = NULL AND x.d IN ('x3',NULL,7):  N/N
+SELECT z.d, count(*), group_concat(z.d) FROM t x JOIN t y ON x.b < y.c LEFT JOIN v z ON y.d < z.c GROUP BY z.d:  N/11/N 0/22/0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 3/33/3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3 5/22/5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5 6/11/6,6,6,6,6,6,6,6,6,6,6
+SELECT x.b FROM v x WHERE x.a = 'x0' AND x.b = 3 ORDER BY x.d DESC: 
+SELECT z.a FROM u x JOIN t y LEFT JOIN v z ON y.b = z.d:  N N N N N N N N 9 9 9 9 9 9 9 9 x4 x4 x4 x4 x4 x4 x4 x4 x5 x5 x5 x5 x5 x5 x5 x5 6 6 6 6 6 6 6 6 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3 9 9 9 9 9 9 9 9 N N N N N N N N N N N N N N N N x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 x5 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3 N 2 3
+SELECT y.b FROM t x JOIN t y ON x.b = y.d:  6 3 1 x4 5 3 6 5 5
+SELECT x.a, count(*), group_concat(x.a) FROM u x WHERE x.c IS NOT NULL AND x.a IS NULL GROUP BY x.a: 
+SELECT y.a, y.c FROM v x JOIN t y WHERE y.a <> 5 ORDER BY y.c, y.a:  1/N 1/N 1/N 1/N 1/N 1/N 1/N 1/N 1/N 1/N 1/N 1/N 1/N 1/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 3/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 8/N 6/3 6/3 6/3 6/3 6/3 6/3 6/3 6/3 6/3 6/3 6/3 6/3 6/3 6/3 0/5 0/5 0/5 0/5 0/5 0/5 0/5 0/5 0/5 0/5 0/5 0/5 0/5 0/5 x4/6 x4/6 x4/6 x4/6 ... 154 2dc69c63cf628c9da6f1d6f30e3524cc
+SELECT x.a, x.c, x.a FROM v x JOIN u y ON x.c = y.d ORDER BY y.d DESC:  2/x4/2
+SELECT x.a FROM u x JOIN v y ON x.d = y.b LEFT JOIN v z ON x.c = z.c WHERE z.c IS NOT NULL:  5 7 7 9 9
+SELECT DISTINCT y.c, x.b FROM v x JOIN u y ON x.c < y.a CROSS JOIN u z ON y.d = z.d WHERE z.c = 7 AND z.c BETWEEN 0 AND 9: 
+SELECT z.b, count(*), group_concat(x.c) FROM v x JOIN t y ON x.b = y.a JOIN v z ON x.a = z.a WHERE x.c = 1 GROUP BY z.b: 
+== 104
+SELECT y.b, count(*), group_concat(y.a) FROM t x LEFT JOIN v y ON x.b = y.b WHERE x.a IS NULL AND y.b IN (SELECT b FROM v WHERE a > 3) GROUP BY y.b: 
+SELECT y.c FROM t x JOIN t y ON x.d < y.b WHERE y.a IN (3,2,1) LIMIT 5: 
+SELECT DISTINCT z.c, z.b, y.a FROM v x JOIN u y ON x.a = y.a AND y.b <= 4 JOIN t z ON x.a = z.c AND z.a IN (SELECT c FROM v WHERE b > 3) WHERE x.b IS NOT NULL AND x.d = 2:  4/5/4
+SELECT x.a, count(*), group_concat(x.c) FROM v x WHERE x.c BETWEEN 3 AND 5 GROUP BY x.a:  2/1/4.0 5/1/4.0 6/1/4.0 7/1/5.0 8/1/5.0 9/1/4.0 x3/1/4.0
+SELECT x.a, x.b, x.d FROM v x WHERE x.a IS NOT NULL ORDER BY x.d, x.a:  8/0/N 9/9/N 9/6/N 9/0/0 0/5/1 5/x6/1 x5/5/1 2/3/2 4/0/2 x2/x6/2 3/2/3 7/2/3 9/2/3 1/x4/4 8/0/4 8/2/5 8/4/5 x0/1/5 9/2/7 x3/N/x1 1/x2/x2 0/8/x3 6/5/x3 x2/9/x4 9/9/x5 x0/2/x5 x4/6/x6
+SELECT x.a, count(*), group_concat(x.a) FROM v x GROUP BY x.a:  0/2/0,0 1/2/1,1 2/1/2 3/1/3 4/1/4 5/1/5 6/1/6 7/1/7 8/4/8,8,8,8 9/6/9,9,9,9,9,9 x0/2/x0,x0 x2/2/x2,x2 x3/1/x3 x4/1/x4 x5/1/x5
+SELECT x.a FROM t x WHERE x.b > 7 AND x.c <= 3: 
+SELECT x.b, count(*), group_concat(y.d) FROM v x JOIN v y ON x.a = y.d JOIN v z ON y.a = z.b WHERE ((y.d <> 2 OR x.c IN (SELECT a FROM u WHERE c > 3)) OR x.d <= 8) GROUP BY x.b:  N/6/x3,x3,x3,x3,x3,x3 0/2/4,4 2/7/3,3,3,3,7,7,7 3/8/2,2,2,2,2,2,2,2 5/6/x5,x5,x5,0,0,0 6/1/x4 8/3/0,0,0 9/1/x2 x2/7/1,1,1,1,1,1,1 x4/7/1,1,1,1,1,1,1 x6/3/x2,5,5
+SELECT group_concat(x.b), max(y.c) FROM v x LEFT JOIN u y ON x.c < y.a:  2,2,2,2,2,2,2,2,2,0,0,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,6,6,6,6,6,6,6,6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,1,5,5,5,5,5,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,4,4,4,4 ... 1 88528a2959869de93546be7ba29a21f9
+SELECT x.b, count(*), group_concat(x.c) FROM u x GROUP BY x.b:  0/1/N 1/2/1.0,9.0 2/2/1.0,x2 3/2/x1,5.0 4/3/4.0,9.0,9.0 6/1/N 7/1/x1 8/1/x0 9/2/1.0,x0 x6/1/9.0
+SELECT DISTINCT y.b FROM u x JOIN v y ON x.d = y.c:  0 5 9 2 x6 6 8 4
+SELECT y.b FROM t x CROSS JOIN t y ON x.d = y.c WHERE y.a = 8 ORDER BY y.d: 
+SELECT x.b FROM v x JOIN v y ON x.c = y.a CROSS JOIN t z:  2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 0 0 0 0 0 0 0 0 0 0 0 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 5 5 5 5 5 5 5 5 5 5 5 N N N N N N N ... 462 fc5153b5c23e753504dd46d8d67ee5da
+SELECT y.b, count(*), group_concat(y.d) FROM v x LEFT JOIN v y ON x.d = y.d LEFT JOIN v z ON x.a = z.c GROUP BY y.b:  N/6/x1 0/15/0,2,2,2,2,2,2,4,4,4,4,2,2,2,2 1/7/5,5,5,5,5,5,5 2/19/3,3,3,x5,5,5,5,5,5,5,5,7,3,3,3,x5,3,3,3 3/10/2,2,2,2,2,2,2,2,2,2 4/7/5,5,5,5,5,5,5 5/15/x3,x3,x3,1,1,1,1,1,1,x3,x3,1,1,1,1 6/1/x6 8/5/x3,x3,x3,x3,x3 9/3/x5,x4,x5 x2/1/x2 x4/4/4,4,4,4 x6/15/2,1,2,2,2,2,2,2,2,2,2,1,1,1,1
+SELECT y.b, x.a FROM v x JOIN v y ON x.a = y.d JOIN u z ON y.a = z.c WHERE x.d IS NOT NULL ORDER BY x.b:  x4/4 x4/4 x4/4 2/3 2/7 2/3 2/7 2/3 2/7 2/3 2/7 0/2 x6/2 0/0 9/x5 2/x5 0/0 9/x5 0/0 9/x5 0/0 9/x5 2/x5 9/x4 0/0 0/0 0/0 0/0 x2/x2 x2/x2 x2/x2 x6/1 x6/1 x2/x2 1/5 x2/x2 x2/x2 1/5
+SELECT x.b, x.d FROM u x WHERE x.b IN (3,2,3) AND x.b IN (8,'x5'): 
+SELECT x.c, z.d, x.c, y.b FROM v x LEFT JOIN u y ON x.c = y.b JOIN v z ON y.b = z.b WHERE z.c = 'x2' AND x.a > 7 ORDER BY y.b, z.a:  2/5/2/2 2/5/2/2 2/5/2/2 2/5/2/2 2/5/2/2 2/5/2/2 2/5/2/2 2/5/2/2
+SELECT y.b FROM u x CROSS JOIN u y ON x.b = y.c WHERE x.c = 3 AND x.a IS NOT NULL: 
+SELECT x.b, z.b, z.d FROM v x LEFT JOIN v y ON x.c = y.b LEFT JOIN v z ON y.b = z.a WHERE x.c = 9 ORDER BY z.d, y.c:  2/6/N 2/9/N 2/6/N 2/9/N 2/6/N 2/9/N 2/0/0 2/0/0 2/0/0 2/2/3 2/2/3 2/2/3 2/2/7 2/2/7 2/2/7 2/9/x5 2/9/x5 2/9/x5
+SELECT y.d, y.d, z.d FROM u x CROSS JOIN v y ON x.c = y.a JOIN u z ON x.a = z.d WHERE x.d <> 4 AND y.d = 4:  4/4/5 4/4/x2 4/4/x2 4/4/x4
+SELECT y.d, z.a FROM v x LEFT JOIN t y ON x.b = y.b LEFT JOIN u z ON x.d = z.a AND z.b = 1 WHERE y.b = 'x6' AND y.d = 'x5': 
+SELECT x.a, count(*), group_concat(y.b) FROM v x JOIN u y ON x.c = y.d WHERE x.a IN (SELECT b FROM t WHERE a > 3) AND y.c <> 5 GROUP BY x.a:  4/1/3.0 8/5/4.0,7.0,1.0,2.0,2.0 9/2/9.0,9.0
+SELECT x.c, x.a FROM v x WHERE x.c BETWEEN 4 AND 4:  4/6 4/x3 4/2 4/9 4/5
+SELECT y.a, y.d FROM u x JOIN u y ON x.c = y.a ORDER BY y.d, x.c:  5/2 9/3 9/3 9/3 9/3 x1/6 x1/6 5/8 9/8 9/8 9/8 9/8 x1/9 x1/9 4/x4 x2/x5
+SELECT x.b, x.c FROM t x WHERE x.c IN (SELECT b FROM t WHERE a > 3) AND x.d = 5: 
+SELECT y.a, x.a FROM v x JOIN u y WHERE x.d IS NULL AND x.b BETWEEN 4 AND 4: 
+SELECT z.c, count(*), group_concat(y.d) FROM t x JOIN t y ON x.c = y.b LEFT JOIN t z ON x.c = z.c WHERE x.b IS NOT NULL GROUP BY z.c: 
+SELECT DISTINCT x.c, x.b FROM u x JOIN u y ON x.a = y.a WHERE x.a IS NOT NULL:  N/0 4/4 1/9 9/x6 x0/9 9/4 x1/7 x1/3 N/6 1/1 5/3 9/1 1/2 x0/8 x2/2
+SELECT DISTINCT x.c, x.a, y.b FROM t x JOIN v y ON x.c = y.d JOIN t z ON x.d = z.c:  7/x6/2 x3/0/5 x3/0/8 0/0/0 4/0/0 4/0/x4 x3/7/5 x3/7/8 7/x0/2
+SELECT y.b, x.d FROM u x CROSS JOIN t y ON x.b = y.c WHERE x.c IS NULL:  0/x4
+SELECT group_concat(z.b), min(y.c) FROM v x LEFT JOIN t y ON x.b = y.a JOIN u z WHERE z.b BETWEEN 4 AND 4 AND z.b = 6:  N/N
+SELECT DISTINCT y.c, y.a FROM u x JOIN t y WHERE (y.a IS NOT NULL OR x.c IN (0)) AND y.d <> 9 LIMIT 3:  x0/7 7/x6 x3/0
+SELECT z.c, count(*), group_concat(y.d) FROM t x LEFT JOIN t y ON x.b < y.a LEFT JOIN v z ON y.d < z.c GROUP BY z.c:  1/10/0,0,0,0,0,0,0,0,0,0 2/64/0,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0 4/95/0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,0,0,0,0,0,1,1,1,1,1,2,2,2,2,2,0,0,0,0,0,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,0,0,0,0,0,1,1,1,1,1,2,2,2, ... 11 d5cff808bc0f07a8093cd7a0e2ccbb34
+SELECT DISTINCT x.d, y.c, x.a FROM t x JOIN u y ON x.c = y.d WHERE x.b IN (8,2,5):  4/x0/x6 x4/N/6
+SELECT y.c FROM t x JOIN v y ON x.c = y.c AND y.c > 9 WHERE x.c BETWEEN 3 AND 8 AND x.a IN (7): 
+SELECT x.a FROM t x WHERE x.a = 4: 
+SELECT x.c FROM v x WHERE x.d = 'x4' AND x.b IN (SELECT a FROM t): 
+SELECT x.d, y.a FROM v x LEFT JOIN t y ON x.c = y.a JOIN v z ON y.d = z.a ORDER BY y.d DESC:  x6/6 x3/6 2/6 x2/0 x2/0 x2/0 x2/0 x2/0 x2/0 N/0 N/0 N/0 N/0 N/0 N/0 x2/0 x2/0 5/x6 N/0 N/0 5/5 3/5
+SELECT x.c, x.b FROM v x WHERE x.a IN (SELECT d FROM u) AND ((x.a = 'x0' OR x.c BETWEEN 4 AND 5) OR x.a > 3):  x4/0 2/9 8/9 4/5 8/0 6/6 2/x6 x3/5 2/9 5/4 N/0 x2/2 0/6 4/3 4/2 N/2 4/x6 5/2
+SELECT DISTINCT x.a FROM v x CROSS JOIN v y WHERE y.a IN (0,3,7) AND x.b = 0:  9 8 4
+SELECT x.c, x.a FROM u x WHERE x.a IN (2): 
+SELECT group_concat(y.d), max(x.a) FROM v x JOIN t y ON x.c < y.a:  4,0,4,1,4,6,x3,x4,2,0,x2,4,0,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,2,0,x2,4,0,1,4,6,x3,0,x2,1,4,6,x3,x4,2,0,x2,4,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,0,x2,1,4,6,x3,0,x2,4,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,2,0,x2,4,0,1,4,6,x3,0,x2,1,4,6,x3,x4,2,0,x2,1,4,6,x3,x4,0,x2/x5
+SELECT x.d FROM v x WHERE x.d = 1 AND x.b > 7:  1
+SELECT x.a, y.a, y.c FROM u x JOIN t y ON x.c = y.b JOIN v z ON y.d = z.d WHERE z.a IN (SELECT d FROM u) AND z.a <= 4 ORDER BY y.c DESC:  5/5/x0
+SELECT DISTINCT x.c, x.a, x.a FROM v x WHERE x.c = 'x1': 
+SELECT x.d, x.d, x.d FROM t x WHERE (x.d IN (9) OR x.c = 1) AND x.d <> 5 ORDER BY x.b:  9/9/9
+SELECT group_concat(x.a), max(x.b) FROM t x WHERE x.a <= 5 AND x.c IN (SELECT c FROM u WHERE d > 3):  0,5/5
+SELECT x.c, x.c FROM t x WHERE (x.a <> 7 OR x.a IS NOT NULL):  x0/x0 7/7 x3/x3 0/0 4/4 9/9 x3/x3 9/9 x0/x0 7/7 9/9
+SELECT x.c, count(*), group_concat(x.b) FROM t x GROUP BY x.c:  0/1/0 4/1/5 7/2/8,4 9/3/9,5,9 x0/2/8,4 x3/2/5,x1
+SELECT DISTINCT y.a FROM v x JOIN v y ON x.c = y.b LIMIT 3:  x4 9 3
+SELECT x.b, y.b FROM u x JOIN t y ON x.b = y.c ORDER BY y.b, x.d:  0/0 7/4 9/5 4/5 4/5 9/5 4/5 7/8 9/9 9/9 9/9 9/9
+SELECT x.d, y.b, z.b FROM v x LEFT JOIN t y ON x.d = y.b JOIN u z LIMIT 4:  x6/N/0 x6/N/4 x6/N/9 x6/N/x6
+SELECT z.a, count(*), group_concat(y.d) FROM v x JOIN u y ON x.c = y.b JOIN v z ON y.b = z.d WHERE y.b IS NOT NULL AND x.d IS NULL GROUP BY z.a:  2/2/x2,5.0 4/2/x2,5.0 9/1/x4 x2/2/x2,5.0
+SELECT x.b, count(*), group_concat(x.b) FROM v x JOIN t y ON x.c = y.a WHERE y.b IN (8,2,'x1','x0') GROUP BY x.b:  1/1/1
+SELECT DISTINCT y.a, x.a, x.b FROM t x LEFT JOIN t y ON x.c = y.a:  x0/7/8 7/x6/8 N/0/5 0/0/0 N/7/9 N/7/x1 N/6/5 x0/5/4 7/x0/4
+SELECT y.c, x.b, y.d, y.c FROM u x LEFT JOIN t y ON x.c < y.a AND y.c IN (5,2) JOIN t z ORDER BY y.c, y.b:  N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/0/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/4/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/9/N/N N/x6/N/N N/x6/N/N N/x6/N/N N/x6/N/N ... 176 89d529152cfb5e0664c9bb4ef88e8a9c
+SELECT x.c FROM v x ORDER BY x.b DESC:  4 2 1 0 2 8 2 6 0 6 8 x3 4 5 4 5 2 N 4 x2 9 x6 N 6 8 x4 4
+SELECT y.c, z.a, x.a FROM u x LEFT JOIN t y ON x.d = y.d LEFT JOIN v z ON x.b = z.d WHERE y.c IN (SELECT a FROM v WHERE d > 3) AND y.a BETWEEN 2 AND 5 ORDER BY x.a, y.c LIMIT 1:  x0/N/5
+SELECT group_concat(x.d), min(x.d) FROM t x JOIN u y ON x.a = y.a AND y.a IN (SELECT d FROM u) LEFT JOIN t z ON x.d = z.d:  2,2,x4/2
+SELECT z.b, count(*), group_concat(z.a) FROM u x JOIN t y JOIN u z ON y.d = z.a GROUP BY z.b:  1/32/x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2,x2 2/16/x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4 3/16/x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3,x3 4/16/x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4
+== 108
+SELECT y.b, y.d, z.c FROM v x JOIN v y ON x.b = y.c LEFT JOIN u z ON x.a = z.a WHERE x.a <= 'x5' ORDER BY z.d:  3/4/N 4/x5/N 4/x5/N 4/x5/N x5/5/N x5/5/N 3/x4/3 0/2/3 1/5/3 3/x4/3 0/2/3 1/5/3 3/x4/0 0/2/0 1/5/0 3/x4/x0 1/9/1 0/2/x0 1/5/x0 4/8/1 4/x5/1 3/8/7 1/9/7 2/8/7 6/6/7
+SELECT x.b FROM v x JOIN v y ON x.c = y.c:  3 3 3 3 3 3 x4 x4 x5 x5 3 3 3 5 2 2 1 2 2 2 3 0 0 0 6 6 6 1 1 1 4 5 4 x5
+SELECT group_concat(x.b), max(y.c) FROM t x LEFT JOIN t y ON x.d = y.d:  x1,6,6,1,1,x0,1,8,8,8,6,6,6,5,5,5,3,4,4,3,3,6,6,6,3,3,3,1,1,1,0,x1,x1,7,7,8/x6
+SELECT y.b, count(*), group_concat(y.d) FROM v x LEFT JOIN v y ON x.a = y.b JOIN v z WHERE z.d > 7 GROUP BY y.b:  N/99/N 1/54/9,9,9,9,9,9,9,9,9,5,5,5,5,5,5,5,5,5,9,9,9,9,9,9,9,9,9,5,5,5,5,5,5,5,5,5,9,9,9,9,9,9,9,9,9,5,5,5,5,5,5,5,5,5 2/18/x0,x0,x0,x0,x0,x0,x0,x0,x0,8,8,8,8,8,8,8,8,8 3/90/8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,1,1,1,1,1,1,1,1,1,x4,x4,x4,x4,x4,x4,x4,x4,x4,4,4,4,4,4,4,4,4,4,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,1,1,1,1,1,1,1,1,1,x4,x4,x4,x4,x4,x4,x4,x4,x4,4,4,4,4,4,4,4,4,4 x4/9/5,5,5,5,5,5,5,5,5
+SELECT x.b, y.b FROM u x LEFT JOIN v y ON x.c = y.a JOIN v z ON y.c = z.c WHERE (z.b IN (5) OR y.d <= 4) AND y.a = 2: 
+SELECT x.c FROM u x LIMIT 4:  x3 3 7 x0
+SELECT y.c FROM t x JOIN v y ON x.d < y.b WHERE y.b <= 8:  5 5 2 2 8 8 8 4 4 4 7 7 7 7 4 4 4 4 9 9 9 9 2 2 2 2 6 6 6 6 0 0 0 0 0 0 0 3 3 3 3 3 3 3 x2 x2 x2 x2 x2 x2 x2 x2 x3 x3 x3 x3 x3 x3 x3 x3 4 4 4 4 4 4 4 4
+SELECT group_concat(x.a), min(x.a) FROM u x WHERE x.b <> 3 AND x.a IN (SELECT d FROM v):  5,5,2,2,3,6,4,4,4,5,6,5,2,5,1,7/1
+SELECT z.d FROM u x LEFT JOIN u y ON x.b < y.a LEFT JOIN t z ON x.b = z.b WHERE x.d IS NULL AND y.c <= 3: 
+SELECT x.b, count(*), group_concat(x.d) FROM v x LEFT JOIN t y ON x.c = y.c JOIN t z ON x.c = z.d WHERE x.a IS NOT NULL GROUP BY x.b:  0/4/2,2,2,2 1/4/5,5,5,5 2/3/x0,8,8 3/15/8,8,8,8,8,1,1,1,1,1,1,1,1,4,4 4/5/8,8,x5,x5,x5 6/2/6,6 x4/3/5,5,5 x5/1/9
+SELECT x.b FROM u x ORDER BY x.d DESC:  0 x3 1 8 6 0 7 6 1 x3 9 0 7 6 9 1 4 2 4 x1 9 5 x3
+SELECT x.d FROM v x LEFT JOIN v y ON x.c = y.d AND y.c = NULL WHERE y.d = 'x0' AND x.a IN (SELECT d FROM u): 
+SELECT DISTINCT x.c, x.c, x.c FROM v x WHERE x.a IN (SELECT b FROM v WHERE a > 3):  4/4/4 x2/x2/x2 8/8/8 2/2/2 x3/x3/x3 3/3/3 x5/x5/x5
+SELECT x.d, x.b, z.a FROM t x JOIN v y ON x.a < y.d JOIN v z ON y.c = z.b ORDER BY z.a, z.b LIMIT 2:  0/6/N 7/1/N
+SELECT z.d, y.d FROM v x JOIN u y ON x.b = y.a CROSS JOIN v z ON y.b = z.b AND z.c IN ('x1',7,7,9) WHERE y.a BETWEEN 3 AND 6 ORDER BY y.d, x.c: 
+SELECT DISTINCT x.a FROM v x WHERE (x.d IN ('x2') OR x.b = 'x1'): 
+SELECT y.a, z.d, y.d FROM u x JOIN v y JOIN v z ORDER BY y.d, y.d:  9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/8/1 9/1/1 9/1/1 9/1/1 9/1/1 ... 7452 7237e02f507a5ef23b8cd7c969092262
+SELECT x.c, x.d FROM v x WHERE x.a <> 2:  7/8 4/8 9/1 7/5 8/9 x2/3 5/9 4/8 6/4 2/2 4/6 2/5 0/8 x3/7 3/x5 x5/5
+SELECT y.c FROM u x JOIN u y ON x.a = y.c JOIN t z ON y.a = z.b ORDER BY z.b DESC:  3 7 3 7
+SELECT x.c, count(*), group_concat(x.d) FROM t x JOIN t y ON x.b = y.c JOIN t z ON x.c = z.a WHERE y.a <> 8 AND x.a = 2 GROUP BY x.c: 
+SELECT x.d, x.c, y.a FROM t x JOIN u y ON x.d = y.d:  3/8/0 3/2/0 3/x6/0 4/9/2 9/2/0 9/x3/0 0/x3/5 0/x4/5 0/x3/5 0/x4/5 2/4/2 3/8/2 3/2/2 3/x6/2 4/9/x1 9/2/6 9/x3/6 3/8/4 3/2/4 3/x6/4 x4/7/5 1/2/0 4/9/x1 8/9/4 8/9/3 2/4/5 6/2/x6 6/0/x6 9/2/4 9/x3/4
+SELECT x.a, x.d, x.d FROM t x ORDER BY x.d, x.b LIMIT 2:  x5/N/N 4/0/0
+SELECT x.a, y.b, x.d, x.b FROM t x JOIN t y ON x.d = y.d WHERE x.b = 3 ORDER BY x.b, x.a:  4/3/4/3 4/6/7/3 4/3/7/3 4/1/7/3 x2/4/6/3 x2/3/6/3
+SELECT y.a, y.b FROM u x LEFT JOIN v y ON x.a = y.d WHERE y.b IN (8) AND x.d IN (SELECT d FROM u): 
+SELECT x.c, x.b FROM t x ORDER BY x.b, x.a:  9/N 9/0 x4/1 4/1 x5/1 9/3 1/3 0/3 2/4 x6/5 x3/6 4/6 2/6 x3/7 8/8 7/8 2/x0 2/x1 9/x1
+SELECT group_concat(x.a), max(x.b) FROM t x:  6,9,x2,6,9,6,8,8,3,x2,0,4,4,0,1,6,9,4,x5/x1
+SELECT group_concat(x.b), max(x.c) FROM u x JOIN v y ON x.a = y.b AND y.a BETWEEN 0 AND 6 JOIN t z ON y.b < z.a:  9,0,2,1,6,x1,7,6,4,6,5,x3,4,0,x3,5,x3,4,0,x3,9,0,2,1,6,x1,7,6,4,6,5,x3,4,0,x3,5,x3,4,0,x3,9,0,2,1,6,x1,7,6,4,6,5,x3,4,0,x3,5,x3,4,0,x3,9,0,2,1,6,x1,7,6,4,6,5,x3,4,0,x3,5,x3,4,0,x3,9,0,2,1,6,x1,7,6,4,6,5,x3,4,0,x3,5,x3,4,0,x3,9,0,2,1,6,x1,7,6,4,6,5,x3,4,0,x3,5,x3,4,0,x3,9,0,2,1,6,x1,7,6,4,6,5,x3,4,0 ... 1 2d4d611f6076756b4630e0e1dc64b041
+SELECT x.d, z.b FROM v x LEFT JOIN v y ON x.b = y.a JOIN v z ON y.b < z.a:  9/3 5/3 x0/3 8/3 9/3 5/3 8/3 8/3 1/3 x4/3 4/3 8/3 8/3 1/3 x4/3 4/3 9/3 5/3 9/3 5/3 9/3 5/3 x0/3 8/3 9/3 5/3 8/3 8/3 1/3 x4/3 4/3 8/3 8/3 1/3 x4/3 4/3 9/3 5/3 9/x4 5/x4 x0/x4 8/x4 9/x4 5/x4 8/x4 8/x4 1/x4 x4/x4 4/x4 8/x4 8/x4 1/x4 x4/x4 4/x4 9/x4 5/x4 9/x5 5/x5 x0/x5 8/x5 9/x5 5/x5 8/x5 8/x5 1/x5 x4 ... 215 d93267171c794d274ee67b2077cc6ce2
+SELECT x.d, y.b, x.c FROM u x LEFT JOIN t y ON x.b < y.c JOIN v z ON x.d = z.a ORDER BY x.c, z.d:  3/x1/0 3/6/0 3/1/0 3/1/0 3/8/0 3/5/0 3/3/0 3/6/0 3/1/0 3/0/0 3/7/0 3/8/0 3/N/0 x3/1/0 x3/5/0 x3/1/0 3/x1/0 3/6/0 3/1/0 3/1/0 3/8/0 3/5/0 3/3/0 3/6/0 3/1/0 3/0/0 3/7/0 3/8/0 3/N/0 9/x1/1 9/6/1 9/1/1 9/x0/1 9/1/1 9/8/1 9/6/1 9/5/1 9/3/1 9/4/1 9/6/1 9/3/1 9/1/1 9/0/1 9/x1/1 9/7/1 9/8/1 9/N/1 9/x1/1 9/ ... 307 d9c242063315417ef0b47517e7deda5d
+SELECT group_concat(z.d), max(z.c) FROM v x JOIN v y ON x.d = y.d LEFT JOIN v z ON y.b = z.d AND z.d IN (8,'x1','x3',5) WHERE (y.d = 7 OR y.c IN (0,1,7)):  5,5,5/x5
+SELECT x.a, x.c FROM v x WHERE x.d <> 'x5' AND x.d = 6:  x3/4
+SELECT group_concat(y.c), min(y.c) FROM u x LEFT JOIN t y ON x.a < y.d:  7,9,7,9,9,2,x3,7,9,4,1,x5,9,2,x3,7,9,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,2,0,4,1,x5,9,2,x3,7,9,9,2,0,4,1,x5,9,2,x3,7,9,8,2,x6,9,2,0,4,1,x5,9,2,x3,7,9,8,2,x6,9,2,0, ... 1 99187dc8c45614b68454eaff7188d573
+SELECT x.a, z.d, y.b FROM t x JOIN u y ON x.a = y.a JOIN v z ON x.a = z.c ORDER BY y.b, z.a LIMIT 3: 
+SELECT y.b, x.c, y.d FROM t x JOIN t y ON x.d = y.c AND y.a IN (SELECT c FROM t):  6/9/7 8/4/x4 8/1/x4 8/x5/x4 x0/4/1 3/2/4 3/x3/4 3/2/7 0/2/8 0/x3/8 8/9/3 N/2/x6 N/x3/x6 1/7/0 x1/2/N x1/x3/N
+SELECT DISTINCT x.a FROM v x WHERE x.a IN ('x4') AND x.b = 'x1': 
+SELECT y.d, y.a, x.b FROM t x JOIN u y ON x.c = y.b WHERE y.d BETWEEN 3 AND 4 AND x.d IN (7) ORDER BY x.d DESC:  3/4/6 3/2/3
+SELECT x.c FROM u x WHERE x.d = 'x5': 
+SELECT DISTINCT x.b FROM v x JOIN t y WHERE (y.b > 'x4' OR x.c IS NOT NULL) AND y.a IS NULL: 
+SELECT x.d FROM u x ORDER BY x.d:  0 0 1 2 2 3 3 3 4 4 4 5 5 5 6 8 8 9 9 9 x2 x3 x4
+SELECT DISTINCT y.c, x.d FROM v x JOIN t y ON x.a = y.b AND y.c IN (NULL) WHERE y.b > 4 AND x.b = 9: 
+SELECT x.d, x.d, x.b, x.c FROM v x WHERE x.a = 2 ORDER BY x.c, x.a:  x0/x0/2/8
+SELECT z.c FROM t x JOIN u y ON x.d = y.b JOIN v z WHERE ((x.a IS NOT NULL OR y.b IN ('x2',0)) OR z.c BETWEEN 0 AND 7) AND z.b = 'x6' ORDER BY x.c DESC: 
+SELECT y.d, y.b, x.a FROM v x LEFT JOIN u y ON x.d = y.a WHERE x.a IN (3,6,2,6) AND x.b <= 'x2':  N/N/2 N/N/3 8/7/3
+SELECT z.c, y.a FROM u x CROSS JOIN v y ON x.d = y.d AND y.c = 'x4' JOIN u z ON x.d = z.c WHERE x.c = 'x3': 
+SELECT x.c FROM v x WHERE (x.b > 1 OR x.d IN (4)):  7 4 9 7 8 2 x2 8 4 6 4 0 x3 3 x5
+SELECT y.d, z.b FROM v x CROSS JOIN v y ON x.a = y.d AND y.d IS NULL JOIN u z ON x.a = z.c: 
+SELECT DISTINCT y.b, x.d FROM u x JOIN u y ON x.a = y.a:  2/3 0/3 9/3 6/4 1/4 x1/4 x3/x3 5/x3 0/x3 4/x3 9/5 2/9 0/9 9/9 x3/0 5/0 0/0 4/0 6/2 1/2 x1/2 6/3 1/3 x1/3 7/4 9/4 8/9 x3/9 4/3 x3/x4 5/x4 0/x4 4/x4 2/1 0/1 9/1 4/8 6/8 7/8 x3/2 5/2 0/2 4/2 8/5 x3/5 0/5 1/6 4/9 6/9
+SELECT x.a, y.c, x.a FROM u x LEFT JOIN u y ON x.b = y.d WHERE y.c = 4 ORDER BY x.b: 
+SELECT x.b, z.d, x.b FROM v x JOIN u y LEFT JOIN t z ON x.b = z.c AND z.a IN (SELECT a FROM t) WHERE y.a IS NOT NULL AND y.c = 7:  0/6/0 1/7/1 1/7/1 2/3/2 2/6/2 2/9/2 2/1/2 2/3/2 2/6/2 2/9/2 2/1/2 3/N/3 3/N/3 3/N/3 3/N/3 3/N/3 4/7/4 4/2/4 4/7/4 4/2/4 5/N/5 5/N/5 6/N/6 x4/0/x4 x5/7/x5 x5/7/x5 0/6/0 1/7/1 1/7/1 2/3/2 2/6/2 2/9/2 2/1/2 2/3/2 2/6/2 2/9/2 2/1/2 3/N/3 3/N/3 3/N/3 3/N/3 3/N/3 4/7/4 4/2/4 4/7/4 4/2/4 5/N/5 5/N/5 6/N/6 ... 78 af9ba7b3095f1e54256265f6f0a7f6fd
+SELECT x.c, x.a FROM v x ORDER BY x.a, x.d LIMIT 6:  2/N 2/1 x3/1 4/1 8/2 x2/3
+SELECT y.a FROM u x LEFT JOIN t y ON x.b = y.c:  N 4 0 9 x5 6 9 4 8 4 N 8 1 N 8 6 4 0 9 x5 N 8 6 6 9 4 x2 x2 6 3 0 x2 N 6 9 4 0 9 x5 x2
+SELECT DISTINCT x.b, x.b FROM u x WHERE x.a IN (0,8,'x0') AND x.d <> 0:  2/2 0/0 9/9
+SELECT x.d, x.a FROM t x JOIN v y ON x.b = y.b WHERE y.d <> 9 ORDER BY x.a, y.d:  8/0 4/4 7/4 4/4 7/4 0/4 4/4 4/4 7/4 7/4 4/4 7/4 3/6 2/6 0/6 3/6 6/6 6/6 7/8 7/9 6/x2 6/x2 3/x2 6/x2 6/x2 6/x2
+SELECT group_concat(x.a), max(y.d) FROM v x CROSS JOIN v y ON x.a = y.a JOIN t z WHERE y.d BETWEEN 0 AND 6 AND y.a IN (SELECT c FROM v):  9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0,9.0 ... 1 87b61849ed24e114cd54717a2630038c
+SELECT y.d, x.b FROM t x CROSS JOIN t y ON x.d = y.c LIMIT 1:  6/6
+SELECT x.a, count(*), group_concat(x.c) FROM v x GROUP BY x.a:  N/1/2.0 1/3/4.0,2.0,x3 2/1/8.0 3/2/x2,3.0 7/2/4.0,2.0 8/1/8.0 9/4/7.0,9.0,5.0,6.0 x1/1/7.0 x3/1/4.0 x4/1/x5 x6/1/0.0
+SELECT x.c FROM t x WHERE x.b = 4:  2
+SELECT x.a, count(*), group_concat(x.a) FROM u x GROUP BY x.a:  x6/1/x6 x1/2/x1,x1 7/1/7 6/2/6,6 5/5/5,5,5,5,5 4/3/4,4,4 3/1/3 2/3/2,2,2 1/1/1 0/3/0,0,0 N/1/N
+SELECT x.c, x.d FROM t x:  9/N x3/0 x4/0 2/1 4/2 8/3 2/3 x6/3 9/4 2/6 0/6 4/7 1/7 x5/7 9/8 2/9 x3/9 7/x4 9/x6
+SELECT x.a, x.d FROM t x LEFT JOIN u y ON x.b = y.c WHERE y.a BETWEEN 1 AND 7 ORDER BY x.d, x.c:  0/1
+== 114
+SELECT z.a, z.c, z.c FROM t x JOIN v y LEFT JOIN v z ON y.c = z.d WHERE x.b BETWEEN 1 AND 7 AND y.b IN (2,'x4',6) LIMIT 4: 
+SELECT x.b, y.b, z.d FROM t x JOIN v y ON x.a = y.d JOIN t z ON y.d = z.c WHERE y.d IS NULL: 
+SELECT y.b, count(*), group_concat(y.c) FROM t x JOIN v y ON x.a = y.b WHERE x.d > 6 AND x.a > 'x5' GROUP BY y.b: 
+SELECT x.a, count(*), group_concat(x.a) FROM t x JOIN u y GROUP BY x.a: 
+SELECT z.b, y.d FROM u x LEFT JOIN t y ON x.d = y.b JOIN v z ON x.b = z.c WHERE y.a = 6: 
+SELECT x.a FROM u x JOIN t y WHERE x.c <> 2 ORDER BY y.d: 
+SELECT x.c FROM u x WHERE x.b <> 9 AND x.b BETWEEN 2 AND 6:  5 8 x2 N 7 3 8 5
+SELECT group_concat(x.c), max(x.c) FROM t x LEFT JOIN t y ON x.d < y.c:  N/N
+SELECT z.d FROM v x LEFT JOIN u y ON x.d = y.c LEFT JOIN v z ON y.a = z.c AND z.b BETWEEN 1 AND 5 WHERE z.b <= 'x2':  6 6 0
+SELECT z.a, x.d, z.b, x.d FROM u x JOIN t y ON x.a = y.b JOIN v z ON y.d < z.d AND z.b = 6 WHERE z.a IS NOT NULL ORDER BY x.d, y.c: 
+SELECT x.a, x.c, x.b FROM u x WHERE x.c IS NULL AND x.b > 'x5': 
+SELECT group_concat(x.b), max(z.c) FROM u x JOIN t y ON x.b = y.a JOIN v z ON y.b = z.d WHERE z.a > 0 AND x.b IS NULL:  N/N
+SELECT x.a, x.b FROM t x JOIN t y WHERE y.b IS NOT NULL: 
+SELECT x.d, x.c, x.a, x.d FROM u x WHERE (x.a = 6 OR x.c IN (SELECT d FROM t WHERE c > 3)) AND x.c = 9 ORDER BY x.d, x.b: 
+SELECT z.c, y.b FROM v x LEFT JOIN u y ON x.b = y.b AND y.b IS NULL JOIN u z ON y.c = z.c WHERE x.b IS NOT NULL AND x.c BETWEEN 1 AND 8: 
+SELECT x.b, x.a, x.b FROM v x WHERE x.a IS NOT NULL ORDER BY x.b, x.c LIMIT 5:  0/3/0 0/4/0 1/2/1 2/x1/2 3/x4/3
+SELECT group_concat(y.c), min(y.d) FROM u x JOIN u y ON x.c = y.d WHERE y.a IN (NULL,1,6):  N/N
+SELECT group_concat(z.d), max(y.a) FROM v x JOIN u y JOIN v z ON y.c = z.d WHERE (z.d > 3 OR y.b IS NOT NULL) AND x.a > 0:  8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,8.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6,x6 ... 1 6a43be2408c18ea079ae632dc5b2612f
+SELECT x.d FROM v x JOIN u y ON x.c = y.b ORDER BY y.c:  4 2 0 7 N 7 4 4 x3 3 7 x6 6 0 7 x6 4 7 x6 2 0 2 0 0 3 2 0
+SELECT x.a, y.c, x.d FROM v x LEFT JOIN v y ON x.c = y.a:  x1/N/4 5/N/x3 4/N/0 3/N/2 2/N/1 1/N/7 6/N/N 2/N/1 1/N/3 x1/N/1 2/N/N 3/N/7 x4/N/0 8/N/4 9/N/0 8/N/8 8/N/7 3/7/6 x3/5/3 x3/6/3 N/N/0 x6/N/x6
+SELECT group_concat(y.a), min(x.c) FROM t x JOIN t y ON x.d = y.b JOIN t z WHERE x.b = 3:  N/N
+SELECT x.d, x.d FROM u x ORDER BY x.a:  1/1 9/9 0/0 1/1 9/9 6/6 0/0 4/4 5/5 7/7 1/1 2/2 9/9 x6/x6 7/7 0/0 x2/x2 9/9 2/2 3/3 3/3 3/3
+SELECT y.b, x.d FROM t x JOIN u y JOIN u z ON y.c = z.a: 
+SELECT group_concat(y.a), min(x.b) FROM t x JOIN t y ON x.d = y.d AND y.c <= 9:  N/N
+SELECT x.d FROM t x: 
+SELECT y.a, x.b FROM t x JOIN v y ON x.c = y.d WHERE x.d > 'x1' AND (y.d IS NULL OR (x.a <= 7 OR x.a = 'x6')) ORDER BY x.b, x.c LIMIT 4: 
+SELECT z.a, count(*), group_concat(x.d) FROM t x JOIN v y ON x.c = y.b LEFT JOIN u z ON y.d = z.b GROUP BY z.a: 
+SELECT x.a, count(*), group_concat(x.c) FROM u x GROUP BY x.a:  N/1/7.0 0/2/0.0,7.0 1/1/2.0 2/2/9.0,x2 3/3/3.0,5.0 5/1/9.0 8/3/x2,9.0,4.0 9/2/7.0,0.0 x0/1/2.0 x1/1/8.0 x3/2/8.0,x4 x4/2/5.0,4.0 x6/1/x6
+SELECT x.b, x.b FROM u x WHERE x.b BETWEEN 3 AND 6 AND x.c = 6: 
+SELECT z.c, count(*), group_concat(x.a) FROM u x CROSS JOIN v y ON x.d = y.d AND y.d IN (SELECT b FROM v WHERE d > 3) JOIN v z ON y.c < z.a WHERE y.a IS NOT NULL GROUP BY z.c:  3/22/3.0,3.0,3.0,9.0,9.0,9.0,x0,x0,x0,x4,x4,x4,x4,0.0,0.0,0.0,5.0,5.0,5.0,2.0,x6,x6 5/18/3.0,3.0,3.0,9.0,9.0,9.0,x0,x0,x0,x4,x4,0.0,0.0,0.0,5.0,5.0,5.0,x6 6/18/3.0,3.0,3.0,9.0,9.0,9.0,x0,x0,x0,x4,x4,0.0,0.0,0.0,5.0,5.0,5.0,x6 7/21/3.0,3.0,3.0,9.0,9.0,9.0,x0,x0,x0,x4,x4,x4,x4,0.0,0.0,0.0,5.0,5.0,5.0,x6,x6 x1/21/3.0,3.0,3.0,9.0,9.0,9.0,x0,x0,x0,x4,x4,x4,x4,0.0,0.0,0.0,5.0,5.0,5.0,x6,x6
+SELECT x.b, x.d, x.c FROM u x WHERE x.d = 'x4' AND x.c IS NULL: 
+SELECT DISTINCT y.d, y.c FROM v x JOIN t y ON x.b = y.c AND y.b <> 6: 
+SELECT z.a FROM t x JOIN v y JOIN t z ON x.d < z.a AND z.d IN ('x1',1,'x6',2): 
+SELECT x.a, x.d, y.c FROM t x JOIN u y ON x.d = y.a ORDER BY x.a DESC: 
+SELECT x.a, x.a, x.a FROM v x JOIN u y ON x.c = y.b WHERE y.b = 1:  3/3/3 3/3/3 3/3/3 3/3/3 9/9/9 9/9/9 9/9/9 9/9/9
+SELECT y.d, x.b, y.d FROM u x CROSS JOIN u y WHERE (x.b BETWEEN 0 AND 6 OR x.a IN (SELECT b FROM t WHERE b > 3)) AND x.c IN (SELECT d FROM t): 
+SELECT group_concat(x.c), min(x.c) FROM u x WHERE x.a IS NULL:  7.0/7
+SELECT z.c FROM v x LEFT JOIN t y ON x.c = y.a JOIN u z ON y.a = z.c WHERE x.c > 0: 
+SELECT x.a, x.d FROM t x WHERE x.d <= 5 AND x.c IN (9) ORDER BY x.d, x.c: 
+SELECT y.b, x.a, x.d, x.c FROM t x JOIN t y WHERE y.d IS NOT NULL ORDER BY x.c, y.d: 
+SELECT x.b, x.d, x.c FROM v x WHERE x.d <= 1:  1/1/5 x6/1/x0 2/1/5 0/0/8 3/0/7 4/0/1 8/0/7
+SELECT y.c, y.b FROM t x CROSS JOIN v y ON x.a < y.a ORDER BY y.b, x.a: 
+SELECT y.d, y.a, y.a FROM t x JOIN v y ON x.d = y.d JOIN t z ON x.c = z.b: 
+SELECT y.c, z.a, y.b FROM t x CROSS JOIN u y ON x.b = y.d LEFT JOIN v z ON y.b = z.d: 
+SELECT x.d, x.a, x.c, x.d FROM t x WHERE x.a = 'x0' AND x.b <= 5 ORDER BY x.d, x.d: 
+SELECT DISTINCT y.c, y.b FROM t x LEFT JOIN v y ON x.b = y.d JOIN u z: 
+SELECT group_concat(y.a), min(x.a) FROM u x LEFT JOIN t y ON x.b = y.d AND y.a <= 9 JOIN v z ON x.a < z.d WHERE y.a IN (SELECT c FROM u):  N/N
+SELECT group_concat(x.a), max(x.b) FROM u x WHERE x.c IN ('x4') AND x.a BETWEEN 4 AND 6:  N/N
+SELECT group_concat(x.b), min(y.b) FROM v x LEFT JOIN u y ON x.c = y.b CROSS JOIN v z ON y.a = z.b WHERE z.a = 'x4' AND y.a = 3:  x0,x0/6
+SELECT x.d, x.b, y.b FROM u x LEFT JOIN v y ON x.d = y.b WHERE y.a <= 'x0' AND y.b IS NOT NULL ORDER BY y.d DESC LIMIT 5:  7/N/7 7/1/7 5/4/5 6/8/6 0/0/0
+SELECT x.c FROM u x WHERE x.b = 0 ORDER BY x.d:  2
+SELECT DISTINCT x.c, x.c, x.a FROM u x WHERE (x.a <= 1 OR x.b <= NULL) AND x.b = 2: 
+SELECT y.c, x.d, y.d FROM v x JOIN v y ON x.a = y.b ORDER BY y.d, y.d:  x0/x6/1 9/1/3 9/4/3
+SELECT x.b, x.b FROM u x WHERE x.c <> 8:  3/3 0/0 1/1 2/2 1/1 x5/x5 1/1 x3/x3 3/3 6/6 x4/x4 N/N 4/4 x6/x6 1/1 8/8 8/8 9/9 x1/x1
+SELECT x.d, x.a FROM v x WHERE x.c > 3 ORDER BY x.a, x.d:  0/N 3/1 1/2 1/2 6/3 0/4 x3/5 N/6 8/8 1/x1 4/x1 3/x3 0/x4
+SELECT group_concat(x.d), max(x.b) FROM v x LEFT JOIN v y ON x.b < y.d WHERE x.d IS NOT NULL AND y.a IS NULL:  1.0/x6
+SELECT DISTINCT x.d, y.a FROM t x JOIN t y LIMIT 6: 
+SELECT group_concat(z.c), max(z.a) FROM v x JOIN v y ON x.b < y.b AND y.b <> 3 LEFT JOIN v z ON y.a = z.b WHERE x.c IN (SELECT d FROM v) AND (x.b IS NOT NULL OR z.c = 'x0'):  9,9,x0,9,x0,9,9,9,9,x0,9,x0,9,x0,9,x0,9,9,9/2
+SELECT group_concat(x.b), max(z.c) FROM t x LEFT JOIN u y ON x.d = y.c JOIN v z ON y.b = z.a:  N/N
+SELECT z.b, y.a, y.c FROM v x JOIN u y ON x.b = y.d JOIN v z ON x.b = z.d WHERE y.c IN (SELECT b FROM t) AND x.d IS NOT NULL ORDER BY x.b: 
+== 117
+SELECT x.d, y.d, y.a FROM v x JOIN t y JOIN v z ON y.c = z.c ORDER BY x.a: 
+SELECT y.c, x.a, x.b FROM t x JOIN u y WHERE y.a <> 'x2' ORDER BY x.b, x.a: 
+SELECT x.c FROM t x: 
+SELECT group_concat(x.a), max(x.c) FROM t x WHERE x.d BETWEEN 1 AND 5 AND x.b IN (6,'x1',1):  N/N
+SELECT y.a, y.a, x.d FROM v x JOIN v y ON x.a = y.a:  x4/x4/2 x4/x4/2 x4/x4/2 5/5/2 x4/x4/2 x4/x4/2 x4/x4/2 0/0/x2 0/0/x2 1/1/7 x3/x3/3 x2/x2/6 x5/x5/2 0/0/7 0/0/7 9/9/x6 8/8/2 8/8/2 8/8/2 8/8/2 8/8/2 8/8/2 8/8/2 8/8/2 x4/x4/5 x4/x4/5 x4/x4/5 2/2/2 2/2/2 8/8/9 8/8/9 8/8/9 8/8/9 2/2/9 2/2/9 8/8/x2 8/8/x2 8/8/x2 8/8/x2 7/7/7 4/4/1 x6/x6/x5 x1/x1/0
+SELECT x.b FROM u x JOIN u y ON x.d = y.c ORDER BY x.d: 
+SELECT x.a, x.b, x.d FROM t x LIMIT 1: 
+SELECT y.c FROM u x JOIN v y WHERE y.a IN (SELECT c FROM t WHERE d > 3) AND y.d IS NULL: 
+SELECT x.c, x.c, x.b FROM u x WHERE x.c IS NULL ORDER BY x.b, x.d:  N/N/1
+SELECT z.a FROM v x JOIN u y ON x.d = y.d AND y.b = 3 CROSS JOIN t z ON x.b = z.d WHERE y.b <> 1: 
+SELECT y.c, y.d, z.c FROM v x JOIN u y JOIN u z WHERE z.c IS NULL ORDER BY z.c, z.a:  2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 2/x0/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 6/1/N 3/9/N 3/9/N 3/9/N 3/9/N 3/ ... 105 34e880f99d967a10ed48c94201e45cba
+SELECT group_concat(x.c), min(x.c) FROM t x:  N/N
+SELECT group_concat(x.b), min(y.b) FROM u x LEFT JOIN u y ON x.a = y.b:  x4,1,6,x0,2/2
+SELECT x.a, x.d, x.a FROM v x WHERE x.b IN (SELECT d FROM u WHERE b > 3):  x4/2/x4 x4/2/x4 0/x2/0 x4/5/x4 2/2/2
+SELECT x.d, x.a FROM t x WHERE x.b IN (SELECT a FROM t): 
+SELECT y.b, y.d FROM v x LEFT JOIN t y ON x.b < y.c WHERE x.b > 8 AND x.b <= 9:  N/N N/N
+SELECT x.d, count(*), group_concat(y.d) FROM u x JOIN t y LEFT JOIN t z ON y.a = z.a GROUP BY x.d: 
+SELECT x.b FROM v x WHERE (x.d IN (8,5) OR x.a = 2) AND x.b = 4 LIMIT 3: 
+SELECT group_concat(x.a), min(x.a) FROM u x WHERE x.a IN (6,7,2,'x1') AND (x.a IS NULL OR x.d IS NOT NULL):  2/2
+SELECT DISTINCT x.b FROM u x WHERE x.b BETWEEN 0 AND 7:  1 6 2
+SELECT DISTINCT x.a, y.d, x.b FROM t x JOIN v y ON x.b = y.d: 
+SELECT z.a, y.d, y.a FROM v x LEFT JOIN v y ON x.d = y.a JOIN v z ON x.c = z.c AND z.d IS NULL LIMIT 4: 
+SELECT x.d, x.b, x.a FROM v x WHERE x.b IS NULL ORDER BY x.a, x.a:  x2/N/8
+SELECT DISTINCT z.c FROM u x JOIN t y ON x.c = y.d LEFT JOIN v z ON y.a = z.b AND z.a IN (SELECT b FROM v): 
+SELECT group_concat(z.b), min(z.d) FROM u x CROSS JOIN t y ON x.b = y.b JOIN t z ON x.d < z.a:  N/N
+SELECT x.b, x.a FROM u x WHERE x.a IN (SELECT d FROM v WHERE b > 3) AND x.c IN (SELECT d FROM u) ORDER BY x.d: 
+SELECT x.c, x.a, x.d, x.d FROM v x ORDER BY x.d, x.d:  4/x1/0/0 2/4/1/1 2/x4/2/2 1/5/2/2 4/x4/2/2 2/x5/2/2 2/8/2/2 5/8/2/2 2/2/2/2 4/x3/3/3 1/x4/5/5 x3/x2/6/6 6/1/7/7 7/0/7/7 x4/7/7/7 x1/8/9/9 7/2/9/9 6/0/x2/x2 2/8/x2/x2 9/x6/x5/x5 x2/9/x6/x6
+SELECT x.c, count(*), group_concat(x.d) FROM t x LEFT JOIN t y ON x.b = y.a WHERE x.c = 1 AND y.d IN (7,7,NULL) GROUP BY x.c: 
+SELECT x.b, x.c, x.b FROM u x ORDER BY x.b:  1/N/1 2/2/2 6/6/6 x0/3/x0 x4/6/x4
+SELECT group_concat(x.b), max(x.a) FROM u x JOIN v y WHERE y.d = 1:  x4,1,6,x0,2/9
+SELECT x.a, y.d, z.d FROM v x JOIN t y ON x.b = y.c JOIN v z ON y.d = z.b WHERE z.d = 6 AND z.c IN (SELECT a FROM u WHERE a > 3): 
+SELECT z.a FROM t x JOIN v y ON x.d = y.b JOIN t z ON x.d = z.c WHERE (x.d IS NULL OR x.b <> 0) AND z.c <= 6: 
+SELECT y.d FROM u x JOIN t y ON x.c = y.a AND y.d IN (SELECT a FROM u) JOIN u z ON x.c = z.a: 
+SELECT group_concat(y.d), max(y.d) FROM v x JOIN t y ON x.c < y.c AND y.d = 0:  N/N
+SELECT DISTINCT z.b FROM t x LEFT JOIN v y ON x.c = y.a JOIN t z ON x.b = z.d LIMIT 6: 
+SELECT group_concat(x.c), min(x.c) FROM t x LEFT JOIN u y ON x.b = y.d:  N/N
+SELECT x.d, count(*), group_concat(y.c) FROM u x JOIN v y ON x.c = y.d JOIN v z ON x.a = z.c WHERE x.a IS NOT NULL GROUP BY x.d:  1/1/x3 x0/7/1,2,2,2,2,4,5
+SELECT y.d, y.d FROM u x LEFT JOIN v y ON x.b < y.d AND y.b IN (SELECT b FROM u WHERE c > 3):  N/N N/N N/N N/N N/N
+SELECT x.a, count(*), group_concat(x.c) FROM t x WHERE x.c IN (SELECT a FROM v WHERE b > 3) GROUP BY x.a: 
+SELECT DISTINCT x.d, x.b, y.d FROM u x LEFT JOIN u y ON x.a = y.d WHERE y.d IS NOT NULL:  x0/2/9 2/1/2
+SELECT x.d, x.c FROM t x: 
+SELECT x.b, x.b, x.d FROM v x ORDER BY x.d DESC:  x1/x1/x6 0/0/x5 9/9/x2 N/N/x2 x0/x0/9 x1/x1/9 x6/x6/7 7/7/7 4/4/7 8/8/6 1/1/5 x2/x2/3 9/9/2 3/3/2 1/1/2 x6/x6/2 0/0/2 0/0/2 1/1/2 7/7/1 6/6/0
+SELECT z.d, z.c, z.d FROM v x JOIN v y LEFT JOIN t z ON y.b = z.a WHERE z.b IS NULL AND y.c IS NOT NULL:  N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N N/N/N ... 441 11e3d9d414b9b29ea35d41e6d9b7f438
+SELECT DISTINCT y.a FROM v x LEFT JOIN v y ON x.b = y.a:  9 N 1 x6 x2 8 7 x1 0 4
+SELECT x.c FROM t x LEFT JOIN u y ON x.c = y.b AND y.c = 'x0' LEFT JOIN t z ON x.c = z.c WHERE z.a <> 4 AND x.d <= 0: 
+SELECT y.b FROM v x JOIN u y ON x.c = y.d WHERE x.d IS NOT NULL: 
+SELECT x.b, x.b, y.d, y.a FROM u x LEFT JOIN t y ON x.b < y.c AND y.d > 0 WHERE y.c BETWEEN 2 AND 7 AND y.c IS NOT NULL ORDER BY y.a, y.b: 
+SELECT group_concat(x.b), min(x.a) FROM u x:  x4,1,6,x0,2/0
+SELECT x.d, x.c, x.c FROM u x:  x0/2/2 1/6/6 9/3/3 2/N/N 2/6/6
+SELECT z.a FROM u x JOIN t y ON x.d < y.a JOIN v z ON x.b = z.a AND z.b = 'x4' WHERE x.d = 2 AND z.c BETWEEN 4 AND 5 ORDER BY z.a DESC: 
+SELECT x.d, x.d FROM v x WHERE x.a > 1 ORDER BY x.c DESC LIMIT 5:  7/7 6/6 x6/x6 9/9 x5/x5
+SELECT x.a FROM u x JOIN u y ON x.b = y.a WHERE x.a IS NOT NULL ORDER BY x.b DESC:  9
+SELECT DISTINCT x.c, x.a, x.d FROM v x:  2/x4/2 1/5/2 4/x4/2 6/0/x2 6/1/7 4/x3/3 x3/x2/6 2/x5/2 7/0/7 x2/9/x6 2/8/2 5/8/2 1/x4/5 2/2/2 x1/8/9 7/2/9 2/8/x2 x4/7/7 2/4/1 9/x6/x5 4/x1/0
+SELECT x.a, y.d FROM u x JOIN t y: 
+SELECT x.b, x.c FROM t x WHERE x.d = 9 AND x.d BETWEEN 2 AND 7: 
+SELECT x.c FROM t x: 
+SELECT x.d, x.a FROM v x WHERE x.d IS NULL AND x.a > 3 ORDER BY x.b DESC: 
+SELECT x.d FROM u x:  x0 1 9 2 2
+SELECT group_concat(x.d), max(x.b) FROM u x WHERE x.a IS NOT NULL:  x0,1,9,2,2/x4
+SELECT group_concat(x.b), min(y.d) FROM t x JOIN v y ON x.d = y.c AND y.a IN (0,9) JOIN u z ON y.d < z.d:  N/N
+== 136
+SELECT DISTINCT x.b, x.a, x.b FROM t x WHERE x.a > 9:  x5/x3/x5 x0/x5/x0
+SELECT z.d, x.a, z.b FROM t x JOIN u y ON x.a = y.c JOIN t z ON y.a = z.b:  N/7/5 2/7/6 8/7/6 9/7/6 6/6/8 N/5/5 6/4/8 6/2/8 x5/1/x0 3/0/1 N/0/5
+SELECT x.c, x.b, x.c FROM t x WHERE x.c <> 9 AND x.c IN ('x3',5) ORDER BY x.a:  x3/2/x3 x3/N/x3 5/1/5
+SELECT x.c, count(*), group_concat(y.d) FROM u x JOIN t y ON x.b < y.b WHERE x.a BETWEEN 3 AND 4 AND x.a BETWEEN 1 AND 7 GROUP BY x.c:  x3/4/6,5,x5 2/10/7,8,6,2,3,5,x5,9
+SELECT x.d, x.c FROM v x WHERE x.d = 1:  1/6 1/6 1/7
+SELECT x.b FROM t x JOIN t y JOIN t z ON y.b = z.d WHERE y.c IN (SELECT b FROM t WHERE d > 3) AND y.a <= 'x3':  6 0 x0 0 1 5 8 6 x5 6 x3 2 N 6 0 x0 0 1 5 8 6 x5 6 x3 2 N 6 0 x0 0 1 5 8 6 x5 6 x3 2 N
+SELECT x.a, x.d, x.a FROM u x JOIN u y ON x.d = y.d WHERE y.b IS NULL ORDER BY x.c:  3/5/3
+SELECT x.d FROM t x JOIN v y ON x.d = y.c WHERE x.d = 5 AND (x.a IN (SELECT a FROM u) OR y.b IS NOT NULL):  5
+SELECT x.b, y.c, y.a FROM v x JOIN u y ON x.d = y.a JOIN u z WHERE x.d BETWEEN 2 AND 4 ORDER BY y.a DESC:  9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 9/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4 2/x3/4
+SELECT x.c FROM t x WHERE x.a IN (SELECT a FROM v):  x3 7 5 7 9
+SELECT x.a FROM t x WHERE x.a IN ('x3'):  x3
+SELECT x.b, x.b, x.b FROM u x WHERE x.b IS NOT NULL ORDER BY x.b, x.d:  0/0/0 1/1/1 1/1/1 2/2/2 2/2/2 2/2/2 3/3/3 3/3/3 3/3/3 4/4/4 4/4/4 4/4/4 5/5/5 6/6/6 7/7/7 8/8/8 8/8/8 9/9/9 x0/x0/x0 x3/x3/x3 x4/x4/x4 x4/x4/x4 x5/x5/x5
+SELECT y.b, x.c, x.d FROM v x LEFT JOIN v y ON x.b = y.d JOIN v z ON y.a = z.a WHERE z.c <= 'x2' ORDER BY x.d, z.a:  4/6/1 x1/6/1 x1/6/1 x4/7/1 x4/5/4 4/9/5 2/1/x1 2/1/x1 9/1/x1 9/1/x1
+SELECT group_concat(x.b), min(x.d) FROM u x:  1.0,8.0,2.0,2.0,2.0,8.0,0.0,x5,3.0,x3,6.0,3.0,1.0,9.0,4.0,7.0,3.0,4.0,5.0,4.0,x4,x0,x4/0
+SELECT y.b FROM u x JOIN t y ON x.b = y.b JOIN u z WHERE y.a IS NULL AND y.a IN (SELECT c FROM u): 
+SELECT y.c FROM v x LEFT JOIN u y ON x.a = y.b WHERE x.a BETWEEN 2 AND 9 AND y.d IN (2) ORDER BY x.a DESC:  8 8
+SELECT DISTINCT x.c, y.b FROM v x LEFT JOIN v y ON x.d = y.d:  6/2 6/5 6/x1 6/9 6/x4 5/2 5/9 9/x1 7/2 7/5 7/x1 3/x4 1/4 x3/x6
+SELECT x.b, count(*), group_concat(x.d) FROM u x JOIN u y ON x.d = y.d WHERE y.d = 'x6' GROUP BY x.b:  1/1/x6
+SELECT group_concat(x.b), min(x.a) FROM u x JOIN u y ON x.d = y.a AND y.a IN (SELECT c FROM t) WHERE x.d IN (SELECT d FROM v) AND y.b = 'x0':  N/N
+SELECT x.a, x.a, x.a FROM t x WHERE x.c IN (4) AND x.c <> 2 LIMIT 2: 
+SELECT DISTINCT x.c, x.a FROM v x WHERE x.b IS NOT NULL:  6/8 6/9 6/5 5/7 9/8 7/7 3/x3 1/0 x3/x1
+SELECT x.a, y.d, y.a FROM u x JOIN u y ON x.d = y.c WHERE x.c IS NULL AND y.b = 4 LIMIT 5: 
+SELECT DISTINCT x.a FROM v x:  0 5 7 8 9 x1 x3
+SELECT x.d, x.c, x.b, x.d FROM u x WHERE x.d = 7 ORDER BY x.d, x.d:  7/0/3/7
+SELECT x.b, x.a, x.b, x.b FROM t x WHERE (x.b = 8 OR x.d > 5) ORDER BY x.b, x.a:  0/N/0/0 2/0/2/2 6/N/6/6 6/5/6/6 8/9/8/8 x0/x5/x0/x0
+SELECT DISTINCT x.d FROM v x WHERE x.c IS NOT NULL:  1 4 0 5 2 x1 x2
+SELECT z.c, y.d FROM t x LEFT JOIN v y ON x.a = y.d JOIN t z ON x.a = z.b WHERE ((z.c IS NOT NULL OR z.d IN (SELECT b FROM v WHERE d > 3)) OR z.c IN (3,9,3,5)):  0/0 1/0 5/1 5/1 5/1 x3/2 6/5 0/N 7/N x0/N x1/N 9/N
+SELECT DISTINCT z.b, z.b, x.c FROM t x JOIN u y ON x.c = y.c LEFT JOIN u z ON y.c = z.b WHERE (x.c IS NOT NULL OR z.b > 1):  x3/x3/x3 7/7/7 6/6/6 5/5/5 1/1/1 0/0/0
+SELECT y.a, x.c, x.c FROM t x LEFT JOIN t y ON x.b = y.b WHERE x.c > 'x4': 
+SELECT y.a, count(*), group_concat(x.c) FROM u x JOIN t y ON x.d = y.c JOIN t z ON x.d = z.c GROUP BY y.a:  N/6/4,4,6,6,x5,2 1/4/4,4,1,1 4/4/4,4,6,6 5/2/0,0 6/5/1,5,2,7,0 7/1/2 9/2/0,0 x3/2/x3,4 x5/4/4,4,1,1
+SELECT z.a, x.d, y.d FROM u x JOIN t y LEFT JOIN u z ON x.d = z.d WHERE z.b IS NULL LIMIT 5:  3/5/7 3/5/8 3/5/6 3/5/2 3/5/4
+SELECT y.d FROM t x JOIN v y ON x.d = y.d CROSS JOIN u z ON x.c < z.c:  2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5
+SELECT z.c, z.c, y.c FROM v x LEFT JOIN t y ON x.c = y.b LEFT JOIN v z ON y.b = z.c WHERE x.d <> 7 AND y.c = 8 ORDER BY y.c LIMIT 6: 
+SELECT y.d, y.b, x.d FROM v x JOIN t y WHERE x.d = 9: 
+SELECT y.b FROM v x JOIN u y ON x.d = y.b AND y.a > 8 WHERE (y.c = 7 OR y.a = 'x4'): 
+SELECT DISTINCT x.c, y.b, x.d FROM v x LEFT JOIN u y ON x.d = y.b WHERE x.d IN (SELECT d FROM t WHERE c > 3) AND (y.d IS NULL OR y.d = 4) LIMIT 6: 
+SELECT y.c FROM t x LEFT JOIN u y ON x.c = y.b:  2 2 7 x4 7 x4 4 x3 2 2 4 1 N 8 8
+SELECT y.c, y.b, x.d FROM t x LEFT JOIN u y ON x.b = y.c WHERE y.a > 0 AND x.a = 6:  5/4/N
+SELECT z.b, y.b FROM t x CROSS JOIN t y CROSS JOIN v z ORDER BY x.b DESC:  x6/6 x4/6 x4/6 x1/6 x1/6 9/6 5/6 4/6 2/6 2/6 x6/0 x4/0 x4/0 x1/0 x1/0 9/0 5/0 4/0 2/0 2/0 x6/x0 x4/x0 x4/x0 x1/x0 x1/x0 9/x0 5/x0 4/x0 2/x0 2/x0 x6/0 x4/0 x4/0 x1/0 x1/0 9/0 5/0 4/0 2/0 2/0 x6/1 x4/1 x4/1 x1/1 x1/1 9/1 5/1 4/1 2/1 2/1 x6/5 x4/5 x4/5 x1/5 x1/5 9/5 5/5 4/5 2/5 2/5 x6/8 x4/8 x4/8 x1/8 ... 1690 9415484b9fd8dbba58d7602bf3569450
+SELECT z.b, y.d, z.b FROM t x JOIN u y JOIN t z WHERE z.c = 5 ORDER BY z.b, x.d:  1/0/1 1/0/1 1/1/1 1/1/1 1/2/1 1/2/1 1/3/1 1/4/1 1/4/1 1/5/1 1/6/1 1/6/1 1/6/1 1/6/1 1/6/1 1/7/1 1/8/1 1/9/1 1/9/1 1/x1/1 1/x1/1 1/x4/1 1/x4/1 1/x6/1 1/0/1 1/0/1 1/1/1 1/1/1 1/2/1 1/2/1 1/3/1 1/4/1 1/4/1 1/5/1 1/6/1 1/6/1 1/6/1 1/6/1 1/6/1 1/7/1 1/8/1 1/9/1 1/9/1 1/x1/1 1/x1/1 1/x4/1 1/x4/1 1/x6/1 1 ... 312 00bd2fbd1a6efe433697cc3295962145
+SELECT x.b, y.d FROM t x JOIN t y ON x.c < y.b:  6/7 0/7 x0/7 0/7 6/8 0/8 x0/8 0/8 1/8 6/6 0/6 x0/6 0/6 1/6 5/6 8/6 6/6 6/2 0/2 x0/2 0/2 1/2 6/N 0/N x0/N 0/N 6/3 0/3 6/5 0/5 x0/5 0/5 1/5 5/5 8/5 6/5 x5/5 6/5 x3/5 6/N 0/N x0/N 0/N 1/N 5/N 8/N 6/N x5/N 6/N x3/N 2/N N/N 6/x5 0/x5 x0/x5 0/x5 1/x5 5/x5 8/x5 6/x5 x5/x5 6/9 0/9 x0/9 0/9 1/9
+SELECT group_concat(x.c), max(y.c) FROM t x JOIN u y ON x.b < y.d AND y.d = 7 WHERE y.b = 9 AND x.b <> 7:  N/N
+SELECT x.a, y.d, x.b FROM v x LEFT JOIN v y ON x.a = y.c JOIN v z ON y.c = z.d WHERE z.d IS NULL AND z.d IN (SELECT b FROM u WHERE d > 3) ORDER BY z.c DESC LIMIT 4: 
+SELECT x.d, y.c, x.c FROM t x JOIN u y ON x.a = y.b ORDER BY x.c, y.d:  2/6/0 2/5/0 2/0/0 x5/2/1 4/7/1 4/x4/1 3/2/5 N/x3/6 8/4/7 6/4/7 N/8/9 4/4/x3 4/x4/x3 4/3/x3 7/2/x3
+SELECT y.a, x.b, x.c FROM u x LEFT JOIN v y ON x.a = y.b ORDER BY x.c, y.b:  N/3/0 8/4/0 9/x4/0 N/3/1 N/x0/1 N/7/2 N/N/2 N/0/2 9/x5/2 N/2/3 N/2/4 9/5/4 8/5/4 x1/9/4 8/4/5 N/4/6 x1/3/6 N/x4/7 8/1/7 N/8/8 N/x3/8 0/6/x3 N/1/x4 N/2/x4 N/8/x5
+SELECT x.a, x.c, x.d FROM v x WHERE x.a = 0 AND x.c IN (SELECT a FROM t WHERE a > 3) ORDER BY x.d: 
+SELECT x.d, count(*), group_concat(y.a) FROM v x JOIN u y ON x.d = y.d JOIN t z ON x.b = z.b WHERE x.a <> 0 AND (z.b BETWEEN 4 AND 8 OR y.b IS NULL) GROUP BY x.d:  1/2/x1,7
+SELECT y.b, y.a, z.c FROM t x JOIN u y ON x.c = y.c AND y.c <= 6 CROSS JOIN t z ON y.d = z.d AND z.c IN (SELECT b FROM v) ORDER BY z.c, x.c: 
+SELECT x.b, x.c FROM v x LEFT JOIN v y ON x.a = y.d AND y.a <= 4 JOIN u z ON y.a = z.c WHERE y.b = 6 ORDER BY x.b: 
+SELECT x.c, y.a FROM v x LEFT JOIN u y ON x.a < y.c JOIN t z ON x.c = z.c WHERE z.b IS NOT NULL:  6/7 6/7 6/x0 6/4 6/7 6/7 6/x0 6/4 6/7 6/7 6/x0 6/4 6/7 6/7 6/x0 6/4 6/0 6/6 6/5 6/6 6/8 6/x6 5/7 5/7 5/x0 5/4 5/0 5/6 9/7 9/7 9/x0 9/4 7/7 7/7 7/x0 7/4 7/0 7/6 7/7 7/7 7/x0 7/4 7/0 7/6 1/7 1/7 1/x0 1/4 1/0 1/6 1/5 1/6 1/8 1/x6 1/5 1/8 1/x1 1/x6 1/x0 1/3 1/3 1/8 1/9 1/7 1/x0 1/7 1/7 1/x0 1/4 1/0 1/6 1/5 1/6 1/8 1/x6 1/5 1/8 1/x1 1/x6 1/x0 1/3 1/3 1/8 1/9 1/7 1/x0 x3/7 x3/7 x3/x0 x3/4
+SELECT x.d, x.a, x.d FROM t x JOIN v y ON x.d = y.c AND (y.a BETWEEN 0 AND 9 OR y.d IN (5,1,4,8)) WHERE x.b <= 'x0':  7/0/7 6/9/6 6/9/6 6/9/6 6/9/6 9/N/9
+SELECT x.a, count(*), group_concat(x.d) FROM t x LEFT JOIN t y ON x.c < y.a WHERE ((x.b <= 2 OR y.c IS NOT NULL) OR x.d IN (SELECT a FROM t WHERE c > 3)) AND x.b IN (SELECT a FROM v WHERE b > 3) GROUP BY x.a:  N/11/x0,x0,x0,x0,x0,x0,x0,x0,x0,5,5 1/8/4,4,4,4,4,4,4,4 6/4/N 9/3/6,6,6
+SELECT y.b, x.a, y.b FROM t x JOIN v y ON x.c < y.c JOIN u z ON x.d = z.c WHERE y.a IS NOT NULL AND z.a = 0:  x1/5/x1 x6/5/x6
+SELECT y.a, count(*), group_concat(z.d) FROM v x JOIN v y ON x.b = y.c JOIN t z WHERE y.a <> 'x5' GROUP BY y.a:  7/13/7,8,6,2,4,x0,4,3,5,x5,9 8/13/7,8,6,2,4,x0,4,3,5,x5,9
+SELECT group_concat(y.b), max(y.a) FROM v x JOIN t y ON x.d = y.a JOIN v z ON x.c = z.d AND (z.a = 5 OR z.c = 6):  N/N
+SELECT group_concat(x.c), min(x.c) FROM u x WHERE x.b IN (6) AND x.a > 1:  x3/x3
+SELECT DISTINCT y.d, x.c, y.c FROM u x JOIN t y ON x.c = y.a:  x5/x5/1 N/x3/9 3/7/5 N/6/6 8/5/7 2/4/0 4/2/x3 4/1/1 7/0/x3
+SELECT x.b, y.b, x.b FROM t x JOIN u y ON x.b = y.d JOIN v z ON x.b = z.b AND z.d > 7: 
+SELECT group_concat(x.a), max(x.d) FROM t x LEFT JOIN v y ON x.c < y.a CROSS JOIN t z ON x.c = z.d WHERE y.a IN ('x3',7) AND (z.c = 6 OR y.c IN (0)):  N/N
+SELECT z.d, x.d, z.b FROM v x LEFT JOIN v y ON x.d = y.a LEFT JOIN t z ON y.d = z.b:  N/1/N N/4/N N/1/N N/0/N N/4/N 4/5/0 x0/5/0 N/1/N N/2/N N/x1/N N/x2/N
+== 145
+SELECT x.c FROM u x WHERE x.c IN (SELECT c FROM t) AND x.d IS NOT NULL: 
+SELECT DISTINCT z.b, z.c FROM t x LEFT JOIN v y ON x.b = y.c AND y.a IS NULL JOIN t z ON x.d < z.c AND z.a = 'x5' WHERE z.a IN (9,6) AND x.c IN (5): 
+SELECT x.d, x.a, x.c FROM v x:  5/0/1 3/1/0 6/5/3 5/6/9 8/7/0
+SELECT x.c, x.b, x.a, x.d FROM u x WHERE x.a <> 1 ORDER BY x.d, x.b:  7/5/2/0 7/4/3/1 9/x0/3/1 1/x1/x6/1 x3/x5/9/1 x4/9/0/2 1/x1/7/2 4/x2/4/8 6/x2/x3/8 0/4/2/9 1/x6/0/9 5/x0/8/x4 0/4/9/x6
+SELECT DISTINCT y.d FROM t x CROSS JOIN t y ON x.c < y.b WHERE x.c <> 8 AND y.b IS NULL LIMIT 3: 
+SELECT y.d, x.a, x.c FROM v x CROSS JOIN v y ON x.d = y.d:  5/0/1 5/0/1 3/1/0 6/5/3 5/6/9 5/6/9 8/7/0
+SELECT y.a, x.c, y.d FROM v x JOIN u y JOIN t z ON x.a = z.d WHERE y.a IS NULL ORDER BY y.d, y.b:  N/3/2 N/0/2 N/9/2 N/9/2 N/0/2 N/0/2 N/3/2 N/3/2 N/3/2 N/0/2 N/0/2 N/0/2 N/9/2 N/9/2 N/0/2 N/3/4 N/0/4 N/9/4 N/9/4 N/0/4 N/0/4 N/3/4 N/3/4 N/3/4 N/0/4 N/0/4 N/0/4 N/9/4 N/9/4 N/0/4
+SELECT z.c, y.c, y.a FROM u x JOIN t y ON x.b = y.a AND y.b <= 4 JOIN t z WHERE z.a IN (3) ORDER BY y.a, z.b: 
+SELECT x.c FROM v x:  1 0 3 9 0
+SELECT x.b, x.a FROM t x JOIN v y ON x.b < y.b JOIN t z ON y.a = z.d WHERE y.b = 3 AND y.a IN (NULL,'x3','x4') LIMIT 3: 
+SELECT y.b, x.c, y.c FROM t x CROSS JOIN t y ON x.d = y.a WHERE x.a > 9 AND x.b = 'x2' ORDER BY x.b DESC LIMIT 1: 
+SELECT y.b FROM v x JOIN t y JOIN u z ON y.a = z.d WHERE y.b = 6 ORDER BY x.a LIMIT 6: 
+SELECT x.d, y.b FROM v x JOIN v y ON x.d = y.d WHERE y.c IS NULL AND x.c BETWEEN 1 AND 4 ORDER BY y.d DESC: 
+SELECT x.d, x.c FROM t x WHERE x.b > 9 AND x.b IS NOT NULL ORDER BY x.c, x.d:  8/0 1/2 9/3 9/x0 3/x5 x2/x5
+SELECT y.c, x.a, z.d FROM t x CROSS JOIN v y ON x.a = y.a JOIN u z ON y.c = z.a ORDER BY z.d, y.c:  3/5/1 3/5/1 3/5/1 3/5/1 3/5/1 3/5/1 9/6/1 9/6/1 9/6/1 9/6/1 0/1/2 0/7/2 0/7/2 0/7/2 1/0/5 1/0/7 0/1/9 0/7/9 0/7/9 0/7/9 9/6/x6 9/6/x6 9/6/x6 9/6/x6
+SELECT y.c, count(*), group_concat(y.a) FROM v x JOIN u y WHERE x.a = 'x3' GROUP BY y.c: 
+SELECT x.a, count(*), group_concat(x.b) FROM t x GROUP BY x.a:  0/1/7 1/1/2 2/1/x6 4/2/0 5/3/2,1,9 6/4/7,6,2,x3 7/3/9,1,x3 8/2/x0 9/4/5,x2,x4 x0/2/3,0 x1/1/2 x3/1/3 x4/1/1
+SELECT x.d, x.c, x.c FROM t x LIMIT 4:  x4/6/6 7/7/7 3/6/6 7/7/7
+SELECT DISTINCT y.d FROM t x JOIN v y ON x.d = y.b LIMIT 3:  5 3 6
+SELECT x.b, x.d, x.a FROM v x:  2/5/0 x2/3/1 8/6/5 2/5/6 N/8/7
+SELECT x.d, y.c FROM t x LEFT JOIN v y ON x.a < y.a JOIN v z ON x.d = z.b AND z.d > 4:  2/0 2/0 2/3 2/3 2/9 2/9 2/0 2/0 2/N 2/N 8/N
+SELECT y.d, x.a FROM t x JOIN t y ON x.a < y.b LEFT JOIN v z ON x.b = z.b WHERE x.b <= 0 AND z.a BETWEEN 0 AND 4: 
+SELECT DISTINCT x.a FROM u x LEFT JOIN u y ON x.a = y.d AND y.b BETWEEN 4 AND 8:  8 0 N 3 2 x6 1 4 9 x3 7
+SELECT x.d, count(*), group_concat(x.c) FROM v x GROUP BY x.d:  3/1/0.0 5/2/1.0,9.0 6/1/3.0 8/1/0.0
+SELECT x.b, x.a FROM t x WHERE x.a BETWEEN 1 AND 9 ORDER BY x.d:  7/6 x0/8 5/9 N/9 x2/9 N/4 6/6 2/6 9/7 2/5 1/5 0/4 9/5 x4/9 x3/6 1/7 x3/7 x6/2 N/8 2/1
+SELECT group_concat(x.c), min(x.a) FROM t x WHERE x.d <= 3 AND (x.a <= 2 OR x.c = 3):  1/0
+SELECT x.b FROM u x WHERE x.b = 3 AND x.a = 8: 
+SELECT x.c, x.d, z.d FROM t x CROSS JOIN u y ON x.b < y.b JOIN t z ON x.d = z.a WHERE x.a = 'x3': 
+SELECT DISTINCT z.c, x.c FROM v x CROSS JOIN v y ON x.c = y.b AND y.a <= 8 JOIN t z ON y.c = z.d AND z.c IN (SELECT a FROM t WHERE b > 3) WHERE x.c IS NOT NULL: 
+SELECT x.c, x.d FROM u x WHERE x.d = 'x1' LIMIT 3: 
+SELECT group_concat(y.c), max(y.d) FROM u x JOIN u y CROSS JOIN u z WHERE x.d IN (8) AND y.b <= 'x3':  4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,x4,5,5,5,5,5, ... 1 36a0546c761128f7a187a35fcba85a8e
+SELECT x.a, z.b, y.c FROM v x JOIN t y ON x.c = y.b JOIN t z WHERE y.c IS NOT NULL ORDER BY y.c, x.a:  0/N/7 0/9/7 0/2/7 0/1/7 0/x2/7 0/1/7 0/x3/7 0/0/7 0/6/7 0/5/7 0/x6/7 0/3/7 0/2/7 0/9/7 0/2/7 0/x0/7 0/N/7 0/1/7 0/3/7 0/N/7 0/7/7 0/x4/7 0/2/7 0/7/7 0/0/7 0/x3/7 0/N/7 0/9/7 0/2/7 0/1/7 0/x2/7 0/1/7 0/x3/7 0/0/7 0/6/7 0/5/7 0/x6/7 0/3/7 0/2/7 0/9/7 0/2/7 0/x0/7 0/N/7 0/1/7 0/3/7 0/N/7 0/7/7 0/x4/7  ... 260 91caa092e039465298c97c669baed549
+SELECT x.d, x.a FROM u x LEFT JOIN t y ON x.d = y.a AND y.b IS NOT NULL WHERE y.a = 'x0' ORDER BY x.a: 
+SELECT z.a, y.c, y.d, x.b FROM v x JOIN v y ON x.c = y.a JOIN u z ON y.b < z.c WHERE x.b IS NULL ORDER BY x.b, z.c:  4/1/5/N N/1/5/N 8/1/5/N N/1/5/N x3/1/5/N 1/1/5/N 1/1/5/N 3/1/5/N 2/1/5/N 3/1/5/N 9/1/5/N 0/1/5/N
+SELECT x.c FROM u x WHERE x.c = 7:  7 7 7 7
+SELECT x.b, y.b, z.a FROM u x JOIN v y JOIN t z ON y.b = z.a WHERE z.c IS NOT NULL AND z.c IS NULL: 
+SELECT y.a, y.a FROM t x JOIN u y ON x.c = y.a LEFT JOIN u z ON x.d = z.c LIMIT 2:  x6/x6
+SELECT group_concat(x.a), max(x.a) FROM u x WHERE x.c > 'x6':  N/N
+SELECT x.d FROM v x:  5 3 6 5 8
+SELECT x.a FROM v x WHERE x.c = 3 AND x.a <= 7:  5
+SELECT z.b FROM u x JOIN u y LEFT JOIN v z ON y.a = z.d WHERE ((x.c BETWEEN 0 AND 8 OR x.b = 3) OR x.d IS NULL) ORDER BY y.c LIMIT 1:  N
+SELECT group_concat(y.b), max(y.c) FROM t x CROSS JOIN t y ON x.c = y.a WHERE x.d > 6:  7,6,2,x3,9,1,x3,9,1,x3,9,1,x3,3,0,7,9,1,x3/x2
+SELECT y.a FROM u x CROSS JOIN u y ON x.a < y.c JOIN t z ON x.a = z.b WHERE z.c <= 2 ORDER BY z.d:  9 3 0
+SELECT y.c, x.a, x.c FROM t x JOIN u y ON x.d = y.b LEFT JOIN u z ON y.d = z.d AND z.c BETWEEN 3 AND 4 WHERE z.d IN (5,NULL,5) AND x.d IS NOT NULL ORDER BY x.c, z.b: 
+SELECT z.a, y.d, z.c FROM u x LEFT JOIN u y ON x.d = y.b LEFT JOIN v z ON y.d = z.b WHERE x.b IN (4,'x1',0) AND z.c IS NOT NULL ORDER BY z.d DESC: 
+SELECT x.c FROM t x LEFT JOIN u y ON x.a < y.c JOIN u z LIMIT 2:  6 6
+SELECT x.b, y.d FROM v x JOIN v y ON x.d = y.c LEFT JOIN u z ON y.c = z.d AND z.a <> 'x3' WHERE z.d IN (5,1,3): 
+SELECT group_concat(x.a), min(z.d) FROM t x JOIN t y ON x.b = y.c JOIN u z ON x.d < z.c WHERE z.d = 'x3':  N/N
+SELECT x.c, count(*), group_concat(x.d) FROM u x WHERE x.b BETWEEN 3 AND 9 GROUP BY x.c:  0/2/x6,9 4/1/4 7/4/7,1,0,5 x4/1/2
+SELECT DISTINCT x.a, y.a FROM v x JOIN t y ON x.d = y.c LIMIT 4:  1/1 1/4 1/7 5/8
+SELECT x.a, x.c, x.c FROM t x ORDER BY x.c, x.d LIMIT 6:  x0/N/N 5/N/N 9/0/0 9/0/0 9/1/1 0/1/1
+SELECT y.d, x.d, x.b FROM v x JOIN t y ON x.c = y.d WHERE y.a <> 6 AND y.a BETWEEN 4 AND 6 ORDER BY x.b, x.b: 
+SELECT z.a, y.d FROM u x JOIN v y ON x.c = y.b JOIN u z ON x.a = z.a WHERE x.c IS NOT NULL LIMIT 2: 
+SELECT y.a, z.d, z.c FROM v x LEFT JOIN t y ON x.a = y.a JOIN u z ON x.a = z.b WHERE x.a <= 1 AND y.c BETWEEN 4 AND 4: 
+SELECT x.a, count(*), group_concat(x.b) FROM v x WHERE x.c BETWEEN 4 AND 4 AND x.d <= 8 GROUP BY x.a: 
+SELECT y.d, count(*), group_concat(x.b) FROM u x CROSS JOIN v y ON x.b = y.b GROUP BY y.d:  3/2/x2,x2
+SELECT x.a, z.a, x.d FROM v x JOIN v y ON x.a = y.c JOIN t z ON y.b = z.c WHERE y.a <> 3 AND x.b IS NULL LIMIT 2: 
+SELECT x.a, x.b FROM v x WHERE x.c = 6 ORDER BY x.d: 
+SELECT x.c, x.c, y.a FROM t x LEFT JOIN u y ON x.c = y.a JOIN t z ON y.b = z.b WHERE y.a IS NULL AND z.d <> 'x1' ORDER BY x.b DESC LIMIT 3: 
+SELECT group_concat(x.a), min(x.d) FROM t x LEFT JOIN t y ON x.a < y.a WHERE x.b IN (9):  5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,7,7,7,7,7,7,7,7,7,7,7/5

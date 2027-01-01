@@ -11,6 +11,7 @@
 //!   `PRAGMA writable_schema` allows.
 
 use crate::ffi::step_blocking;
+use crate::fts::listing;
 use crate::look::Look;
 use crate::rawtext::DbEncoding;
 use crate::{dialect, pragmas};
@@ -31,7 +32,7 @@ const INTERNAL: &str = "__turso_internal_";
 const AFTER_INTERNAL: &str = "__turso_internal`";
 
 /// The modules of `SQLite` the engine has not.
-const MISSING: [&str; 3] = ["fts4aux", "fts5vocab", "geopoly"];
+const MISSING: [&str; 1] = ["geopoly"];
 
 /// Full-text modules implemented in [`crate::vtabs`] over shadow
 /// B-tree tables.
@@ -41,7 +42,7 @@ const SUPPORTED_VTABS: [&str; 3] = ["fts3", "fts4", "fts5"];
 /// takes it in any case.
 pub(crate) fn module(name: &str) -> Option<&'static str> {
     let ours = SUPPORTED_VTABS.into_iter().chain(["rtree", "rtree_i32"]);
-    let mut all = MISSING.into_iter().chain(ours);
+    let mut all = MISSING.into_iter().chain(ours).chain(listing::MODULES);
     all.find(|known| known.eq_ignore_ascii_case(name))
 }
 
@@ -55,6 +56,9 @@ pub(crate) fn extend(mut options: tc::OpenOptions) -> tc::OpenOptions {
     }
     for name in SUPPORTED_VTABS {
         options = options.native_module(name, VTabKind::VirtualTable, SupportedVTabModule(name));
+    }
+    for name in listing::MODULES {
+        options = options.native_module(name, VTabKind::VirtualTable, listing::Module(name));
     }
     for (name, int) in [("rtree", false), ("rtree_i32", true)] {
         let module = crate::rtree::Module { int };
