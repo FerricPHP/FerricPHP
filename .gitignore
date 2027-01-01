@@ -4,6 +4,7 @@
 *.phpt.diff
 /build
 /modules/php-rust
+/modules/turso
 __pycache__/
 /scratchpad/
 /site/wasm/

@@ -1,0 +1,177 @@
+PRAGMA integrity_check
+  ["ok"]
+SELECT type, name, sql FROM sqlite_master ORDER BY name
+  ["table", "auto", "CREATE TABLE auto(i INTEGER PRIMARY KEY AUTOINCREMENT, a)"]
+  ["table", "g", "CREATE TABLE g(a, twice AS (a * 2), UNIQUE(a))"]
+  ["index", "sqlite_autoindex_g_1", null]
+  ["table", "sqlite_sequence", "CREATE TABLE sqlite_sequence(name,seq)"]
+  ["table", "t", "CREATE TABLE t(i INTEGER PRIMARY KEY, n INT, r REAL, s TEXT, b BLOB, x)"]
+  ["index", "t_n", "CREATE UNIQUE INDEX t_n ON t(n) WHERE n > 0"]
+  ["index", "t_r", "CREATE INDEX t_r ON t(r)"]
+  ["index", "t_s", "CREATE INDEX t_s ON t(s COLLATE NOCASE, n DESC)"]
+  ["trigger", "tr", "CREATE TRIGGER tr AFTER INSERT ON auto BEGIN INSERT INTO g VALUES(new.i * 10); END"]
+  ["view", "v", "CREATE VIEW v AS SELECT s, n FROM t WHERE n > 5"]
+  ["table", "w", "CREATE TABLE w(a TEXT, b REAL, c, PRIMARY KEY(a, b DESC)) WITHOUT ROWID"]
+  ["index", "w_c", "CREATE INDEX w_c ON w(c)"]
+SELECT count(*), sum(n), sum(r), count(x), sum(length(s)), sum(length(b)) FROM t
+  [111, 21045, 9007199254748026.0, 84, 785, 9214]
+SELECT i, n, r, typeof(r), quote(s), quote(x) FROM t WHERE i IN (1, 2, 3, 4, 40, 200)
+  [1, 3, 1.0, "real", "'Name 1'", "1000000000000"]
+  [2, 6, 2.0, "real", "'name 2'", "1.0e+300"]
+  [3, 9, 3.5, "real", "'Name 3'", "'x'"]
+  [4, 12, 4.0, "real", "'name 4'", "NULL"]
+  [40, 120, 40.0, "real", "'name 40'", "NULL"]
+  [200, null, 9007199254740992.0, "real", x'27e4f6fc27', x'2761ff6227']
+SELECT i FROM t INDEXED BY t_r WHERE r = 7
+  [7]
+SELECT i FROM t INDEXED BY t_r WHERE r BETWEEN 11 AND 13.5
+  [11]
+  [12]
+  [13]
+SELECT i, n FROM t INDEXED BY t_s WHERE s = 'NAME 31' COLLATE NOCASE
+  [31, 93]
+SELECT i FROM t WHERE n = 93
+  [31]
+SELECT b, c FROM w WHERE a = 'k3'
+  [93.5, "Name 93"]
+  [83.0, "Name 83"]
+  [73.0, "Name 73"]
+  [63.5, "Name 63"]
+  [53.0, "Name 53"]
+  [43.0, "Name 43"]
+  [33.5, "Name 33"]
+  [23.0, "Name 23"]
+  [13.0, "Name 13"]
+  [3.5, "Name 3"]
+SELECT a, b FROM w INDEXED BY w_c WHERE c = 'Name 55'
+  ["k5", 55.0]
+SELECT a, twice FROM g
+  [10, 20]
+  [20, 40]
+  [30, 60]
+SELECT * FROM auto
+  [1, "one"]
+  [2, "two"]
+SELECT * FROM sqlite_sequence
+  ["auto", 3]
+SELECT count(*), max(n) FROM v
+  [109, 360]
+SELECT hex(s), hex(x), length(s) FROM t WHERE i = 200
+  ["E4F6FC", "61FF62", 3]
+INSERT INTO t(n, r, s) VALUES(1000, 7, 'name 31'), (1001, 12, 'new')
+INSERT INTO t(n) VALUES(93)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.n
+UPDATE t SET r = r + 1 WHERE i < 10
+DELETE FROM t WHERE i BETWEEN 50 AND 70
+REPLACE INTO w VALUES('k3', 13, 'changed')
+INSERT INTO w VALUES('k3', 23.0, 'twice')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: w.a, w.b
+INSERT INTO auto(a) VALUES('four')
+REINDEX
+PRAGMA integrity_check
+  ["ok"]
+PRAGMA integrity_check
+  ["ok"]
+SELECT type, name, sql FROM sqlite_master ORDER BY name
+  ["table", "auto", "CREATE TABLE auto(i INTEGER PRIMARY KEY AUTOINCREMENT, a)"]
+  ["table", "g", "CREATE TABLE g(a, twice AS (a * 2), UNIQUE(a))"]
+  ["index", "sqlite_autoindex_g_1", null]
+  ["table", "sqlite_sequence", "CREATE TABLE sqlite_sequence(name,seq)"]
+  ["table", "t", "CREATE TABLE t(i INTEGER PRIMARY KEY, n INT, r REAL, s TEXT, b BLOB, x)"]
+  ["index", "t_n", "CREATE UNIQUE INDEX t_n ON t(n) WHERE n > 0"]
+  ["index", "t_r", "CREATE INDEX t_r ON t(r)"]
+  ["index", "t_s", "CREATE INDEX t_s ON t(s COLLATE NOCASE, n DESC)"]
+  ["trigger", "tr", "CREATE TRIGGER tr AFTER INSERT ON auto BEGIN INSERT INTO g VALUES(new.i * 10); END"]
+  ["view", "v", "CREATE VIEW v AS SELECT s, n FROM t WHERE n > 5"]
+  ["table", "w", "CREATE TABLE w(a TEXT, b REAL, c, PRIMARY KEY(a, b DESC)) WITHOUT ROWID"]
+  ["index", "w_c", "CREATE INDEX w_c ON w(c)"]
+SELECT count(*), sum(n), sum(r), count(x), sum(length(s)), sum(length(b)) FROM t
+  [92, 19266, 9007199254746790.0, 68, 648, 9172]
+SELECT i, n, r, typeof(r), quote(s), quote(x) FROM t WHERE i IN (1, 2, 3, 4, 40, 200)
+  [1, 3, 2.0, "real", "'Name 1'", "1000000000000"]
+  [2, 6, 3.0, "real", "'name 2'", "1.0e+300"]
+  [3, 9, 4.5, "real", "'Name 3'", "'x'"]
+  [4, 12, 5.0, "real", "'name 4'", "NULL"]
+  [40, 120, 40.0, "real", "'name 40'", "NULL"]
+  [200, null, 9007199254740992.0, "real", x'27e4f6fc27', x'2761ff6227']
+SELECT i FROM t INDEXED BY t_r WHERE r = 7
+  [201]
+SELECT i FROM t INDEXED BY t_r WHERE r BETWEEN 11 AND 13.5
+  [11]
+  [202]
+  [12]
+  [13]
+SELECT i, n FROM t INDEXED BY t_s WHERE s = 'NAME 31' COLLATE NOCASE
+  [201, 1000]
+  [31, 93]
+SELECT i FROM t WHERE n = 93
+  [31]
+SELECT b, c FROM w WHERE a = 'k3'
+  [93.5, "Name 93"]
+  [83.0, "Name 83"]
+  [73.0, "Name 73"]
+  [63.5, "Name 63"]
+  [53.0, "Name 53"]
+  [43.0, "Name 43"]
+  [33.5, "Name 33"]
+  [23.0, "Name 23"]
+  [13.0, "changed"]
+  [3.5, "Name 3"]
+SELECT a, b FROM w INDEXED BY w_c WHERE c = 'Name 55'
+  ["k5", 55.0]
+SELECT a, twice FROM g
+  [10, 20]
+  [20, 40]
+  [30, 60]
+  [40, 80]
+SELECT * FROM auto
+  [1, "one"]
+  [2, "two"]
+  [4, "four"]
+SELECT * FROM sqlite_sequence
+  ["auto", 4]
+SELECT count(*), max(n) FROM v
+  [90, 1001]
+SELECT hex(s), hex(x), length(s) FROM t WHERE i = 200
+  ["E4F6FC", "61FF62", 3]
+VACUUM
+PRAGMA integrity_check
+  ["ok"]
+SELECT count(*), sum(n), sum(r) FROM t
+  [92, 19266, 9007199254746790.0]
+SELECT rowid, a FROM f5 WHERE f5 MATCH 'two' ORDER BY rowid
+  [1, "one two"]
+  [2, "two four"]
+SELECT docid, a FROM f4 WHERE f4 MATCH 'two' ORDER BY docid
+  [1, "one two"]
+  [2, "two four"]
+SELECT id FROM r WHERE x0 <= 5 AND x1 >= 4 ORDER BY id
+  [1]
+  [2]
+INSERT INTO f5 VALUES('two six', 'x')
+INSERT INTO f4 VALUES('two six')
+INSERT INTO r VALUES(4, 1, 2)
+DELETE FROM r WHERE id = 1
+SELECT rowid FROM f5 WHERE f5 MATCH 'two' ORDER BY rowid
+  [1]
+  [2]
+  [3]
+SELECT docid FROM f4 WHERE f4 MATCH 'two' ORDER BY docid
+  [1]
+  [2]
+  [3]
+SELECT id FROM r ORDER BY id
+  [2]
+  [3]
+  [4]
+PRAGMA journal_mode
+  ["wal"]
+SELECT count(*), sum(r), max(a) FROM t
+  [40, 820.0, "row 9"]
+SELECT r FROM t WHERE a = 'row 17'
+  [17.0]
+INSERT INTO t VALUES('after', 41)
+SELECT count(*), sum(r) FROM t
+  [41, 861.0]
+PRAGMA integrity_check
+  ["ok"]

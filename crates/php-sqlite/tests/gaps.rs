@@ -92,6 +92,7 @@ gaps! {
     killed_process,
     damaged_pages,
     missing_page_in_transaction,
+    files_of_the_engine_before,
     #[ignore = "needs the engine to copy whole trees"]
     damaged_copies,
     index_without_row,
