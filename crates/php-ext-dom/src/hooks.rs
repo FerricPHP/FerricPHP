@@ -13,12 +13,16 @@ use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr
 use php_runtime::{Kind, Owned};
 use php_vm::ext::{ClassHooks, DimensionCtx, DirectRead, NativeIterator, PropCtx, VmResult};
 use php_vm::func::flags;
-use php_vm::object::{class_of, data, display_name, internal, set_internal};
+use php_vm::object::{
+    class_of, data, display_name, internal, native_state_holds_values, set_internal,
+};
 use php_vm::Vm;
 
 use crate::errors::{check, Ctx};
 use crate::run;
-use crate::state::{bind_node_object, dom_object, item_value, to_dom, to_value, DomIter, DomState};
+use crate::state::{
+    bind_node_object, dom_object, item_value, node_object, to_dom, to_value, DomIter, DomState,
+};
 
 thread_local! {
     /// Class (by address) → built-in DOM class it derives from. A class
@@ -197,9 +201,36 @@ const DIRECT_NAMES: [&[u8]; 22] = [
     b"length",
 ];
 
+/// Whether [`Node::read_node_fast`] reads the property `name`.
+const fn is_node(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"parentNode"
+            | b"parentElement"
+            | b"firstChild"
+            | b"lastChild"
+            | b"previousSibling"
+            | b"nextSibling"
+            | b"previousElementSibling"
+            | b"nextElementSibling"
+            | b"firstElementChild"
+            | b"ownerDocument"
+    )
+}
+
 /// [`read_property`] of the property `DIRECT_NAMES[P]` alone, where that is
 /// [`read_fast`]'s.
 fn read_direct<const P: usize>(vm: &mut Vm, o: &Obj) -> VmResult<Option<Value>> {
+    if const { is_node(DIRECT_NAMES[P]) } {
+        let found = internal::<DomState, _>(o, |s| match s.obj.as_ref()? {
+            DomObject::Node(n) => n.read_node_fast(const { DIRECT_NAMES[P] }),
+            _ => None,
+        });
+        if let Some(found) = found.flatten() {
+            let node = found.map(|n| node_object(vm, &n)).transpose()?;
+            return Ok(Some(node.map_or(Value::Null, Value::Object)));
+        }
+    }
     match read_fast(o, const { DIRECT_NAMES[P] }) {
         Some(v) => to_value(vm, v).map(Some),
         None => Ok(None),
@@ -287,6 +318,7 @@ fn keep_cached(o: &Obj, v: &Value) -> bool {
             .any(|k| matches!(k.kind(), Kind::Object(x) if Obj::ptr_eq(x, io)));
         if !held {
             s.keep.push(v.clone());
+            native_state_holds_values(o);
         }
         !held
     })
@@ -394,7 +426,16 @@ fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<bool
     let builtin = d.builtin_class();
     let value = match find_prop(builtin, &n) {
         Some((_, p)) if p.set_visibility.is_some() || p.readonly => {
-            // `private(set)`: the VM raises the visibility error.
+            // `private(set)`: the VM raises the visibility error, but in a
+            // scope that may write it (`ReflectionProperty::setRawValue()`).
+            let pi = class_of(o).prop_map.get(name).cloned();
+            if pi.is_some_and(|pi| vm.has_set_access(&pi)) {
+                let class = display_name(&class_of(o).name).to_string_lossy();
+                return Err(vm.throw(
+                    "Error",
+                    &format!("Cannot modify readonly property {class}::${n}"),
+                ));
+            }
             return Ok(false);
         }
         Some((decl, p)) => coerce(vm, v, p.ty.unwrap_or("mixed"), decl, &n)?,

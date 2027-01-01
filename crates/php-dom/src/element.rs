@@ -421,23 +421,24 @@ impl Node {
 
     /// `$classList` (same object on every read).
     pub fn class_list(&self) -> DomResult<crate::tokenlist::TokenList> {
-        let mut extra = self.0.extra.borrow_mut();
-        if let Some(t) = extra
+        let known = self
+            .rare()
+            .extra
             .class_list
             .as_ref()
-            .and_then(crate::tokenlist::WeakTokenList::upgrade)
-        {
+            .and_then(crate::tokenlist::WeakTokenList::upgrade);
+        if let Some(t) = known {
             return Ok(t);
         }
         let t = crate::tokenlist::TokenList::new(self.clone(), b"class");
-        extra.class_list = Some(t.downgrade());
+        self.rare().extra.class_list = Some(t.downgrade());
         Ok(t)
     }
 
     /// `$children` (same object on every read).
     pub fn children_collection(&self) -> DomResult<NodeList> {
-        let mut extra = self.0.extra.borrow_mut();
-        if let Some(c) = extra.children.as_ref().and_then(Weak::upgrade) {
+        let known = self.rare().extra.children.as_ref().and_then(Weak::upgrade);
+        if let Some(c) = known {
             return Ok(NodeList(c));
         }
         let c = new_list(
@@ -445,7 +446,7 @@ impl Node {
             Some(self.clone()),
             MapKind::ChildElements,
         );
-        extra.children = Some(Rc::downgrade(&c.0));
+        self.rare().extra.children = Some(Rc::downgrade(&c.0));
         Ok(c)
     }
 

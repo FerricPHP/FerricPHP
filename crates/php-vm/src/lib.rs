@@ -290,6 +290,7 @@ impl Vm {
             zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
             method_memo: lookup_memo::LookupMemo::default(),
             prop_memo: lookup_memo::LookupMemo::default(),
+            internal_classes: std::cell::RefCell::default(),
             function_memo: lookup_memo::FunctionMemo::default(),
             kept_caches: kept_cache::KeptCaches::default(),
             zend_method_recs: std::cell::RefCell::default(),

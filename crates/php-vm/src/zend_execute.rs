@@ -13933,6 +13933,12 @@ const DIRECT_READ_WORD: usize = 1 << (usize::BITS - 6);
 /// ([`is_dyn_word`]). One compare tells a declared slot from all of them.
 const SPECIAL_WORD_MIN: usize = DIRECT_READ_WORD;
 
+/// Whether the cache word `word` is a direct read's.
+#[inline(always)]
+const fn is_direct_word(word: usize) -> bool {
+    word >= DIRECT_READ_WORD && word < NATIVE_WRITE_WORD
+}
+
 /// Whether the class has a native handler for this kind of property
 /// access (`read_property` for a read, `write_property` for a write).
 #[inline(always)]
@@ -14402,6 +14408,15 @@ unsafe fn prop_cache_fill_at(
                 return Some(found);
             }
         }
+        // An internal class whose properties the same functions read as those
+        // of the class the site has: the same one. (Objects of several such
+        // classes in turn: the site keeps its class.)
+        if !write && cls.decl.is_none() && is_direct_word(*pair.add(1)) {
+            let reads = cls.hooks.as_ref().and_then(|h| h.direct_reads);
+            if reads.is_some_and(|r| r.as_ptr().addr() == *pair.add(2)) {
+                return Some((*pair.add(1), u32::MAX));
+            }
+        }
         // What a site found before for the class and the name
         // ([`remember_prop`]): one cache line, where the class, its table
         // and the property's description are five.
@@ -14491,14 +14506,15 @@ unsafe fn prop_cache_look_up(
         // access is the handlers'.
         if native_prop_handler(cls, write) {
             let direct = cls.hooks.as_ref().and_then(|h| h.direct_reads);
-            if let Some(n) = direct
-                .filter(|_| !write)
-                .and_then(|d| d.iter().position(|(n, _)| *n == name.as_bytes()))
-            {
+            if let Some((reads, n)) = direct.filter(|_| !write).and_then(|d| {
+                let n = d.iter().position(|(n, _)| *n == name.as_bytes())?;
+                Some((d.as_ptr().addr(), n))
+            }) {
                 let word = DIRECT_READ_WORD + n;
                 *pair = cls_word;
                 *pair.add(1) = word;
-                *pair.add(2) = u32::MAX as usize;
+                // (Which list `n` is of: no type is checked at a read.)
+                *pair.add(2) = reads;
                 prop_poly_put(pair, cls_word, word, u32::MAX);
                 return Some((word, u32::MAX));
             }
@@ -28311,7 +28327,24 @@ impl<const T1: u8, const Z: bool> OpBody for JmpzRest<T1, Z> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_jmpz_slow_handler::<T1, Z>(vm, ex, opline) }
+        unsafe {
+            // (`zend_object_is_true()` of an object with the standard
+            // `cast_object`; a variable's has nothing to release.)
+            if T1 == IS_CV {
+                let val = operand::<T1>(ex, opline, (*opline).op1);
+                if let Some(o) = (*val).as_object() {
+                    let hooks = crate::object::class_of(o).hooks.as_ref();
+                    if hooks.is_none_or(|h| h.cast.is_none()) {
+                        return if Z {
+                            next(opline)
+                        } else {
+                            Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)))
+                        };
+                    }
+                }
+            }
+            zend_jmpz_slow_handler::<T1, Z>(vm, ex, opline)
+        }
     }
 }
 struct QmAssign<const T1: u8>;

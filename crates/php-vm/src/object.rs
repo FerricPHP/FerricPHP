@@ -985,6 +985,26 @@ impl Deref for SlotsRef<'_> {
     }
 }
 
+/// What a declared property without a slot reads as.
+struct NoSlot(Value);
+
+// SAFETY: an undefined value: nothing of it changes or is counted.
+unsafe impl Sync for NoSlot {}
+
+static NO_SLOT: NoSlot = NoSlot(Value::UNDEF);
+
+/// A slot by the number its property has. An object whose class declares
+/// nothing but virtual properties may have none ([`new_native_object`]): they
+/// are undefined, as the slots that other objects of such classes have.
+impl std::ops::Index<usize> for SlotsRef<'_> {
+    type Output = Value;
+
+    #[inline]
+    fn index(&self, i: usize) -> &Value {
+        self.get(i).unwrap_or(&NO_SLOT.0)
+    }
+}
+
 impl Drop for SlotsRef<'_> {
     #[inline]
     fn drop(&mut self) {
@@ -1021,6 +1041,29 @@ impl DerefMut for SlotsRefMut<'_> {
     fn deref_mut(&mut self) -> &mut [Value] {
         // SAFETY: as for `deref`; `&mut self` makes the reference unique.
         unsafe { self.slots.as_mut() }
+    }
+}
+
+impl std::ops::Index<usize> for SlotsRefMut<'_> {
+    type Output = Value;
+
+    #[inline]
+    fn index(&self, i: usize) -> &Value {
+        self.get(i).unwrap_or(&NO_SLOT.0)
+    }
+}
+
+/// As for [`SlotsRef`]. (What is written to a virtual property that has no
+/// slot is lost: no code gets so far, its class's handlers or the access
+/// checks answer for it.)
+impl std::ops::IndexMut<usize> for SlotsRefMut<'_> {
+    #[inline]
+    fn index_mut(&mut self, i: usize) -> &mut Value {
+        if i < self.len() {
+            return &mut (**self)[i];
+        }
+        debug_assert!(false, "a write to a property without a slot");
+        Box::leak(Box::new(Value::UNDEF))
     }
 }
 
@@ -3310,6 +3353,13 @@ pub fn next_handle() -> u32 {
     STORE.with(|s| s.borrow().next_handle())
 }
 
+/// Whether objects of `class` store no declared property: it has none but
+/// virtual ones (`zend_declare_typed_property()` gives those no slot).
+#[must_use]
+pub fn stores_no_property(class: &Class) -> bool {
+    class.props.iter().all(|p| p.is_virtual())
+}
+
 /// Creates a zero-slot object of `class` with native state `state` stored
 /// inline in the object's single allocation (`zend_object_alloc(sizeof(custom_obj), ce)`).
 ///
@@ -3317,7 +3367,7 @@ pub fn next_handle() -> u32 {
 /// `handlers.get_gc == NULL`, e.g., `DateTimeZone`, `IntlTimeZone`).
 #[must_use]
 pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -> Obj {
-    debug_assert!(class.props.is_empty());
+    debug_assert!(stores_no_property(&class));
     let flags = oflags::INLINE_NATIVE | if has_gc { 0 } else { oflags::NATIVE_NO_GC };
     // The handle under a borrow of its own, the object registered under
     // another: a borrow held across the allocation takes the state into
@@ -3391,6 +3441,13 @@ pub(crate) fn new_native_object_from<T: 'static>(
         s.put(handle, &o);
         o
     })
+}
+
+/// The native state of `o`, made without `has_gc` by [`new_native_object`],
+/// holds PHP values from here on: the collector asks it for them.
+pub fn native_state_holds_values(o: &Obj) {
+    let flags = &data(o).flags;
+    flags.set(flags.get() & !oflags::NATIVE_NO_GC);
 }
 
 /// Like [`new_native_object`], for an unregistered object (handle 0,

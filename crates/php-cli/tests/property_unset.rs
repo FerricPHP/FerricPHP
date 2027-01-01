@@ -114,3 +114,23 @@ lazy proxy: made
 no object: (Undefined variable $c)
 [null,5]
 "#;
+
+/// Reflection writes in the scope of its class (`EG(fake_scope)`), which the
+/// error names.
+#[test]
+fn a_refused_write_names_the_scope_of_reflection() {
+    let code = "class A { public private(set) int $x = 1; } class B extends A {} $b = new B;
+        foreach (['A', 'B'] as $c) foreach (['setRawValue', 'setValue'] as $f) {
+            try { (new ReflectionProperty($c, 'x'))->$f($b, 5); echo $b->x, \"\\n\"; }
+            catch (Error $e) { echo $e->getMessage(), \"\\n\"; }
+        }";
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-r", code])
+        .output()
+        .expect("run php");
+    let refused = "Cannot modify private(set) property A::$x from scope B\n";
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("5\n5\n{refused}{refused}")
+    );
+}

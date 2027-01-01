@@ -248,6 +248,26 @@ impl Vm {
         })
     }
 
+    /// [`Vm::find_class`] of an internal class by its name in the program,
+    /// which is looked up once: its address finds the class after that. With
+    /// it, whether its objects store no property
+    /// ([`crate::object::stores_no_property`]).
+    pub fn internal_class(&self, name: &'static str) -> Option<(Rc<Class>, bool)> {
+        let key = name.as_ptr().addr();
+        let mut known = self.internal_classes.borrow_mut();
+        if let Some((_, c, bare)) = known.iter().find(|(k, ..)| *k == key) {
+            return Some((c.clone(), *bare));
+        }
+        let c = self.find_class(name.as_bytes())?;
+        let bare = crate::object::stores_no_property(&c);
+        if c.decl.is_none() {
+            php_memlimit::lasting(|| {
+                php_memlimit::persistent(|| known.push((key, c.clone(), bare)));
+            });
+        }
+        Some((c, bare))
+    }
+
     /// Runs the class loaders for `name`, a valid class name that no class
     /// has: the class one of them declared.
     #[inline(never)]

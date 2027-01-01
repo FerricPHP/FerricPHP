@@ -1,0 +1,902 @@
+DOMElement 0 0 []
+each: 0
+clone: DOMElement
+serialize: Exception: Serialization of 'DOMElement' is not allowed, unless serialization methods are implemented in a subclass
+same: [true,true,0]
+bool: [true,false,1,true]
+unset none: false
+nodeName: [true,true,true,"r"]
+unset: Error: Cannot unset DOMElement::$nodeName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "r"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+nodeValue: [true,true,true,"texttail"]
+unset: Error: Cannot unset DOMElement::$nodeValue
+isset: [true,false,true]
+nodeType: [true,true,true,1]
+unset: Error: Cannot unset DOMElement::$nodeType
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 1
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+parentNode: [true,true,true,"DOMDocument"]
+unset: Error: Cannot unset DOMElement::$parentNode
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMDocument
+reference: true
+add: Error: Object of class DOMDocument could not be converted to string
+array: Error: Cannot use object of type DOMDocument as array
+parentElement: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$parentElement
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+childNodes: [true,true,true,"DOMNodeList"]
+unset: Error: Cannot unset DOMElement::$childNodes
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMNodeList
+reference: true
+add: Error: Object of class DOMNodeList could not be converted to string
+array: Error: Cannot use object of type DOMNodeList as array
+firstChild: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMElement::$firstChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+lastChild: [true,true,true,"DOMText"]
+unset: Error: Cannot unset DOMElement::$lastChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMText
+reference: true
+add: Error: Object of class DOMText could not be converted to string
+array: Error: Cannot use object of type DOMText as array
+previousSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$previousSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+nextSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$nextSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+attributes: [true,true,true,"DOMNamedNodeMap"]
+unset: Error: Cannot unset DOMElement::$attributes
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMNamedNodeMap
+reference: true
+add: Error: Object of class DOMNamedNodeMap could not be converted to string
+array: Error: Cannot use object of type DOMNamedNodeMap as array
+isConnected: [true,true,true,true]
+unset: Error: Cannot unset DOMElement::$isConnected
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: true
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+ownerDocument: [true,true,true,"DOMDocument"]
+unset: Error: Cannot unset DOMElement::$ownerDocument
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMDocument
+reference: true
+add: Error: Object of class DOMDocument could not be converted to string
+array: Error: Cannot use object of type DOMDocument as array
+namespaceURI: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$namespaceURI
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+prefix: [true,true,true,""]
+unset: Error: Cannot unset DOMElement::$prefix
+isset: [true,true,true]
+localName: [true,true,true,"r"]
+unset: Error: Cannot unset DOMElement::$localName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "r"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+textContent: [true,true,true,"texttail"]
+unset: Error: Cannot unset DOMElement::$textContent
+isset: [true,false,true]
+tagName: [true,true,true,"r"]
+unset: Error: Cannot unset DOMElement::$tagName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "r"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+className: [true,true,true,""]
+unset: Error: Cannot unset DOMElement::$className
+isset: [true,true,true]
+write: true
+raw: true
+raw read: "x"
+reference: true
+add: true
+array: Error: [] operator not supported for strings
+id: [true,true,true,""]
+unset: Error: Cannot unset DOMElement::$id
+isset: [true,true,true]
+write: true
+raw: true
+raw read: "x"
+reference: true
+add: true
+array: Error: [] operator not supported for strings
+schemaTypeInfo: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$schemaTypeInfo
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+firstElementChild: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMElement::$firstElementChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+lastElementChild: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMElement::$lastElementChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+childElementCount: [true,true,true,2]
+unset: Error: Cannot unset DOMElement::$childElementCount
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 2
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+previousElementSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$previousElementSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+nextElementSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$nextElementSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+DOMElement 0 0 []
+each: 0
+clone: DOMElement
+serialize: Exception: Serialization of 'DOMElement' is not allowed, unless serialization methods are implemented in a subclass
+same: [true,true,0]
+bool: [true,false,1,true]
+unset none: false
+nodeName: [true,true,true,"b"]
+unset: Error: Cannot unset DOMElement::$nodeName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "b"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+nodeValue: [true,true,true,"text"]
+unset: Error: Cannot unset DOMElement::$nodeValue
+isset: [true,false,true]
+nodeType: [true,true,true,1]
+unset: Error: Cannot unset DOMElement::$nodeType
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 1
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+parentNode: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMElement::$parentNode
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+parentElement: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMElement::$parentElement
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+childNodes: [true,true,true,"DOMNodeList"]
+unset: Error: Cannot unset DOMElement::$childNodes
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMNodeList
+reference: true
+add: Error: Object of class DOMNodeList could not be converted to string
+array: Error: Cannot use object of type DOMNodeList as array
+firstChild: [true,true,true,"DOMText"]
+unset: Error: Cannot unset DOMElement::$firstChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMText
+reference: true
+add: Error: Object of class DOMText could not be converted to string
+array: Error: Cannot use object of type DOMText as array
+lastChild: [true,true,true,"DOMText"]
+unset: Error: Cannot unset DOMElement::$lastChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMText
+reference: true
+add: Error: Object of class DOMText could not be converted to string
+array: Error: Cannot use object of type DOMText as array
+previousSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$previousSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+nextSibling: [true,true,true,"DOMComment"]
+unset: Error: Cannot unset DOMElement::$nextSibling
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMComment
+reference: true
+add: Error: Object of class DOMComment could not be converted to string
+array: Error: Cannot use object of type DOMComment as array
+attributes: [true,true,true,"DOMNamedNodeMap"]
+unset: Error: Cannot unset DOMElement::$attributes
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMNamedNodeMap
+reference: true
+add: Error: Object of class DOMNamedNodeMap could not be converted to string
+array: Error: Cannot use object of type DOMNamedNodeMap as array
+isConnected: [true,true,true,true]
+unset: Error: Cannot unset DOMElement::$isConnected
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: true
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+ownerDocument: [true,true,true,"DOMDocument"]
+unset: Error: Cannot unset DOMElement::$ownerDocument
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMDocument
+reference: true
+add: Error: Object of class DOMDocument could not be converted to string
+array: Error: Cannot use object of type DOMDocument as array
+namespaceURI: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$namespaceURI
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+prefix: [true,true,true,""]
+unset: Error: Cannot unset DOMElement::$prefix
+isset: [true,true,true]
+localName: [true,true,true,"b"]
+unset: Error: Cannot unset DOMElement::$localName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "b"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+textContent: [true,true,true,"text"]
+unset: Error: Cannot unset DOMElement::$textContent
+isset: [true,false,true]
+tagName: [true,true,true,"b"]
+unset: Error: Cannot unset DOMElement::$tagName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "b"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+className: [true,true,true,""]
+unset: Error: Cannot unset DOMElement::$className
+isset: [true,true,true]
+write: true
+raw: true
+raw read: "x"
+reference: true
+add: true
+array: Error: [] operator not supported for strings
+id: [true,true,true,""]
+unset: Error: Cannot unset DOMElement::$id
+isset: [true,true,true]
+write: true
+raw: true
+raw read: "x"
+reference: true
+add: true
+array: Error: [] operator not supported for strings
+schemaTypeInfo: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$schemaTypeInfo
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+firstElementChild: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$firstElementChild
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+lastElementChild: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$lastElementChild
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+childElementCount: [true,true,true,0]
+unset: Error: Cannot unset DOMElement::$childElementCount
+isset: [true,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 0
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+previousElementSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMElement::$previousElementSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+nextElementSibling: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMElement::$nextElementSibling
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+DOMText 0 0 []
+each: 0
+clone: DOMText
+serialize: Exception: Serialization of 'DOMText' is not allowed, unless serialization methods are implemented in a subclass
+same: [true,true,0]
+bool: [true,false,1,true]
+unset none: false
+nodeName: [true,true,true,"#text"]
+unset: Error: Cannot unset DOMText::$nodeName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "#text"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+nodeValue: [true,true,true,"text"]
+unset: Error: Cannot unset DOMText::$nodeValue
+isset: [true,false,true]
+nodeType: [true,true,true,3]
+unset: Error: Cannot unset DOMText::$nodeType
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 3
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+parentNode: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMText::$parentNode
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+parentElement: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMText::$parentElement
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+childNodes: [true,true,true,"DOMNodeList"]
+unset: Error: Cannot unset DOMText::$childNodes
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMNodeList
+reference: true
+add: Error: Object of class DOMNodeList could not be converted to string
+array: Error: Cannot use object of type DOMNodeList as array
+firstChild: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$firstChild
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+lastChild: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$lastChild
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+previousSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$previousSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+nextSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$nextSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+attributes: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$attributes
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+isConnected: [true,true,true,true]
+unset: Error: Cannot unset DOMText::$isConnected
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: true
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+ownerDocument: [true,true,true,"DOMDocument"]
+unset: Error: Cannot unset DOMText::$ownerDocument
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMDocument
+reference: true
+add: Error: Object of class DOMDocument could not be converted to string
+array: Error: Cannot use object of type DOMDocument as array
+namespaceURI: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$namespaceURI
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+prefix: [true,true,true,""]
+unset: Error: Cannot unset DOMText::$prefix
+isset: [true,true,true]
+localName: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$localName
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+textContent: [true,true,true,"text"]
+unset: Error: Cannot unset DOMText::$textContent
+isset: [true,false,true]
+data: [true,true,true,"text"]
+unset: Error: Cannot unset DOMText::$data
+isset: [true,false,true]
+length: [true,true,true,4]
+unset: Error: Cannot unset DOMText::$length
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 4
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+previousElementSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$previousElementSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+nextElementSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMText::$nextElementSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+wholeText: [true,true,true,"text"]
+unset: Error: Cannot unset DOMText::$wholeText
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "text"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+DOMNodeList 0 0 []
+each: 5
+clone: Error: Trying to clone an uncloneable object of class DOMNodeList
+serialize: "O:11:\"DOMNodeList\":0:{}"
+same: Error: Trying to clone an uncloneable object of class DOMNodeList
+bool: [true,false,1,true]
+unset none: false
+length: [true,true,true,5]
+unset: Error: Cannot unset DOMNodeList::$length
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 5
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+DOMNamedNodeMap 0 0 []
+each: 3
+clone: Error: Trying to clone an uncloneable object of class DOMNamedNodeMap
+serialize: "O:15:\"DOMNamedNodeMap\":0:{}"
+same: Error: Trying to clone an uncloneable object of class DOMNamedNodeMap
+bool: [true,false,1,true]
+unset none: false
+length: [true,true,true,3]
+unset: Error: Cannot unset DOMNamedNodeMap::$length
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 3
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+DOMAttr 0 0 []
+each: 0
+clone: DOMAttr
+serialize: Exception: Serialization of 'DOMAttr' is not allowed, unless serialization methods are implemented in a subclass
+same: [true,true,0]
+bool: [true,false,1,true]
+unset none: false
+nodeName: [true,true,true,"a"]
+unset: Error: Cannot unset DOMAttr::$nodeName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "a"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+nodeValue: [true,true,true,"1"]
+unset: Error: Cannot unset DOMAttr::$nodeValue
+isset: [true,false,true]
+nodeType: [true,true,true,2]
+unset: Error: Cannot unset DOMAttr::$nodeType
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: 2
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+parentNode: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMAttr::$parentNode
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+parentElement: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMAttr::$parentElement
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+childNodes: [true,true,true,"DOMNodeList"]
+unset: Error: Cannot unset DOMAttr::$childNodes
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMNodeList
+reference: true
+add: Error: Object of class DOMNodeList could not be converted to string
+array: Error: Cannot use object of type DOMNodeList as array
+firstChild: [true,true,true,"DOMText"]
+unset: Error: Cannot unset DOMAttr::$firstChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMText
+reference: true
+add: Error: Object of class DOMText could not be converted to string
+array: Error: Cannot use object of type DOMText as array
+lastChild: [true,true,true,"DOMText"]
+unset: Error: Cannot unset DOMAttr::$lastChild
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMText
+reference: true
+add: Error: Object of class DOMText could not be converted to string
+array: Error: Cannot use object of type DOMText as array
+previousSibling: [true,true,true,null]
+unset: Error: Cannot unset DOMAttr::$previousSibling
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+nextSibling: [true,true,true,"DOMAttr"]
+unset: Error: Cannot unset DOMAttr::$nextSibling
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMAttr
+reference: true
+add: Error: Object of class DOMAttr could not be converted to string
+array: Error: Cannot use object of type DOMAttr as array
+attributes: [true,true,true,null]
+unset: Error: Cannot unset DOMAttr::$attributes
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+isConnected: [true,true,true,true]
+unset: Error: Cannot unset DOMAttr::$isConnected
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: true
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+ownerDocument: [true,true,true,"DOMDocument"]
+unset: Error: Cannot unset DOMAttr::$ownerDocument
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMDocument
+reference: true
+add: Error: Object of class DOMDocument could not be converted to string
+array: Error: Cannot use object of type DOMDocument as array
+namespaceURI: [true,true,true,null]
+unset: Error: Cannot unset DOMAttr::$namespaceURI
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+prefix: [true,true,true,""]
+unset: Error: Cannot unset DOMAttr::$prefix
+isset: [true,true,true]
+localName: [true,true,true,"a"]
+unset: Error: Cannot unset DOMAttr::$localName
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "a"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+textContent: [true,true,true,"1"]
+unset: Error: Cannot unset DOMAttr::$textContent
+isset: [true,false,true]
+name: [true,true,true,"a"]
+unset: Error: Cannot unset DOMAttr::$name
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: "a"
+reference: true
+add: Error: Cannot modify
+array: Error: [] operator not supported for strings
+specified: [true,true,true,true]
+unset: Error: Cannot unset DOMAttr::$specified
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: true
+reference: true
+add: Error: Cannot modify
+array: Error: Cannot use a scalar value as an array
+value: [true,true,true,"1"]
+unset: Error: Cannot unset DOMAttr::$value
+isset: [true,false,true]
+ownerElement: [true,true,true,"DOMElement"]
+unset: Error: Cannot unset DOMAttr::$ownerElement
+isset: [true,false,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: DOMElement
+reference: true
+add: Error: Object of class DOMElement could not be converted to string
+array: Error: Cannot use object of type DOMElement as array
+schemaTypeInfo: [true,true,true,null]
+unset: Error: Cannot unset DOMAttr::$schemaTypeInfo
+isset: [false,true,true]
+write: Error: Cannot modify
+raw: Error: Cannot modify
+raw read: null
+reference: true
+add: Error: Cannot modify
+array: true
+DOMImplementation 0 0 []
+each: 0
+clone: DOMImplementation
+serialize: "O:17:\"DOMImplementation\":0:{}"
+same: [true,true,0]
+bool: [true,false,1,true]
+unset none: false
+string(9) "TEXT MORE"
+string(13) "TEXT MOREtail"
+int(9)
+[Cannot bind closure to scope of internal class DOMElement, this will be an error in PHP 9] NULL
+string(4) "Mine"
+array(1) {
+  [0]=>
+  int(1)
+}
+bool(false)
+string(4) "mine"
+bool(true)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(3)
+int(3)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(3)
+string(4) "mine"
+NULL
+bool(true)
+array(1) {
+  [0]=>
+  int(1)
+}
+string(7) "<mine/>"
+[Creation of dynamic property DOMText::$extra is deprecated] bool(true)
+bool(true)
+int(1)
+bool(false)
+NULL
+int(0)
+NULL
+string(1) "b"
+string(16) "DOMNameSpaceNode"
+string(9) "xmlns:xml"
+bool(true)
+string(36) "http://www.w3.org/XML/1998/namespace"
+string(9) "#document"
+bool(true)
+bool(true)
+int(2)
+int(1)
+string(18) "Dom\HTMLCollection"
+bool(true)
+NULL

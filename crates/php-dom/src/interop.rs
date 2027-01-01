@@ -64,7 +64,7 @@ impl Node {
     /// released after the node itself (use for nodes of documents owned
     /// by another crate, e.g. an XSLT input copy).
     pub fn attach_keepalive(&self, value: Rc<dyn Any>) {
-        self.0.extra.borrow_mut().keepalive.push(value);
+        self.rare().extra.keepalive.push(value);
     }
 }
 

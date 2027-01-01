@@ -1256,7 +1256,7 @@ impl Vm {
     }
 
     /// `zend_asymmetric_property_has_set_access`.
-    pub(crate) fn has_set_access(&self, pi: &PropInfo) -> bool {
+    pub fn has_set_access(&self, pi: &PropInfo) -> bool {
         let scope = self.scope();
         let Some(s) = scope else { return false };
         if s.name.eq_ignore_ascii_case(pi.class.as_bytes()) {
@@ -1294,6 +1294,9 @@ impl Vm {
     /// (`zend_get_called_scope`).
     #[cold]
     fn asym_error_scope(&self) -> String {
+        if let Some(Some(c)) = &self.fake_scope {
+            return scope_display(Some(c));
+        }
         if self.zend_on_top() {
             // The innermost user code on C's ops: its called scope.
             let ex = self.current_execute_data;

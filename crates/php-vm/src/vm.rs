@@ -4864,6 +4864,10 @@ pub struct Vm {
     /// The declared slots the property sites found, by class and name: the
     /// slot in the answer's low half, the accepted type bits in the high.
     pub(crate) prop_memo: crate::lookup_memo::LookupMemo,
+    /// The internal classes extensions asked for by a name of theirs
+    /// ([`Vm::internal_class`]): its address, the class, whether its objects
+    /// store no property.
+    pub(crate) internal_classes: std::cell::RefCell<Vec<(usize, Rc<crate::class::Class>, bool)>>,
     /// The internal functions the call sites' names were found to be.
     pub(crate) function_memo: crate::lookup_memo::FunctionMemo,
     /// What the run-time caches kept over requests rely on.

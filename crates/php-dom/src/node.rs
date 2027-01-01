@@ -307,7 +307,7 @@ impl Node {
 
     fn parent_of(&self, n: N) -> Option<N> {
         if n.t() == ffi::XML_NAMESPACE_DECL {
-            return self.0.ns_parent.borrow().as_ref().and_then(Node::n);
+            return self.namespace_parent().as_ref().and_then(Node::n);
         }
         n.parent()
     }

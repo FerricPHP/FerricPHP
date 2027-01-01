@@ -77,8 +77,9 @@ impl Node {
         if !(element || attribute || chardata || document || t == ffi::XML_DOCUMENT_FRAG_NODE) {
             return None;
         }
-        let near = |x: Option<N>| x.map_or(DomValue::Null, |x| DomValue::Node(self.near(x)));
-        let holds_children = !chardata;
+        if let Some(x) = self.read_node_fast(name) {
+            return Some(x.map_or(DomValue::Null, DomValue::Node));
+        }
         Some(match name {
             b"nodeType" => DomValue::Int(i64::from(t)),
             b"nodeName" => match t {
@@ -106,24 +107,42 @@ impl Node {
             b"namespaceURI" if element || attribute => {
                 n.ns().map_or(DomValue::Null, |ns| text(ns.href()))
             }
-            b"parentNode" => near(n.parent()),
-            b"parentElement" => near(n.parent().filter(|p| p.is_element())),
-            b"firstChild" if holds_children => near(n.children()),
-            b"lastChild" if holds_children => near(n.last()),
-            b"firstChild" | b"lastChild" => DomValue::Null,
-            b"previousSibling" => near(n.prev()),
-            b"nextSibling" => near(n.next()),
-            b"previousElementSibling" if element => near(n.prev_element()),
-            b"nextElementSibling" if element => near(n.next_element()),
-            b"firstElementChild" if element || document => {
-                near(n.child_iter().find(|c| c.is_element()))
-            }
-            b"ownerDocument" if !document => near(Some(n.doc()?)),
             b"documentElement" if document => {
                 DomValue::opt_node(self.document_element().ok().flatten())
             }
             _ => return None,
         })
+    }
+
+    /// [`Node::read_property_fast`] of a property that is a node or null.
+    #[must_use]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn read_node_fast(&self, name: &[u8]) -> Option<Option<Node>> {
+        let n = self.n()?;
+        let t = n.t();
+        let element = t == ffi::XML_ELEMENT_NODE;
+        let attribute = t == ffi::XML_ATTRIBUTE_NODE;
+        let chardata = n.is_text_like() || matches!(t, ffi::XML_COMMENT_NODE | ffi::XML_PI_NODE);
+        let document = n.is_doc();
+        if !(element || attribute || chardata || document || t == ffi::XML_DOCUMENT_FRAG_NODE) {
+            return None;
+        }
+        let found = match name {
+            b"parentNode" => n.parent(),
+            b"parentElement" => n.parent().filter(|p| p.is_element()),
+            b"firstChild" if !chardata => n.children(),
+            b"lastChild" if !chardata => n.last(),
+            b"firstChild" | b"lastChild" => None,
+            b"previousSibling" => n.prev(),
+            b"nextSibling" => n.next(),
+            b"previousElementSibling" if element => n.prev_element(),
+            b"nextElementSibling" if element => n.next_element(),
+            b"firstElementChild" if element || document => n.child_iter().find(|c| c.is_element()),
+            b"ownerDocument" if !document => Some(n.doc()?),
+            _ => return None,
+        };
+        Some(found.map(|x| self.near(x)))
     }
 
     /// The qualified name of the element `n` (in capitals for an HTML

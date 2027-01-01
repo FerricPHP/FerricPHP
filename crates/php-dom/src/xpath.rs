@@ -64,7 +64,7 @@ pub(crate) fn fake_ns_node_ptr(
 /// Clones a `DOMNameSpaceNode` object (`dom_object_namespace_node_clone_obj`).
 pub fn clone_namespace_node(node: &Node) -> Option<Node> {
     let n = node.n()?;
-    let parent_obj = node.0.ns_parent.borrow().clone();
+    let parent_obj = node.namespace_parent();
     let parent = parent_obj.as_ref().and_then(Node::n);
     let original = n.ns()?;
     let fake = fake_ns_node_ptr(parent, original, n.doc_ptr());

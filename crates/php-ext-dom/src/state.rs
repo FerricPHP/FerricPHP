@@ -19,7 +19,9 @@ use php_dom::dispatch::{DomObject, IterHandle};
 use php_dom::{ArrayKey as DomKey, DomValue, NamespaceInfo, Node};
 use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
 use php_vm::ext::{NativeIterator, VmResult};
-use php_vm::object::{class_of, internal, set_internal};
+use php_vm::object::{
+    class_of, internal, native_state_holds_values, new_native_object, set_internal,
+};
 use php_vm::Vm;
 
 /// The native payload of a DOM object.
@@ -99,6 +101,15 @@ pub(crate) fn set_dom_object(o: &Obj, d: DomObject) {
     }
 }
 
+/// The values the new object `o` keeps alive.
+fn keep(o: &Obj, values: Vec<Value>) {
+    if values.is_empty() {
+        return;
+    }
+    internal::<DomState, _>(o, |s| s.keep = values);
+    native_state_holds_values(o);
+}
+
 /// Records `o` as the PHP object of node `n`.
 pub(crate) fn bind_node_object(n: &Node, o: &Obj) {
     n.set_php_object(o);
@@ -116,7 +127,19 @@ fn class_named(vm: &Vm, name: &str, fallback: &str) -> Option<Rc<php_vm::class::
 }
 
 /// Creates (without constructor) an object of `class` with `d` as state.
-fn new_dom_object(vm: &mut Vm, class: &str, fallback: &str, d: DomObject) -> VmResult<Obj> {
+fn new_dom_object(vm: &mut Vm, class: &str, fallback: &'static str, d: DomObject) -> VmResult<Obj> {
+    // The usual object, of a class of our own. All its properties are virtual:
+    // it has its state where others have property slots.
+    if class == fallback {
+        if let Some((cls, true)) = vm.internal_class(fallback) {
+            let state = DomState {
+                obj: Some(d),
+                keep: Vec::new(),
+            };
+            // (What keeps values says so: `keep`.)
+            return Ok(new_native_object(cls, state, false));
+        }
+    }
     let Some(cls) = class_named(vm, class, fallback) else {
         return Err(vm.throw("Error", &format!("Class \"{class}\" not found")));
     };
@@ -152,11 +175,15 @@ pub(crate) fn node_object(vm: &mut Vm, n: &Node) -> VmResult<Obj> {
         Some(p) => Some(node_object(vm, &p)?),
         None => None,
     };
-    let class = n.class_name_cow();
-    let o = new_dom_object(vm, &class, n.builtin_class(), DomObject::Node(n.clone()))?;
+    let builtin = n.builtin_class();
+    let o = if n.is_builtin_class() {
+        new_dom_object(vm, builtin, builtin, DomObject::Node(n.clone()))?
+    } else {
+        new_dom_object(vm, &n.class_name_cow(), builtin, DomObject::Node(n.clone()))?
+    };
     bind_node_object(n, &o);
     if let Some(p) = parent {
-        internal::<DomState, _>(&o, |s| s.keep.push(Value::Object(p)));
+        keep(&o, vec![Value::Object(p)]);
     }
     Ok(o)
 }
@@ -216,7 +243,7 @@ pub(crate) fn to_value(vm: &mut Vm, v: DomValue) -> VmResult<Value> {
             }
             let class = l.class_name();
             let o = new_dom_object(vm, class, class, DomObject::NodeList(l))?;
-            internal::<DomState, _>(&o, |s| s.keep = keep);
+            self::keep(&o, keep);
             cache(id, &o);
             Value::Object(o)
         }
@@ -225,7 +252,7 @@ pub(crate) fn to_value(vm: &mut Vm, v: DomValue) -> VmResult<Value> {
             let class = m.class_name();
             let o = new_dom_object(vm, class, class, DomObject::NamedNodeMap(m))?;
             if let Some(b) = base {
-                internal::<DomState, _>(&o, |s| s.keep.push(Value::Object(b)));
+                keep(&o, vec![Value::Object(b)]);
             }
             Value::Object(o)
         }

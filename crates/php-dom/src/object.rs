@@ -341,6 +341,16 @@ pub(crate) struct NodeExtra {
     pub keepalive: Vec<Rc<dyn Any>>,
 }
 
+/// What few node objects have, kept apart from the others'.
+#[derive(Default)]
+pub(crate) struct Rare {
+    /// For `DOMNameSpaceNode`: the element the declaration belongs to.
+    pub ns_parent: Option<Node>,
+    pub extra: NodeExtra,
+    /// See [`Node::host_data`].
+    pub host: Option<Box<dyn Any>>,
+}
+
 /// The payload of a PHP DOM node object.
 pub struct NodeInner {
     ptr: Cell<*mut ffi::xmlNode>,
@@ -351,10 +361,7 @@ pub struct NodeInner {
     /// The built-in DOM class the object's class derives from.
     builtin: Cell<&'static str>,
     doc: RefCell<Option<DocRef>>,
-    /// For `DOMNameSpaceNode`: the element the declaration belongs to.
-    pub(crate) ns_parent: RefCell<Option<Node>>,
-    pub(crate) extra: RefCell<NodeExtra>,
-    host: RefCell<Option<Box<dyn Any>>>,
+    rare: RefCell<Option<Box<Rare>>>,
     /// The PHP object of the node in the VM (see [`Node::php_object`]).
     object: RefCell<Option<ObjWeak>>,
     /// Number of active `XPath` evaluations pinning this detached tree root.
@@ -465,17 +472,14 @@ impl Node {
             return existing;
         }
         let modern = doc.as_ref().is_some_and(|d| d.is_modern());
-        let class = crate::classes::class_for_node(n, modern, doc.as_ref());
-        let builtin = crate::classes::builtin_class(n, modern).unwrap_or("DOMNode");
+        let (class, builtin) = crate::classes::class_for_node(n, modern, doc.as_ref());
         let inner = Rc::new(NodeInner {
             ptr: Cell::new(n.p()),
             class: RefCell::new(class),
             modern: Cell::new(modern),
             builtin: Cell::new(builtin),
             doc: RefCell::new(doc),
-            ns_parent: RefCell::new(None),
-            extra: RefCell::new(NodeExtra::default()),
-            host: RefCell::new(None),
+            rare: RefCell::new(None),
             object: RefCell::new(None),
             read_only_depth: Cell::new(0),
         });
@@ -491,7 +495,9 @@ impl Node {
             .and_then(Node::doc_ref)
             .or_else(|| DocInner::lookup(n.doc_ptr()));
         let node = Self::wrap_with_doc(n, doc);
-        *node.0.ns_parent.borrow_mut() = parent;
+        if parent.is_some() {
+            node.rare().ns_parent = parent;
+        }
         node
     }
 
@@ -511,9 +517,7 @@ impl Node {
             modern: Cell::new(modern),
             builtin: Cell::new(builtin),
             doc: RefCell::new(None),
-            ns_parent: RefCell::new(None),
-            extra: RefCell::new(NodeExtra::default()),
-            host: RefCell::new(None),
+            rare: RefCell::new(None),
             object: RefCell::new(None),
             read_only_depth: Cell::new(0),
         }))
@@ -597,7 +601,14 @@ impl Node {
 
     /// Embedder data attached to this object (e.g. the VM's object handle).
     pub fn host_data(&self) -> std::cell::RefMut<'_, Option<Box<dyn Any>>> {
-        self.0.host.borrow_mut()
+        std::cell::RefMut::map(self.rare(), |r| &mut r.host)
+    }
+
+    /// What few nodes have, made when this one has none of it yet.
+    pub(crate) fn rare(&self) -> std::cell::RefMut<'_, Rare> {
+        std::cell::RefMut::map(self.0.rare.borrow_mut(), |r| {
+            &mut **r.get_or_insert_with(Box::default)
+        })
     }
 
     /// The live PHP object of this node, if any (php-src's back-pointer
@@ -626,6 +637,13 @@ impl Node {
     /// [`Node::class_name`] without a copy of a built-in class's name.
     pub fn class_name_cow(&self) -> std::borrow::Cow<'static, str> {
         self.0.class.borrow().clone()
+    }
+
+    /// Whether the object is of the built-in class itself
+    /// ([`Node::builtin_class`]), not one derived from it.
+    pub fn is_builtin_class(&self) -> bool {
+        matches!(&*self.0.class.borrow(), std::borrow::Cow::Borrowed(c)
+            if std::ptr::eq(*c, self.0.builtin.get()))
     }
 
     /// Overrides the PHP class name (the embedder instantiated a subclass).
@@ -678,7 +696,8 @@ impl Node {
     /// alive).
     #[must_use]
     pub fn namespace_parent(&self) -> Option<Node> {
-        self.0.ns_parent.borrow().clone()
+        let rare = self.0.rare.borrow();
+        rare.as_ref().and_then(|r| r.ns_parent.clone())
     }
 
     /// `DOM_GET_OBJ` on an argument object: the node, or
@@ -715,8 +734,9 @@ impl Drop for NodeInner {
         // The document reference (if any) is released after the node.
         let doc = self.doc.borrow_mut().take();
         drop(doc);
-        let parent = self.ns_parent.borrow_mut().take();
-        drop(parent);
+        if let Some(rare) = self.rare.get_mut() {
+            drop(rare.ns_parent.take());
+        }
     }
 }
 

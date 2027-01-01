@@ -45,11 +45,14 @@ pub(crate) fn builtin_class(n: N, modern: bool) -> Option<&'static str> {
     }
 }
 
-/// The class of a new object for `n`, honouring `registerNodeClass`.
-pub(crate) fn class_for_node(n: N, modern: bool, doc: Option<&DocRef>) -> Cow<'static, str> {
-    let Some(base) = builtin_class(n, modern) else {
-        return Cow::Borrowed("DOMNode");
-    };
+/// The class of a new object for `n`, honouring `registerNodeClass`, and the
+/// built-in one it is or derives from.
+pub(crate) fn class_for_node(
+    n: N,
+    modern: bool,
+    doc: Option<&DocRef>,
+) -> (Cow<'static, str>, &'static str) {
+    let base = builtin_class(n, modern).unwrap_or("DOMNode");
     if let Some(doc) = doc {
         if let Some(map) = doc
             .props
@@ -58,11 +61,11 @@ pub(crate) fn class_for_node(n: N, modern: bool, doc: Option<&DocRef>) -> Cow<'s
             .and_then(|p| p.classmap.as_ref())
         {
             if let Some((_, ext)) = map.iter().find(|(b, _)| b.eq_ignore_ascii_case(base)) {
-                return Cow::Owned(ext.clone());
+                return (Cow::Owned(ext.clone()), base);
             }
         }
     }
-    Cow::Borrowed(base)
+    (Cow::Borrowed(base), base)
 }
 
 mod table;

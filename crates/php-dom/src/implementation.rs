@@ -276,9 +276,8 @@ impl Node {
         if !self.family_is_modern() {
             return Implementation::new(false);
         }
-        self.0
+        self.rare()
             .extra
-            .borrow_mut()
             .implementation
             .get_or_insert_with(|| Implementation::new(true))
             .clone()

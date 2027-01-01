@@ -97,6 +97,7 @@ mod php_cli_tests {
     mod direct_calls;
     mod dom_kept_items;
     mod dom_node_arguments_memory;
+    mod dom_objects;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
     mod dump_property_names;
