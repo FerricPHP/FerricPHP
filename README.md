@@ -47,6 +47,10 @@ To build it yourself: [INSTALL.md](INSTALL.md) lists everything a build needs, a
 rustup, which installs the project's pinned nightly Rust by itself, and one `apt install` line
 for the system libraries that the extension crates link.
 
+Optional but recommended for release builds: `sudo apt install bolt-18` (or any later version).
+With it `scripts/nopie-build.sh` makes a noticeably faster `php`
+([INSTALL.md](INSTALL.md#3-optional-but-recommended-a-faster-php)).
+
 ## Building and running
 
 ```sh
@@ -172,7 +176,7 @@ current interpreter (C's ops, no JIT). `perf/README.md` explains the instruction
 The standard release build is `scripts/nopie-build.sh`, what `scripts/acceptance.sh` builds by
 default: `php` non-PIE (`-C relocation-model=static`, at the cost of ASLR for the executable's
 own image; shared libraries and the Apache module keep it), then laid out by LLVM BOLT
-(`scripts/bolt-build.sh`, when `apt install bolt-21` has installed it) from a run of the
+(`scripts/bolt-build.sh`, when `apt install bolt-18` has installed it) from a run of the
 benchmarks, of Doctrine DBAL (`scripts/train/app.sh`; fetch it once with
 `app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal`, without it that part is left out),
 of a small site and a file with every operation on every kind of operand, both written for this,

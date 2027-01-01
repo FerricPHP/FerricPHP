@@ -38,10 +38,10 @@ esac
 cd "$root"
 bolt=${NOPIE_BOLT-auto}
 if [ "$bolt" = auto ]; then
-    if [ -n "${BOLT:-}" ] || command -v llvm-bolt-21 >/dev/null || command -v llvm-bolt >/dev/null; then
+    if scripts/find-bolt.sh >/dev/null; then
         bolt=auto
     else
-        echo "nopie-build: no llvm-bolt: building without the BOLT step (apt install bolt-21; NOPIE_BOLT=0 silences this)" >&2
+        echo "nopie-build: no llvm-bolt: building without the BOLT step (apt install bolt-18; NOPIE_BOLT=0 silences this)" >&2
         bolt=0
     fi
 fi

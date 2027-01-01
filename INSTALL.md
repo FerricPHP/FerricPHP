@@ -73,7 +73,26 @@ sudo apt install build-essential clang mold pkg-config \
 | `libcurl4-openssl-dev` | php-curl |
 | `libssl-dev` | php-openssl |
 
-## 3. Optional: for extended testing
+## 3. Optional but recommended: a faster `php`
+
+```sh
+sudo apt install bolt-18        # or any later version
+```
+
+With LLVM BOLT installed, the standard release build (`scripts/nopie-build.sh`) also packs the
+code that PHP programs run together in the executable. Without it the build still works: it says
+so, leaves that step out, and the `php` it makes is slower. Measured on 1 January 2027 with a
+script that calls `eval()` a lot: 19% fewer CPU cycles and 46% fewer instruction-cache misses
+with BOLT than without.
+
+- Ubuntu 24.04 has `bolt-18` in its own repositories. Later versions are at
+  https://apt.llvm.org; they are not faster: 18, 21, 22 and 23 gave the same speed within 1%.
+- The build finds whichever version is installed (`scripts/find-bolt.sh`); `BOLT=<path to
+  llvm-bolt>` names another one.
+- The step adds about 12 minutes to the build and needs about 7 GB of memory. `NOPIE_BOLT=0`
+  leaves it out. A plain `cargo build --release` never does it.
+
+## 4. Optional: for extended testing
 
 None of these is needed to build. Each is needed only by the tests or benchmarks named beside
 it.
@@ -93,11 +112,10 @@ it.
 | `libbz2-dev` | `sudo apt install libbz2-dev` | php-bz2's oracle tests, which check its Rust bzip2 against the system's C libbz2 call by call (`crates/php-bz2/src/bzip2/oracle_tests.rs`). Without it they build the libbz2 that `bzip2-sys` bundles, the same 1.0.8 release |
 | `apache2-dev` | `sudo apt install apache2-dev` | php-sapi-apache2, the Apache module. Without it, that crate is skipped with a warning |
 
-## 4. Optional: for special builds
+## 5. Optional: for special builds
 
 | What | How to install it | Needed for |
 |---|---|---|
-| `bolt-21` | from LLVM's apt repository, https://apt.llvm.org | the BOLT layout of the standard release build (`scripts/bolt-build.sh`) |
 | `llvm-tools` | `rustup component add llvm-tools` | profile-guided builds (`scripts/pgo-build.sh`) |
 
 ## Keeping this list current

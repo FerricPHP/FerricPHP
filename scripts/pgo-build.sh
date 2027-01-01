@@ -43,7 +43,7 @@
 #                             pages on the build without a profile (26 Dec 2026; the
 #                             figures are in scripts/bolt-build.sh). The build before
 #                             the rewrite is kept as php.nobolt.
-#                             Needs llvm-bolt (apt: bolt-21).
+#                             Needs llvm-bolt (apt: bolt-18 or later).
 # Needs: the compiler's llvm-profdata (`rustup component add llvm-tools`) and the php-src
 #        tests (scripts/fetch-phpt-tests.sh).
 # Note:  a later plain `cargo build --release` builds without the profile again: the profile
@@ -68,10 +68,10 @@ extra="" tgt=() gen=$work/gen/release out_dir=${CARGO_TARGET_DIR:-$root/target} 
 # the PIE build does not survive the rewrite). Unset, it is decided here; 0 is off.
 bolt_auto=""
 if [ -n "${PGO_NOPIE:-}" ] && [ -z "${PGO_BOLT+set}" ]; then
-    if [ -n "${BOLT:-}" ] || command -v llvm-bolt-21 >/dev/null || command -v llvm-bolt >/dev/null; then
+    if scripts/find-bolt.sh >/dev/null; then
         PGO_BOLT=1 bolt_auto=1
     else
-        echo "pgo-build: no llvm-bolt: building without the BOLT step (apt install bolt-21; PGO_BOLT=0 silences this)" >&2
+        echo "pgo-build: no llvm-bolt: building without the BOLT step (apt install bolt-18; PGO_BOLT=0 silences this)" >&2
     fi
 fi
 [ "${PGO_BOLT:-}" != 0 ] || PGO_BOLT=

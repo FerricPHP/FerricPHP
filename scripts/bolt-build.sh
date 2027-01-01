@@ -40,11 +40,11 @@
 # IN must be a non-PIE build linked with its relocations kept (-Wl,--emit-relocs), as
 # scripts/nopie-build.sh and `PGO_NOPIE=1 scripts/pgo-build.sh` make it (both run this
 # script themselves when llvm-bolt is installed). A PIE
-# build does not survive the rewrite (BOLT 21 fails to analyze its thread-local
+# build does not survive the rewrite (BOLT fails to analyze its thread-local
 # relocations: a segmentation fault when the first thread starts).
 # A server in BOLT_TRAIN must end through its own exit path (SIGINT or SIGTERM, not
 # SIGKILL): the profile is written then.
-# Env:   BOLT=<llvm-bolt>   the tool (default llvm-bolt-21, then llvm-bolt; apt: bolt-21)
+# Env:   BOLT=<llvm-bolt>   the tool (default: what scripts/find-bolt.sh finds; any from 18 on)
 #        BOLT_KEEP=1        keep the instrumented copy and the profile (beside OUT)
 #        BOLT_SYMBOLS=1     keep the symbol table in OUT (for perf and the like); without it
 #                           OUT is stripped, as the release profile strips a plain build
@@ -55,9 +55,8 @@ in=$(realpath "$1") out=$(realpath -m "$2")
 cd "$(dirname "$0")/.." || exit 2
 : "${BOLT_TRAIN:=for s in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do \"\$BOLT_BIN\" -d memory_limit=1G \"\$s\" > /dev/null 2>&1; done; \"\$BOLT_BIN\" -d memory_limit=1G scripts/train/eval.php > /dev/null 2>&1; scripts/train/app.sh \"\$BOLT_BIN\"; scripts/train/serve.py \"\$BOLT_BIN\"}"
 [ -f modules/php-src/Zend/bench.php ] || { echo "bolt-build: no php-src tests: run scripts/fetch-phpt-tests.sh" >&2; exit 2; }
-bolt=${BOLT:-$(command -v llvm-bolt-21 || command -v llvm-bolt)}
-[ -x "$bolt" ] || { echo "bolt-build: no llvm-bolt (apt install bolt-21)" >&2; exit 2; }
-merge=$(command -v merge-fdata-21 || command -v merge-fdata || echo "$(dirname "$(realpath "$bolt")")/merge-fdata")
+bolt=$(scripts/find-bolt.sh) || { echo "bolt-build: no llvm-bolt (apt install bolt-18, or a later one)" >&2; exit 2; }
+merge=$(dirname "$(realpath "$bolt")")/merge-fdata
 [ -x "$merge" ] || { echo "bolt-build: no merge-fdata beside $bolt" >&2; exit 2; }
 readelf -S "$in" | grep -q '\.rela\.text' || { echo "bolt-build: $in has no relocations: link it with -Wl,--emit-relocs" >&2; exit 2; }
 readelf -h "$in" | grep -q 'Type: *EXEC' || { echo "bolt-build: $in is position-independent: build it with scripts/nopie-build.sh" >&2; exit 2; }
@@ -94,12 +93,17 @@ ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profi
 echo "bolt-build: profile of $(ls "$prof".* | wc -l) process(es), $(wc -l < "$prof") branches"
 rm -f "$prof".*
 echo "bolt-build: 3/3 rewrite"
-strip=-remove-symtab
-[ -z "${BOLT_SYMBOLS:-}" ] || strip=
-"$bolt" "$in" -o "$out" -data="$prof" -reorder-blocks=ext-tsp -reorder-functions=cdsort \
-    -split-functions -split-all-cold -split-eh -dyno-stats $strip > "$out.bolt.log" 2>&1 ||
-    { echo "bolt-build: rewrite failed, see $out.bolt.log" >&2; exit 2; }
+rewrite() {
+    "$bolt" "$in" -o "$out" -data="$prof" -reorder-blocks=ext-tsp -reorder-functions=cdsort \
+        -split-functions -split-all-cold -split-eh -dyno-stats "$@" > "$out.bolt.log" 2>&1 ||
+        { echo "bolt-build: rewrite failed, see $out.bolt.log" >&2; exit 2; }
+}
+# The check finds the handlers by their names: the symbols stay until it has passed (looked
+# for in a stripped executable, every handler is "missing"). The rewrite is the same again
+# without them; `strip` does not know what BOLT wrote.
+rewrite
 scripts/bolt-op-pairs.py --check "$out" ||
     { echo "bolt-build: hot op handlers are missing from the layout (see BUZZS_OP_PAIRS above)" >&2; exit 2; }
+[ -n "${BOLT_SYMBOLS:-}" ] || rewrite -remove-symtab
 [ -n "${BOLT_KEEP:-}" ] || rm -f "$inst" "$prof" "$out.handlers.fdata" "$out.bolt-inst.log"
 echo "bolt-build: done: $out (log: $out.bolt.log)"
