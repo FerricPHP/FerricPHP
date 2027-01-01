@@ -1,0 +1,57 @@
+30/87/'text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text'
+1: 'text 1' | 1/'text 1' | 1/1/1 3/0/1 not an error
+2: 'text 2' | 2/'text 2' | 2/1/2 3/0/2 not an error
+3: 'text 3' | 3/'text 3' | 3/1/3 10/1/3 not an error
+4: 'text 4' | 4/'text 4' | 4/1/4 10/0/4 not an error
+'5': 'text 5' |  | 5/1/'5' 10/0/'5' not an error
+6.0: 'text 6' |  | 6/1/6.0 10/0/6.0 not an error
+'x': NULL |  |  not an error
+NULL: NULL |  |  not an error
+-1: NULL |  | 3/0/-1 10/0/-1 not an error
+- 2: NULL |  | 3/0/-2 10/0/-2 not an error
+1.0E+20: NULL |  |  not an error
+9223372036854775807: NULL |  |  not an error
+0x1f: NULL |  |  not an error
+x'31': NULL |  |  not an error
+'it''s': NULL |  |  not an error
+1+1: 'text 2' | 2/'text 2' | 2/1/2 3/0/2 not an error
+?: NULL |  |  not an error
+(3): 'text 3' | 3/'text 3' | 3/1/3 10/1/3 not an error
+7 -- c: 'text 7' |  | false no such column: id
+7
+: 'text 7' |  | 10/0/7 17/0/7 not an error
+8;: 'text 8' |  | false no such column: id
+'9' ; : 'text 9' |  | false no such column: id
+0 true SELECT a, 1 FROM t WHERE id=1 SELECT a, 1 FROM t WHERE id=1 'text 1'/1 'text 1'/1 a1
+0 true SELECT a, 1 FROM t WHERE id=2 SELECT a, 1 FROM t WHERE id=2 'text 2'/1 'text 2'/1 a1
+0 true SELECT a, 1 FROM t WHERE id=3 SELECT a, 1 FROM t WHERE id=3 'text 3'/1 'text 3'/1 a1
+array (
+  'a' => 'text 4',
+  'b=2' => 0,
+)
+1/1 1/8 | 1/1 1/8
+2/2 | 2/2
+1/1 1/1 1/7 1/8 1/8 | 1/1 1/1 1/7 1/8 1/8
+2/2 2/2 | 2/2 2/2
+3/3 | 3/3
+false 19 UNIQUE constraint failed: t.id true 1 new 11 true 1 10
+false 19 UNIQUE constraint failed: t.id true 1 new 22 true 1 10
+false 19 UNIQUE constraint failed: t.id true 1 new 33 true 1 10
+false 19 UNIQUE constraint failed: t.id true 1 new 44 true 1 10
+false 19 UNIQUE constraint failed: t.id true 1 new 55 true 1 10
+1/'new 1'/1/'1'
+NEW 1
+2/'new 2'/2/'2'
+NEW 2
+3/'new 3'/3/'0'/5
+mine new 3
+4/'new 4'/4/'1'/5
+mine new 4
+new 5 text 6
+text 6 text 7
+1 1
+1 1
+11122false3
+NULL/1
+NULL/2
+NULL/3

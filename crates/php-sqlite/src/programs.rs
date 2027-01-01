@@ -12,6 +12,7 @@
 //! version and all rows of `sqlite_schema` when it opens a file
 //! ([`tc::SchemaStore`]). Only the last database's is kept.
 
+use crate::alike::{self, Alike};
 use std::cell::RefCell;
 use std::sync::Arc;
 use turso_core as tc;
@@ -22,7 +23,7 @@ use turso_core::PreparedProgram;
 /// few statements that it runs again and again, and those with their values in
 /// the text don't come back.
 const MOST: usize = 16;
-const LONGEST: usize = 2048;
+pub(crate) const LONGEST: usize = 2048;
 
 /// The most instructions of the programs that stay for the next connection, each
 /// about 60 bytes and what it points to.
@@ -48,10 +49,30 @@ pub(crate) struct Settings {
     pub readonly: bool,
 }
 
+/// What is known of the statements with one [`Alike::key`].
+enum OfAlike {
+    /// There was one.
+    Seen,
+    /// Parameters make another program of it.
+    Other,
+    Program(Arc<PreparedProgram>),
+}
+
+impl OfAlike {
+    fn program(&self) -> Option<&Arc<PreparedProgram>> {
+        match self {
+            Self::Program(program) => Some(program),
+            Self::Seen | Self::Other => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Programs {
     /// The text of each and its program, the one used last first.
     all: Vec<(Box<[u8]>, Arc<PreparedProgram>)>,
+    /// The same of statements that differ in their values: [`Alike::key`].
+    alike: Vec<(Box<[u8]>, OfAlike)>,
     /// The schema they were compiled with. While it is held here the engine
     /// changes a copy of it: another one, even with the same version (after a
     /// rollback), is another object.
@@ -67,6 +88,68 @@ impl Programs {
             .as_ref()
             .is_some_and(|s| Arc::ptr_eq(s, &schema))
             && self.all.iter().all(|(_, p)| p.is_compatible_with(conn))
+            && self
+                .alike
+                .iter()
+                .filter_map(|(_, of)| of.program())
+                .all(|p| p.is_compatible_with(conn))
+    }
+
+    /// Forgets all when that can't run any more.
+    fn refresh(&mut self, conn: &tc::Connection) {
+        if !self.are_valid(conn) {
+            self.all.clear();
+            self.alike.clear();
+            self.schema = Some(conn.current_schema());
+        }
+    }
+
+    /// The program of the statements like `like`, if there is one.
+    pub fn of_alike(
+        &mut self,
+        conn: &tc::Connection,
+        like: &Alike,
+    ) -> Option<Arc<PreparedProgram>> {
+        let at = self.alike.iter().position(|(key, _)| **key == *like.key)?;
+        if !self.are_valid(conn) {
+            *self = Programs::default();
+            return None;
+        }
+        self.alike[..=at].rotate_right(1);
+        self.alike[0].1.program().map(Arc::clone)
+    }
+
+    /// Notes `like`, whose statement was prepared as it is written: `stmt`. When
+    /// it is the second one, `prepare` makes the one with parameters.
+    pub fn learn(
+        &mut self,
+        conn: &tc::Connection,
+        like: &Alike,
+        stmt: &tc::Statement,
+        prepare: impl FnOnce(&str) -> Option<tc::Statement>,
+    ) {
+        let written = stmt.get_program().prepared();
+        if !written.is_compatible_with(conn) {
+            return;
+        }
+        self.refresh(conn);
+        let Some(at) = self.alike.iter().position(|(key, _)| **key == *like.key) else {
+            self.alike.truncate(MOST - 1);
+            self.alike
+                .insert(0, (like.key.as_slice().into(), OfAlike::Seen));
+            return;
+        };
+        if !matches!(self.alike[at].1, OfAlike::Seen) {
+            return;
+        }
+        // An index of some rows can be right for one value and not for another.
+        let schema = conn.current_schema();
+        let of_some_rows = |index: &Arc<tc::schema::Index>| index.where_clause.is_some();
+        let has_one = || schema.all_indexes().any(of_some_rows);
+        let made = (!has_one()).then(|| prepare(like.text())).flatten();
+        let program = made.map(|made| Arc::clone(made.get_program().prepared()));
+        let same = program.filter(|program| alike::is_same(written, program, &like.values));
+        self.alike[at].1 = same.map_or(OfAlike::Other, OfAlike::Program);
     }
 
     /// The program of `sql`, if it is there and nothing changed since.
@@ -91,30 +174,36 @@ impl Programs {
             fits.then(|| std::mem::take(&mut left.programs))
         });
         let Ok(Some(mut left)) = left else { return };
-        if !self.are_valid(conn) {
-            self.all.clear();
-            self.schema = Some(schema);
-        }
+        self.refresh(conn);
         left.all
             .retain_mut(|(_, program)| PreparedProgram::move_to(program, conn));
         self.all.append(&mut left.all);
         self.all.truncate(MOST);
+        left.alike.retain_mut(|(_, of)| match of {
+            OfAlike::Program(program) => PreparedProgram::move_to(program, conn),
+            OfAlike::Seen | OfAlike::Other => true,
+        });
+        self.alike.append(&mut left.alike);
+        self.alike.truncate(MOST);
     }
 
     /// Leaves them to the next connection of this thread, when `conn` closes, if
     /// its schema is still the one that was read when the file was opened.
     pub fn leave(mut self, conn: &tc::Connection, settings: Settings) {
-        if self.all.is_empty() || !self.are_valid(conn) {
+        if (self.all.is_empty() && self.alike.is_empty()) || !self.are_valid(conn) {
             return;
         }
         let mut room = MOST_INSNS;
-        self.all.retain(|(_, program)| {
+        let mut has_room = |program: &Arc<PreparedProgram>| {
             // One that doesn't read the file runs while another process locks it.
             let left = room.checked_sub(program.insns.len());
             let left = left.filter(|_| program.reads_database_file);
             room = left.unwrap_or(room);
             left.is_some()
-        });
+        };
+        self.alike
+            .retain(|(_, of)| of.program().is_none_or(&mut has_room));
+        self.all.retain(|(_, program)| has_room(program));
         let _ = LEFT.try_with(|left| {
             let mut left = left.try_borrow_mut().ok()?;
             let known = left.schemas.schema()?;
@@ -132,10 +221,7 @@ impl Programs {
         if sql.len() > LONGEST || !program.is_compatible_with(conn) {
             return;
         }
-        if !self.are_valid(conn) {
-            self.all.clear();
-            self.schema = Some(conn.current_schema());
-        }
+        self.refresh(conn);
         self.all.truncate(MOST - 1);
         self.all.insert(0, (sql.into(), Arc::clone(program)));
     }
@@ -148,11 +234,13 @@ pub(crate) fn schemas() -> Option<Arc<tc::SchemaStore>> {
         .ok()
 }
 
-/// Whether the last connection of this thread left a program of `sql`.
-pub(crate) fn has_left(sql: &[u8]) -> bool {
+/// Whether the last connection of this thread left a program of `sql`, or knew
+/// statements like `like`.
+pub(crate) fn has_left(sql: &[u8], like: Option<&Alike>) -> bool {
     let has = |left: &RefCell<Left>| {
-        let left = left.borrow();
-        left.programs.all.iter().any(|(text, _)| **text == *sql)
+        let left = &left.borrow().programs;
+        left.all.iter().any(|(text, _)| **text == *sql)
+            || like.is_some_and(|like| left.alike.iter().any(|(key, _)| **key == *like.key))
     };
     LEFT.try_with(has).unwrap_or(false)
 }

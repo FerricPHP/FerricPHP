@@ -26,6 +26,7 @@
 //! publishes the current call context ([`Cx`]) in a thread-local stack for
 //! the duration of the call; handlers fetch it back with [`with_scope`].
 
+use crate::alike::{self, Alike};
 use crate::authorize::{self, Stop};
 use crate::beside::{apart, Joined};
 use crate::compat::{self, Instead};
@@ -5896,10 +5897,28 @@ impl Connection {
             next.set(rest);
             rest = &rest[compat::empty_statements(rest)..];
             let given = rest;
-            let (stmt, used) = match self.prepare_engine(rest) {
+            let like = self.alike(rest);
+            let kept = like
+                .as_ref()
+                .and_then(|_| self.stmt_kept(rest, like.as_ref()));
+            let is_kept = kept.is_some();
+            let made = kept.map_or_else(
+                || self.prepare_engine(rest),
+                |kept| {
+                    self.as_written.set(true);
+                    self.rules.names_file.set(None);
+                    kept.map(|(stmt, _)| (Some(stmt), rest.len()))
+                },
+            );
+            let (stmt, used) = match made {
                 Ok(v) => v,
                 Err(rc) => return Err((rc, Some(self.errmsg()))),
             };
+            if let (Some(stmt), false) = (stmt.as_ref().filter(|_| used == rest.len()), is_kept) {
+                if self.can_keep.get() && self.knows_files() {
+                    self.learn(like.as_ref(), stmt);
+                }
+            }
             let _preparing = self.engine().as_ref().map(dialect::preparing);
             let opens = self.opens();
             let text = &rest[..used];
@@ -6466,7 +6485,8 @@ impl Connection {
     }
 
     fn prepare_one(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
-        if let Some(prepared) = self.prepare_kept(sql) {
+        let like = self.alike(sql);
+        if let Some(prepared) = self.prepare_kept(sql, like.as_ref()) {
             return prepared;
         }
         let sql = until_nul(sql);
@@ -6508,6 +6528,7 @@ impl Connection {
             if keeps && programs::has_one(sql) {
                 if let Some(conn) = self.engine() {
                     self.programs.borrow_mut().keep(&conn, sql, stmt);
+                    self.learn(like.as_ref(), stmt);
                 }
             }
         }
@@ -6536,6 +6557,7 @@ impl Connection {
         let readonly = |stmt: &tc::Statement| stmt.get_program().is_readonly();
         RawStatement {
             is_query: selects && stmt.as_ref().is_some_and(readonly),
+            has_values: false,
             journal: None,
             engine: Cell::new(self.engines.get()),
             asked: RefCell::new((self.asks_all(), self.schemas())),
@@ -6566,8 +6588,48 @@ impl Connection {
     /// [`Self::prepare_known`]: the files are not looked at. When it runs and
     /// somebody has changed the schema, the engine prepares it again, like any
     /// other.
-    fn prepare_kept(self: &Rc<Self>, sql: &[u8]) -> Option<Result<RawStatement, i32>> {
-        let left = self.is_plain() && programs::has_left(sql);
+    fn prepare_kept(
+        self: &Rc<Self>,
+        sql: &[u8],
+        like: Option<&Alike>,
+    ) -> Option<Result<RawStatement, i32>> {
+        let stmt = match self.stmt_kept(sql, like)? {
+            Ok((stmt, has_values)) => {
+                let mut made = self.statement(Some(stmt), sql, 0);
+                made.has_values = has_values;
+                Ok(made)
+            }
+            Err(code) => Err(code),
+        };
+        Some(stmt)
+    }
+
+    /// The values of `sql`, when statements that differ in them can share a
+    /// program.
+    fn alike(&self, sql: &[u8]) -> Option<Alike> {
+        self.keeps_programs()
+            .then(|| alike::read(sql, programs::LONGEST))
+            .flatten()
+    }
+
+    /// See [`Programs::learn`].
+    fn learn(&self, like: Option<&Alike>, stmt: &tc::Statement) {
+        let (Some(like), Some(conn)) = (like, self.engine()) else {
+            return;
+        };
+        let prepare = |text: &str| conn.prepare(text).ok();
+        let mut programs = self.programs.borrow_mut();
+        programs.learn(&conn, like, stmt, prepare);
+    }
+
+    /// The engine's statement of [`Self::prepare_kept`], and whether it has the
+    /// values of `like` as parameters.
+    fn stmt_kept(
+        &self,
+        sql: &[u8],
+        like: Option<&Alike>,
+    ) -> Option<Result<(tc::Statement, bool), i32>> {
+        let left = self.is_plain() && programs::has_left(sql, like);
         let settled = (left && !self.knows_files()).then(|| self.settled());
         if settled.is_some() {
             // The first statement about rows reads the schema, which waits for a
@@ -6586,15 +6648,25 @@ impl Connection {
         if left {
             programs.take(&conn, self.settings(&conn));
         }
-        let program = programs.of(&conn, sql)?;
+        let (program, like) = match programs.of(&conn, sql) {
+            Some(program) => (program, None),
+            None => (programs.of_alike(&conn, like?)?, like),
+        };
         drop(programs);
         let program = tc::Program::from_prepared(program);
         let pager = conn.get_pager();
         let stmt = tc::Statement::new(program, conn, pager, tc::QueryMode::Normal, sql.len());
+        let values = like.map_or(&[][..], |like| &like.values);
+        let stmt = stmt.and_then(|mut stmt| {
+            for (i, value) in values.iter().enumerate() {
+                stmt.bind_at(NonZero::<usize>::MIN.saturating_add(i), value.clone())?;
+            }
+            Ok((stmt, like.is_some()))
+        });
         Some(match stmt {
             Ok(stmt) => {
                 self.set_error(SQLITE_OK, None);
-                Ok(self.statement(Some(stmt), sql, 0))
+                Ok(stmt)
             }
             Err(e) => Err(self.fail(e)),
         })
@@ -8292,6 +8364,9 @@ pub(crate) struct RawStatement {
     leaves_others: bool,
     /// Whether it is a query, which writes nothing.
     is_query: bool,
+    /// Whether the parameters of the engine's statement are values of its text:
+    /// see [`crate::alike`]. It has none of its own then.
+    has_values: bool,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
@@ -9164,6 +9239,9 @@ impl RawStatement {
 
     /// `sqlite3_clear_bindings()`.
     pub fn clear_bindings(&self) -> i32 {
+        if self.has_values {
+            return SQLITE_OK;
+        }
         self.with(tc::Statement::clear_bindings)
             .map_or(SQLITE_MISUSE, |()| SQLITE_OK)
     }
@@ -9227,6 +9305,9 @@ impl RawStatement {
 
     /// `sqlite3_bind_parameter_count()`.
     pub fn bind_parameter_count(&self) -> i32 {
+        if self.has_values {
+            return 0;
+        }
         self.with(|s| c_int::try_from(s.parameters_count()).unwrap_or(c_int::MAX))
             .unwrap_or(0)
     }
@@ -9234,6 +9315,9 @@ impl RawStatement {
     /// `sqlite3_bind_parameter_index()` (0 when unknown).
     pub fn bind_parameter_index(&self, name: &[u8]) -> i32 {
         let name = text_of(until_nul(name));
+        if self.has_values {
+            return 0;
+        }
         self.with(|s| {
             s.parameter_index(&name)
                 .map_or(0, |i| c_int::try_from(i.get()).unwrap_or(0))
@@ -9448,6 +9532,9 @@ impl RawStatement {
     /// place of the parameters. The engine expands its trimmed copy, so the
     /// whitespace around it comes from the text as given.
     pub fn expanded_sql(&self) -> Vec<u8> {
+        if self.has_values {
+            return self.text().to_vec();
+        }
         self.with(|s| {
             // As [`in_order`] and [`without_index`] left it.
             let given = |sql: &str| {
@@ -9941,7 +10028,7 @@ mod tests {
 
     /// Whether `sql` runs with the program it was compiled to before.
     fn is_kept(db: &Rc<Connection>, sql: &str) -> bool {
-        db.prepare_kept(sql.as_bytes()).is_some()
+        db.prepare_kept(sql.as_bytes(), None).is_some()
     }
 
     /// The same after `sql` was prepared.
@@ -10064,16 +10151,19 @@ mod tests {
         run(&open(&path), &wide);
         let long = "replace into wide(c0) values(1)";
         assert!(!is_left(&path, READWRITE, |db| prepares(db, sql), long));
-        assert!(programs::has_left(sql.as_bytes()));
+        assert!(programs::has_left(sql.as_bytes(), None));
         // Of two connections at once the one leaves its programs whose schema was
         // read last, and what is left is of no use to the other.
         let (one, two) = (open(&path), open(&other));
         prepares(&one, "select 1 from t");
         prepares(&two, "select 1 from u");
-        assert!(!programs::has_left(sql.as_bytes()), "of another database");
+        assert!(
+            !programs::has_left(sql.as_bytes(), None),
+            "of another database"
+        );
         prepares(&two, sql);
         two.close();
-        assert!(programs::has_left(sql.as_bytes()) && !is_kept(&one, sql));
+        assert!(programs::has_left(sql.as_bytes(), None) && !is_kept(&one, sql));
         prepares(&one, sql);
         one.close();
         assert!(is_kept(&open(&other), sql));
@@ -10160,7 +10250,7 @@ mod tests {
         assert!(keeps(&db, insert));
         run("delete from sqlite_schema where 0");
         assert_eq!(db.changes(), 0);
-        let insert = db.prepare_kept(insert.as_bytes()).expect("kept");
+        let insert = db.prepare_kept(insert.as_bytes(), None).expect("kept");
         assert_eq!(insert.expect("prepare").step(), SQLITE_DONE);
         assert_eq!(db.changes(), 1);
 

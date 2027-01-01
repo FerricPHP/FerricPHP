@@ -39,6 +39,7 @@
 // "SQLite" is a proper noun, not an identifier.
 #![allow(clippy::doc_markdown)]
 
+mod alike;
 mod authorize;
 mod beside;
 pub mod blob;

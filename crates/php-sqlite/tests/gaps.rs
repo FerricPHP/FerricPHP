@@ -80,6 +80,7 @@ gaps! {
     vacuum_copies_the_trees,
     rowids_after_vacuum,
     insert_select_star,
+    alike_statements,
     not_indexed_without_rowid,
     #[ignore = "3 of 760 queries get another index than SQLite's planner takes"]
     order_without_order_by,
