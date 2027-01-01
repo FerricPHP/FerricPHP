@@ -61,7 +61,7 @@
 
 ## Still to decide
 
-1. **UTF-16 (task 11) last, or not at all.** It touches the most engine code for the fewest users.
+Nothing. Decided on 1 January, after phase F (owner): UTF-16 is built, and every difference from C that a user can see is a fault to be repaired at once. That is phase G, and then phase E.
 
 ## Order and time
 
@@ -73,8 +73,9 @@ The times are my own working time with builds, without waiting for anybody. They
 | B. Wrong or lost data | 2, 3, 4, 5, 6 | 1 to 2 h | phase A |
 | C. Remo's branches, then row order | 7, 8 | 3 to 5 h | phase A |
 | D. Full-text search | 9, 10 | 2 to 3½ h | phase A |
-| E. UTF-16 | 11 | 1 to 2 h | phase B, and the decision above |
+| E. UTF-16 | 11 | 2 to 4 h | phase G |
 | F. Run the tests, repair what fails | 12 | 2 to 5 h, and the test runs | everything before |
+| G. What still differs from C | 13 to 18 | 9 to 11 h | phase F |
 
 There are no test runs between the phases. In total about 10½ to 20½ hours of work, and 1½ to 2½ hours of test runs at the end.
 
@@ -438,7 +439,7 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 
 **Finish**
 
-- [ ] One run of `./run-all-tests.sh` (35 to 50 minutes), when the owner says so.
+- [ ] One run of `./run-all-tests.sh` (35 to 50 minutes). Started on 1 January at 21:25.
 - [ ] The owner publishes the engine. Set the six revisions in `Cargo.toml` and commit.
 - [ ] Tick the items in #235, and only those whose tests passed.
 
@@ -446,7 +447,23 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 
 ---
 
+## Phase G: what still differs from C
+
+Every item gets a test with C's output, and a commit in the engine where the change is there. The times are my own working time with builds.
+
+- [ ] **Task 13: `a IN (SELECT b FROM t)`** reads an index on `b`, or the table for its rowid, as `sqlite3FindInIndex()` does. About 30 minutes.
+- [ ] **Task 14: small faults.** About 45 minutes.
+  - a schema row without SQL (#14381): the file opens, and the first query fails
+  - an index whose own `COLLATE` names a collation of the application (`gaps/collation_in_schema`)
+  - `OR FAIL` and `OR ROLLBACK` for R*Tree tables (`gaps/rtree_or_fail`)
+  - a `DELETE` or `UPDATE` in a damaged file changes as many rows as C's before it stops
+- [ ] **Task 15: row order.** The 3 of 760 and 248 of 5,544 queries that read another index than C. About 2 hours.
+- [ ] **Task 16: prepared statements.** A select takes 3 times as many instructions as C, an insert too. Also `group_concat()` and a select of a subquery. About 2 hours.
+- [ ] **Task 17: full-text searches with the index,** with C's language for searches, `bm25()`, `snippet()`, `matchinfo()` and tables with `content=''`. About 3 hours.
+- [ ] **Task 18: the other full-text options and modules:** `detail=none` and `column`, `contentless_delete=1`, `languageid=`, `compress=`; `fts5vocab`, `fts4aux` and `fts3tokenize`. About 2 hours.
+
+---
+
 ## Not in this plan
 
-- Searches that use the full-text index (after phase D, if wanted).
 - The other four items of section 6 in #235: functions and linked classes stored once for all workers, less work at the end of a request, and program code on 2 MB pages.
