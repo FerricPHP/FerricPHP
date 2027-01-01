@@ -1358,7 +1358,14 @@ impl<T: 'static> Drop for NativeBlock<T> {
             && self.data.dynamic.get_mut().is_none()
         {
             drop(state);
-            release_store_slot(self.data.handle.get(), None);
+            // (Behind the destructors that wait, if any do: what the state let
+            // go of may be among them.)
+            let handle = self.data.handle.get();
+            if php_runtime::hint::unexpected(has_pending_destructors()) {
+                free_handle(handle, false);
+            } else {
+                release_store_slot(handle, None);
+            }
             return;
         }
         // `zend_weakrefs_notify`: purge WeakMap entries *before* dropping the
