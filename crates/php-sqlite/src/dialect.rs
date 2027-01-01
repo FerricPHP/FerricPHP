@@ -124,7 +124,8 @@ pub(crate) struct Rules {
     pending_vtab_drops: RefCell<Vec<(Option<String>, vtabs::VTabMeta)>>,
     /// `PRAGMA case_sensitive_like`.
     case_sensitive_like: Cell<bool>,
-    /// `PRAGMA encoding` (`UTF-8`, `UTF-16le`, `UTF-16be`).
+    /// `PRAGMA encoding`. This pretends to support UTF-16, but isn't fully
+    /// functional yet: see [`rawtext::DbEncoding`].
     encoding: Cell<rawtext::DbEncoding>,
     /// Whether this connection counts in [`OTHER_LIKE`].
     other_like: Cell<bool>,

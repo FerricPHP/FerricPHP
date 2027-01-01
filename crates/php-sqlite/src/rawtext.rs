@@ -28,6 +28,13 @@ const RAW_MAX: char = '\u{F00FF}';
 const ESCAPE_CHAR: char = '\u{F0100}';
 
 /// Database text encoding (`PRAGMA encoding`).
+///
+/// THIS PRETENDS TO SUPPORT UTF-16, BUT ISN'T FULLY FUNCTIONAL YET: the engine
+/// reads and writes only UTF-8, so the two UTF-16 values change what
+/// `PRAGMA encoding` and `hex()` say, and not what is in the file. Until the
+/// engine has UTF-16, nothing may set them: `PRAGMA encoding = 'UTF-16…'` is an
+/// error (`compat.rs`), and so is opening a file in UTF-16 (the engine's
+/// `UnsupportedEncoding`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum DbEncoding {
     #[default]
@@ -43,6 +50,12 @@ impl DbEncoding {
             Self::Utf16le => "UTF-16le",
             Self::Utf16be => "UTF-16be",
         }
+    }
+
+    /// What a database in this encoding is refused with, in the engine's words.
+    pub fn unsupported(self) -> String {
+        let name = self.as_str();
+        format!("Unsupported text encoding: {name}. Only UTF-8 is supported.")
     }
 
     pub fn parse(v: &str) -> Option<Self> {
@@ -497,7 +510,7 @@ pub(crate) fn upper_hex(bytes: &[u8]) -> String {
 }
 
 /// Computes SQLite `hex(text)` according to the database's `PRAGMA encoding`
-/// and raw-byte PUA escapes.
+/// and raw-byte PUA escapes. The UTF-16 half pretends: see [`DbEncoding`].
 pub(crate) fn hex_of_text(s: &str, enc: DbEncoding) -> String {
     match enc {
         DbEncoding::Utf8 => upper_hex(&decode_str(s)),

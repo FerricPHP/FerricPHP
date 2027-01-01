@@ -2777,9 +2777,14 @@ fn open_database(
     // An engine that others have knows the file as it was before this look at
     // it: if it has changed since, the first statement has it read again.
     let had = known.map(|s| s.generation());
-    let read = state
-        .as_ref()
-        .is_some_and(|s| s.share(&mut hold, !target.readonly).is_ok());
+    let read = match state.as_ref().map(|s| s.share(&mut hold, !target.readonly)) {
+        // The engine would be shown an empty database, and open it.
+        Some(Err(why @ Refusal::Encoding(_))) => {
+            let (code, message) = refused(why);
+            return Err(OpenError { code, message });
+        }
+        read => matches!(read, Some(Ok(()))),
+    };
     let seen = state.as_ref().filter(|_| read);
     let seen = seen.map(|s| had.unwrap_or_else(|| s.generation()));
     let made = {
@@ -3179,6 +3184,9 @@ fn refused(why: Refusal) -> (i32, Vec<u8>) {
         Refusal::Other | Refusal::Damaged => SQLITE_CORRUPT,
         Refusal::NotADatabase => SQLITE_NOTADB,
         Refusal::CannotOpen => SQLITE_CANTOPEN,
+        Refusal::Encoding(encoding) => {
+            return (SQLITE_ERROR, encoding.unsupported().into_bytes());
+        }
         Refusal::Engine(e) => {
             let (code, message) = error_state(*e);
             return (code, message.unwrap_or_else(|| errstr(code)));
@@ -6260,7 +6268,8 @@ impl Connection {
     }
 
     /// Whether somebody has changed a file since this connection looked last:
-    /// what was not there may be there now (`schemaIsValid()`).
+    /// what was not there may be there now (`schemaIsValid()`), or the file
+    /// cannot be read any more.
     fn looks_different(&self) -> bool {
         let seen = || -> Vec<Option<u64>> {
             let files = self.files.borrow();
@@ -6268,8 +6277,7 @@ impl Connection {
         };
         let before = seen();
         let _settled = self.settled();
-        let _ = self.look(false);
-        before != seen()
+        self.look(true).is_some() || before != seen()
     }
 
     /// [`Self::prepare_engine`], after a `look` at the files or without one.

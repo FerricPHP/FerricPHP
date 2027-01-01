@@ -41,6 +41,7 @@ use crate::ffi::sibling;
 use crate::files::{read_all, read_some, write_at};
 use crate::journal::{self, Keep, Pages, Safety};
 use crate::locks::{wait, FileLock, Hold, LockError};
+use crate::rawtext::DbEncoding;
 use crate::wal::{Mode, SharedLog};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File as Disk;
@@ -387,6 +388,8 @@ pub(crate) enum Refusal {
     Other,
     /// The file is no database.
     NotADatabase,
+    /// Its text is in UTF-16, which the engine does not read or write.
+    Encoding(DbEncoding),
     /// The file has fewer pages than its header says.
     Damaged,
     /// What a database in WAL mode has beside it cannot be opened.
@@ -1326,7 +1329,7 @@ impl FileState {
     }
 
     /// What `SQLite` asks of the header of a file that is not empty
-    /// (`lockBtree()`).
+    /// (`lockBtree()`), and that its text is not in UTF-16.
     fn sound(&self, known: &Known, header: &[u8]) -> Result<(), Refusal> {
         let page = match header.get(16..18) {
             Some([0, 1]) => 65536,
@@ -1341,6 +1344,16 @@ impl FileState {
             && (512..=65536).contains(&page);
         if !valid {
             return Err(Refusal::NotADatabase);
+        }
+        // The engine looks at it only when it opens a file: one that got its
+        // UTF-16 later would be written to in UTF-8.
+        let encoding = match number(header, 56) {
+            2 => Some(DbEncoding::Utf16le),
+            3 => Some(DbEncoding::Utf16be),
+            _ => None,
+        };
+        if let Some(encoding) = encoding {
+            return Err(Refusal::Encoding(encoding));
         }
         let there = self.size_of(known)?.div_ceil(page);
         let counted = header[24..28] == header[92..96];

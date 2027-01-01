@@ -1,0 +1,20 @@
+new UTF-16: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+stays: "UTF-8"
+new UTF-16le: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+stays: "UTF-8"
+new utf16be: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16be. Only UTF-8 is supported.
+stays: "UTF-8"
+SQLite3 new: SQLite3Exception: Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+ignored once there is a table: 0
+stays: "UTF-8"
+PDO: PDOException: SQLSTATE[HY000] [1] Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+PDO read-only: PDOException: SQLSTATE[HY000] [1] Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+SQLite3: Exception: Unable to open database: Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+SQLite3 read-only: Exception: Unable to open database: Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+attach: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+filled later, read: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+filled later, written: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+filled later, read: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+filled later, written: PDOException: SQLSTATE[HY000]: General error: 1 Unsupported text encoding: UTF-16le. Only UTF-8 is supported.
+bool(true)
+bool(true)
