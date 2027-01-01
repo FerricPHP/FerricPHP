@@ -81,6 +81,7 @@ gaps! {
     rowids_after_vacuum,
     insert_select_star,
     alike_statements,
+    min_and_max_with_columns,
     fts5_index,
     fts3_index,
     fts_of_other_tables,

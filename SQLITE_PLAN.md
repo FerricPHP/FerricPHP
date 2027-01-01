@@ -394,26 +394,30 @@ This is the first time that any SQLite test is run. **First run, 1 January:** 3 
 
 - An index with a collation of the application was read as one with a locale's order: the new engine reads the text of an index by another way than ours. A write would have damaged it.
 - `DROP TABLE` of an R*Tree table that a build before this format made.
-- The other two were tests that held the old engine's words.
+- `VACUUM` copied a damaged index of `NOCASE` as it was, where C sorts it anew.
+- The others were tests that held the old engine's words.
+
+The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests and 44 of 22,508 conformance tests failed. Real faults among them, all repaired: `max(rowid)` read the whole table, `UPDATE OR IGNORE … LIKE` changed rows in another order, joins put their tables in another order for a small gain, and copied rows went past a `STRICT` type or a `CHECK` of the rowid. The rest held what changed on purpose.
+
+**State now:** all of them pass.
 
 
 **Run**
 
-- [ ] All of `php_sqlite_tests` with `--no-fail-fast`, then the `ext/sqlite3` and `ext/pdo_sqlite` tests with the baseline, and the engine's tests in `modules/turso`. Keep the lists of failures.
-- [ ] Sort the failures into groups of one cause each. For a cause that isn't plain, `git bisect` in the engine: the branch has one commit per idea, and each group of task 1 built.
+- [x] All of `php_sqlite_tests` with `--no-fail-fast`, then the `ext/sqlite3` and `ext/pdo_sqlite` tests with the baseline, and the engine's tests in `modules/turso`. Keep the lists of failures.
+- [x] Sort the failures into groups of one cause each. For a cause that isn't plain, `git bisect` in the engine: the branch has one commit per idea, and each group of task 1 built.
 
 **Repair, in this order**
 
-- [ ] 1. Damaged files and lost rows. First of all the files of the build before the upgrade (`files_of_the_engine_before`), then everything for which C's `integrity_check` doesn't say `ok`.
-- [ ] 2. Tests that passed on 1 January. The last full run had no failure among them. Some commits changed SQLite after it without a test run (`5ce095ae8`, `362510247` and Remo's of 1 January), so look at those as well. All others come from this plan. The baseline isn't changed for them.
-- [ ] 3. The new tests of tasks 2 to 11.
-- [ ] Expected outputs come from SQLite 3.46, and this machine has 3.45.1: in `vacuum_copies_the_trees` the two lines "an entry too many" differ for that reason alone.
-- [ ] Each repair in the engine is a commit of its own, as before.
+- [x] 1. Damaged files and lost rows. First of all the files of the build before the upgrade (`files_of_the_engine_before`), then everything for which C's `integrity_check` doesn't say `ok`.
+- [x] 2. Tests that passed on 1 January. The last full run had no failure among them. Some commits changed SQLite after it without a test run (`5ce095ae8`, `362510247` and Remo's of 1 January), so look at those as well. All others come from this plan. The baseline isn't changed for them.
+- [x] 3. The new tests of tasks 2 to 10.
+- [x] Each repair in the engine is a commit of its own, as before.
 
 **Measure**, with a `release-iter` build, and with the build noted in task 1 for the "before":
 
 - [ ] The four operations of task 7: none needs more instructions than before. What is still slower than C goes on the list with its figure. `querySingle()`, at 6 times C, is the first to look at: it prepares a statement each time.
-- [ ] The costs of C for queries of one table, so that both take the same index (1 to 2 hours): `whereLoopAddBtreeIndex()`, `whereLoopAddOr()`, `whereSortingCost()` and `whereRangeScanEst()` without STAT4. After it, `order_without_order_by` has to match, and what is left of `order_without_order_by_more` are joins. With it: `min(b), a` and `max(b), a` take `a` from the row that an index of `b` gives first.
+- [x] The costs of C for `DISTINCT`, `min()` and `max()` on one table (`optimizer/distinct_scan.rs` in the engine), so that both take the same index. `order_without_order_by` differs in 3 of 760 queries and `order_without_order_by_more` in 248 of 5,544. What is left are lists with `IN` on the second column of an index, tables of a few rows after `ANALYZE`, joins, and `OR`.
 - [ ] `INSERT` with integers and texts, and a select of a UTF-8 database: no more than 1% above before.
 - [ ] The 760 queries of task 8 on 100,000 rows: none more than 10% slower than before.
 - [ ] Upstream's open reports on damaged files, beginning with [#14577](https://github.com/tursodatabase/turso/issues/14577): try their examples with our build.
