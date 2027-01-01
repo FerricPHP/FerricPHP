@@ -14,10 +14,10 @@
 
 | # | Item | State today | Task |
 |---|---|---|---|
-| 1 | A damaged page with 0 cells loses its rows without an error | 91 of 100 rows come back, C reports an error | 2 |
-| 2 | `REINDEX` and `DROP INDEX` of a damaged index fail | C repairs it; we say "malformed". Remo's test for `VACUUM` of one is here | 3, 7 |
-| 3 | Whole numbers in `REAL` columns take 8 bytes | 166 pages, C 77 | 4 |
-| 4 | A row changed during an open `SELECT` (`WITHOUT ROWID`) | C returns it again, we don't. `UPDATE` is affected too, not only `REPLACE` | 5 |
+| 1 | A damaged page with 0 cells loses its rows without an error | done | 2 |
+| 2 | `REINDEX` and `DROP INDEX` of a damaged index fail | done, but for a `VACUUM` of one | 3, 7 |
+| 3 | Whole numbers in `REAL` columns take 8 bytes | done | 4 |
+| 4 | A row changed during an open `SELECT` (`WITHOUT ROWID`) | done | 5 |
 | 5 | `INSERT INTO a SELECT * FROM b` gives new rowids | task 7; Remo's test is here | 7 |
 | 6 | `VACUUM` keeps rowids that C renumbers | the same | 7 |
 | 7 | `INSERT … SELECT *` with generated columns fails | the same; the test has the case | 7 |
@@ -28,7 +28,7 @@
 | 12 | FTS tables made by us can't be read by C | "vtable constructor failed" | 9, 10 |
 | 13 | FTS tables made by C can't be written to | refused, on purpose | 9, 10 |
 | 14 | UTF-16 databases | refused, by name, since 362510247 | 11 |
-| 15 | `PRAGMA auto_vacuum` isn't kept (not in #235) | accepted and reported, but the file doesn't get it, and a file of C's loses it at our first write | 6 |
+| 15 | `PRAGMA auto_vacuum` isn't kept (not in #235) | done | 6 |
 
 ## Decided
 
@@ -187,12 +187,12 @@ Upstream also removed `Func::Dialect` and `exec_scalar_function()`. Our own func
 
 **The rule** (`sqlite3.c`, `moveToChild()`): a child page is malformed if it has no cells, or if it is a table page in an index or the reverse. The root page isn't checked for cells.
 
-- [ ] Write the test. For `t(a INTEGER PRIMARY KEY, b)`, `t(a, b)` with an index on `b`, and a `WITHOUT ROWID` table, 100 rows of 400 bytes each:
+- [x] Write the test. For `t(a INTEGER PRIMARY KEY, b)`, `t(a, b)` with an index on `b`, and a `WITHOUT ROWID` table, 100 rows of 400 bytes each:
   - set the cell count (bytes 3 and 4) of a leaf to 0, in the table and then in the index
   - print the result or error of `SELECT count(b)`, `SELECT max(a)`, `SELECT … WHERE a = 50`, `ORDER BY a DESC`, `INSERT`, `DELETE`, and `PRAGMA integrity_check`
   - print the same for an empty, undamaged table: `0`, no error
-- [ ] Add `fn check_child(&self, page: &PageRef) -> Result<()>` to `BTreeCursor`, which returns `LimboError::Corrupt`, and call it wherever a child page is pushed for reading or seeking. Not in `balance`, where pages are empty for a moment. (If phase F finds that it costs a prepared select more than 1%, the check moves to where the page is read in.)
-- [ ] Commit in the engine: `core/storage: a child page without cells is damage`.
+- [x] Add `fn check_child(&self, page: &PageRef) -> Result<()>` to `BTreeCursor`, which returns `LimboError::Corrupt`, and call it wherever a child page is pushed for reading or seeking. Not in `balance`, where pages are empty for a moment. (If phase F finds that it costs a prepared select more than 1%, the check moves to where the page is read in.)
+- [x] Commit in the engine: `core/storage: a child page without cells is damage`.
 
 ### Task 3: a damaged index can be dropped and built again
 
@@ -200,9 +200,9 @@ Upstream also removed `Func::Dialect` and `exec_scalar_function()`. Our own func
 
 **The rule** (`clearDatabasePage()`): freeing a page looks at a cell only for its left child and its first overflow page. The offset is masked to the page (`maskPage`), and a cell that reaches past the end has no overflow page unless its size says so.
 
-- [ ] Write the test: an index of 3 entries and one of 500. Damage it in each of these ways: the first cell pointer set to `0x0fff`, a cell pointer past the page, a payload size of `ff 7f`, and the last overflow page number past the end of the file. Then print the results of `REINDEX i`, `SELECT count(*) FROM t WHERE a > 0`, `DROP INDEX i`, `PRAGMA integrity_check` and `PRAGMA freelist_count`, and what C says of the file after it.
-- [ ] Add `fn cell_links(&self, idx: usize, usable: usize) -> Result<CellLinks>` with `struct CellLinks { left_child: Option<u32>, first_overflow: Option<u32> }`, which reads as `clearDatabasePage()` does, and use it in `destroy_btree_contents` in place of `cell_get`.
-- [ ] Commit: `core/storage: a damaged index can be emptied`.
+- [x] Write the test: an index of 3 entries and one of 500. Damage it in each of these ways: the first cell pointer set to `0x0fff`, a cell pointer past the page, a payload size of `ff 7f`, and the last overflow page number past the end of the file. Then print the results of `REINDEX i`, `SELECT count(*) FROM t WHERE a > 0`, `DROP INDEX i`, `PRAGMA integrity_check` and `PRAGMA freelist_count`, and what C says of the file after it.
+- [x] Add `fn cell_links(&self, idx: usize, usable: usize) -> Result<CellLinks>` with `struct CellLinks { left_child: Option<u32>, first_overflow: Option<u32> }`, which reads as `clearDatabasePage()` does, and use it in `destroy_btree_contents` in place of `cell_get`.
+- [x] Commit: `core/storage: a damaged index can be emptied`.
 
 ### Task 4: whole numbers in REAL columns are stored short
 
@@ -210,21 +210,21 @@ Upstream also removed `Func::Dialect` and `exec_scalar_function()`. Our own func
 
 **The rule** (`sqlite3VdbeMakeRecord()`): a value for a column with `REAL` affinity that has no fraction and fits in 6 bytes (from -140737488355328 to 140737488355327) is stored as an integer. All others take 8 bytes. `-0.0` becomes `0`.
 
-- [ ] Write the test. It prints, for a file:
+- [x] Write the test. It prints, for a file:
   - `PRAGMA page_count` after 20,000 rows of three whole numbers in `REAL` columns (C: 77)
   - `quote(a)`, `typeof(a)` and `hex(a)` of 0, 1, -1, 1.5, -0.0, 127, 128, 32768, 2147483648, 140737488355327, 140737488355328, 2^53, 9e18, 1e300 and `NULL`, read through the table and through an index on it
   - `WHERE a = 5`, `a > 4.5`, `ORDER BY a`, `UNIQUE` conflicts of `5` and `5.0`, and `GROUP BY a`
-- [ ] Add the mixed file: the fixture of task 1, with 8-byte entries in the table and its index, which then gets new rows. The same searches find old and new rows, `UNIQUE` still refuses duplicates, and C says `ok`.
-- [ ] Add `SerialType::of_real_column(value: f64) -> (SerialType, Option<i64>)`, and have `op_make_record` build the record with it for the positions that have `REAL` in `affinity_str`. Registers keep their float; only the record changes.
-- [ ] Commit: `core/vdbe: a whole number in a REAL column is stored as an integer`.
+- [x] Add the mixed file: the fixture of task 1, with 8-byte entries in the table and its index, which then gets new rows. The same searches find old and new rows, `UNIQUE` still refuses duplicates, and C says `ok`.
+- [x] Add `SerialType::of_real_column(value: f64) -> (SerialType, Option<i64>)`, and have `op_make_record` build the record with it for the positions that have `REAL` in `affinity_str`. Registers keep their float; only the record changes.
+- [x] Commit: `core/vdbe: a whole number in a REAL column is stored as an integer`.
 
 ### Task 5: a row changed under an open query
 
 **Files:** modify `btree.rs` (saving and restoring the place of an index cursor). Test: `gaps/rows_changed_under_a_query`.
 
-**The rule** (`saveCursorKey()`, `btreeRestoreCursorPosition()`): the cursor of a `WITHOUT ROWID` table notes the whole stored record, not only its PRIMARY KEY. If the changed row sorts after the old one, the query returns it again. If it sorts before, it doesn't. So `v3` changed to `vv` comes twice, and `v3` changed to `new` comes once.
+**The rule** (`saveCursorKey()`, `btreeRestoreCursorPosition()`): the cursor of a `WITHOUT ROWID` table notes the whole stored record, and compares its PRIMARY KEY and the one column that is stored after the key (`sqlite3VdbeRecordUnpack()` takes `nKeyField + 1` fields). If that column changed to a value that sorts after the old one, the query returns the row again. If it sorts before, or another column changed, it doesn't. So `v3` changed to `vv` comes twice, and `v3` changed to `new` comes once.
 
-- [ ] Write the test. Tables of 5 and 400 rows, `t(a PRIMARY KEY, b) WITHOUT ROWID` with `b` = `'v' || a`, and an open `SELECT a, b FROM t`. At row 3, run one of these, and print rows 3 to 6:
+- [x] Write the test. Tables of 5 and 400 rows, `t(a PRIMARY KEY, b) WITHOUT ROWID` with `b` = `'v' || a`, and an open `SELECT a, b FROM t`. At row 3, run one of these, and print rows 3 to 6:
 
 ```
 REPLACE INTO t VALUES(3, 'new')        -- C: 3=v3 4=v4
@@ -234,8 +234,8 @@ REPLACE INTO t SELECT 3, 'zz'          -- C: 3=v3 3=zz 4=v4
 ```
 
   Also: with `ORDER BY a DESC`, inside a transaction, with `b UNIQUE`, and through an index on `b`.
-- [ ] Have the saved place hold all columns of the record for the b-tree of a `WITHOUT ROWID` table, and compare all of them when it is restored.
-- [ ] Commit: `core/storage: the place in a WITHOUT ROWID table is its whole row`.
+- [x] Compare one column more than the key when a saved place in a `WITHOUT ROWID` table is restored.
+- [x] Commit: `core/storage: the place in a WITHOUT ROWID table includes a column after its key`.
 
 ### Task 6: `auto_vacuum` is kept
 
@@ -243,11 +243,13 @@ REPLACE INTO t SELECT 3, 'zz'          -- C: 3=v3 3=zz 4=v4
 
 **Why it is so today:** the engine writes a wrong pointer map, so `disk.rs` shows it every database without the setting, and our first write takes it out of the file. Turso's open report [#14577](https://github.com/tursodatabase/turso/issues/14577) is this fault: a page that `DROP TABLE` freed stays a root page in the map. Our build doesn't damage the file with that example, because it doesn't use the map.
 
-- [ ] Look whether upstream has repaired it since 0.9.0-pre.13, where the report is still open. If so, take that commit over.
-- [ ] Write the test: `FULL`, `INCREMENTAL` and `2`, each set before the first table, in one `exec()` with it, after `PRAGMA page_size`, in a transaction, and after a table followed by `VACUUM`. Print `PRAGMA auto_vacuum` on the same connection and after opening again, the header's bytes 52 and 64, and the page count (C: `1`, `1`, `3,0`, 3 for `FULL`).
-- [ ] Add a file with 6 tables that loses three of them and gets new rows, and a file of C's that we write to: `integrity_check` of C says `ok`, and the setting is still there.
-- [ ] Repair the map in the engine, then remove the part of `disk.rs` that hides it.
-- [ ] Commit: `core/storage: the pointer map of an auto_vacuum database`.
+- [x] Look whether upstream has repaired it since 0.9.0-pre.13: it hasn't.
+- [x] Write the test: `FULL`, `INCREMENTAL` and `2`, each set before the first table, in one `exec()` with it, after `PRAGMA page_size`, in a transaction, and after a table followed by `VACUUM`. Print `PRAGMA auto_vacuum` on the same connection and after opening again, the header's bytes 52 and 64, and the page count (C: `1`, `1`, `3,0`, 3 for `FULL`).
+- [x] Add a file with 6 tables that loses three of them and gets new rows, and a file of C's that we write to: `integrity_check` of C says `ok`, and the setting is still there.
+- [x] Repair the map in the engine, then remove the part of `disk.rs` that hides it.
+- [x] Commit: `core/storage: the pointer map of an auto_vacuum database`.
+
+**How it works now:** `core/storage/pointer_map.rs` writes the map when a transaction commits, from the pages that it wrote. Creating and dropping tables move root pages as C does, a commit with `FULL` leaves no free page, and `PRAGMA incremental_vacuum` and `VACUUM` work in the engine. C found no fault with 104 files of ours, nor with two that C and we wrote to in turns, 60 times each.
 
 **End of phase B:** the owner publishes the engine commits. Then set the six revisions in `Cargo.toml`, and commit with the tests.
 
@@ -373,6 +375,11 @@ It also gets a step-by-step plan of its own when it starts.
 ---
 
 ## Phase F: run the tests, repair what fails
+
+**Found on the way, to look at here:**
+
+- We take `INSERT INTO a SELECT … FROM b ON CONFLICT DO NOTHING`. C says `near "DO": syntax error`, as it reads `ON` as the condition of a join.
+- A `DELETE` or `UPDATE` in a damaged file can change another number of rows than C's before it stops.
 
 ### Task 12: the SQLite tests pass
 

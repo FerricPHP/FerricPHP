@@ -1,0 +1,424 @@
+rowid, first child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+rowid, first child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+rowid, middle child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+rowid, middle child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+rowid, last child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+rowid, last child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+rowid, emptied
+  SELECT count(*) FROM t: 0
+  SELECT count(b) FROM t NOT INDEXED: 0
+  SELECT sum(length(b)) FROM t: null
+  SELECT max(a) FROM t: null
+  SELECT min(a) FROM t: null
+  SELECT length(b) FROM t WHERE a = 50: null
+  SELECT length(b) FROM t WHERE a = 2: null
+  SELECT length(b) FROM t WHERE a = 99: null
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: null
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): null
+  PRAGMA integrity_check: "ok"
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': true
+  DELETE FROM t: true
+index, first child: no cells
+  SELECT count(*) FROM t: 100
+  SELECT count(b) FROM t NOT INDEXED: 100
+  SELECT sum(length(b)) FROM t: 40000
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): "100,99,98,97,96,95,94,93,92,91,90,89,88,87,86,85,84,83,82,81,80,79,78,77,76,75,74,73,72,71,70,69,68,67,66,65,64,63,62,61,60,59,58,57,56,55,54,53,52,51,50,49,48,47,46,45,44,43,42,41,40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1"
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+index, first child: the other kind
+  SELECT count(*) FROM t: 100
+  SELECT count(b) FROM t NOT INDEXED: 100
+  SELECT sum(length(b)) FROM t: 40000
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): "100,99,98,97,96,95,94,93,92,91,90,89,88,87,86,85,84,83,82,81,80,79,78,77,76,75,74,73,72,71,70,69,68,67,66,65,64,63,62,61,60,59,58,57,56,55,54,53,52,51,50,49,48,47,46,45,44,43,42,41,40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1"
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: 11 database disk image is malformed
+index, middle child: no cells
+  SELECT count(*) FROM t: 100
+  SELECT count(b) FROM t NOT INDEXED: 100
+  SELECT sum(length(b)) FROM t: 40000
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): "100,99,98,97,96,95,94,93,92,91,90,89,88,87,86,85,84,83,82,81,80,79,78,77,76,75,74,73,72,71,70,69,68,67,66,65,64,63,62,61,60,59,58,57,56,55,54,53,52,51,50,49,48,47,46,45,44,43,42,41,40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1"
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+index, middle child: the other kind
+  SELECT count(*) FROM t: 100
+  SELECT count(b) FROM t NOT INDEXED: 100
+  SELECT sum(length(b)) FROM t: 40000
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): "100,99,98,97,96,95,94,93,92,91,90,89,88,87,86,85,84,83,82,81,80,79,78,77,76,75,74,73,72,71,70,69,68,67,66,65,64,63,62,61,60,59,58,57,56,55,54,53,52,51,50,49,48,47,46,45,44,43,42,41,40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1"
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+index, last child: no cells
+  SELECT count(*) FROM t: 100
+  SELECT count(b) FROM t NOT INDEXED: 100
+  SELECT sum(length(b)) FROM t: 40000
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): "100,99,98,97,96,95,94,93,92,91,90,89,88,87,86,85,84,83,82,81,80,79,78,77,76,75,74,73,72,71,70,69,68,67,66,65,64,63,62,61,60,59,58,57,56,55,54,53,52,51,50,49,48,47,46,45,44,43,42,41,40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1"
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+index, last child: the other kind
+  SELECT count(*) FROM t: 100
+  SELECT count(b) FROM t NOT INDEXED: 100
+  SELECT sum(length(b)) FROM t: 40000
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): "100,99,98,97,96,95,94,93,92,91,90,89,88,87,86,85,84,83,82,81,80,79,78,77,76,75,74,73,72,71,70,69,68,67,66,65,64,63,62,61,60,59,58,57,56,55,54,53,52,51,50,49,48,47,46,45,44,43,42,41,40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1"
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+index, emptied
+  SELECT count(*) FROM t: 0
+  SELECT count(b) FROM t NOT INDEXED: 0
+  SELECT sum(length(b)) FROM t: null
+  SELECT max(a) FROM t: null
+  SELECT min(a) FROM t: null
+  SELECT length(b) FROM t WHERE a = 50: null
+  SELECT length(b) FROM t WHERE a = 2: null
+  SELECT length(b) FROM t WHERE a = 99: null
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: null
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): null
+  PRAGMA integrity_check: "ok"
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': true
+  DELETE FROM t: true
+table beside an index, first child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 2: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+table beside an index, first child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 2: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+table beside an index, middle child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+table beside an index, middle child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+table beside an index, last child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+table beside an index, last child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 50
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+table beside an index, emptied
+  SELECT count(*) FROM t: 0
+  SELECT count(b) FROM t NOT INDEXED: 0
+  SELECT sum(length(b)) FROM t: null
+  SELECT max(a) FROM t: null
+  SELECT min(a) FROM t: null
+  SELECT length(b) FROM t WHERE a = 50: null
+  SELECT length(b) FROM t WHERE a = 2: null
+  SELECT length(b) FROM t WHERE a = 99: null
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: null
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): null
+  PRAGMA integrity_check: "ok"
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': true
+  DELETE FROM t: true
+without rowid, first child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 2: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+without rowid, first child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 100
+  SELECT min(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 50: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 2: 11 Unable to execute statement: database disk image is malformed
+  SELECT length(b) FROM t WHERE a = 99: 400
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: 11 database disk image is malformed
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+without rowid, middle child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+without rowid, middle child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+without rowid, last child: no cells
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+without rowid, last child: the other kind
+  SELECT count(*) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT count(b) FROM t NOT INDEXED: 11 Unable to execute statement: database disk image is malformed
+  SELECT sum(length(b)) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT max(a) FROM t: 11 Unable to execute statement: database disk image is malformed
+  SELECT min(a) FROM t: 1
+  SELECT length(b) FROM t WHERE a = 50: 400
+  SELECT length(b) FROM t WHERE a = 2: 400
+  SELECT length(b) FROM t WHERE a = 99: 11 Unable to execute statement: database disk image is malformed
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: 11 Unable to execute statement: database disk image is malformed
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): 11 Unable to execute statement: database disk image is malformed
+  INSERT INTO t VALUES(1000, 'new'): 11 database disk image is malformed
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': 11 database disk image is malformed
+  DELETE FROM t: true
+without rowid, emptied
+  SELECT count(*) FROM t: 0
+  SELECT count(b) FROM t NOT INDEXED: 0
+  SELECT sum(length(b)) FROM t: null
+  SELECT max(a) FROM t: null
+  SELECT min(a) FROM t: null
+  SELECT length(b) FROM t WHERE a = 50: null
+  SELECT length(b) FROM t WHERE a = 2: null
+  SELECT length(b) FROM t WHERE a = 99: null
+  SELECT a FROM t WHERE b >= 'b050' ORDER BY b LIMIT 1: null
+  SELECT group_concat(a) FROM (SELECT a FROM t ORDER BY a DESC): null
+  PRAGMA integrity_check: "ok"
+  INSERT INTO t VALUES(1000, 'new'): true
+  DELETE FROM t WHERE a = 50: true
+  UPDATE t SET b = 'x': true
+  DELETE FROM t: true

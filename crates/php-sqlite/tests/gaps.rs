@@ -43,6 +43,7 @@ macro_rules! gaps {
 gaps! {
     // Rows changed, lost or read wrongly, and what the application relies on for safety.
     cast_to_function,
+    real_columns_stored_short,
     cast_typeof,
     cast_keeps_bytes,
     function_results_keep_bytes,
@@ -91,6 +92,8 @@ gaps! {
     removed_file,
     killed_process,
     damaged_pages,
+    page_without_cells,
+    damaged_index_repaired,
     missing_page_in_transaction,
     files_of_the_engine_before,
     #[ignore = "needs the engine to copy whole trees"]
@@ -99,6 +102,7 @@ gaps! {
     attach_read_only,
     open_after_read_only,
     auto_vacuum_kept,
+    auto_vacuum_written,
     persistent_beside_another,
     query_beside_failure,
     query_half_read,
@@ -112,6 +116,7 @@ gaps! {
     transactions_lock,
     data_version,
     query_beside_query,
+    rows_changed_under_a_query,
     query_beside_large_writes,
     query_without_tables,
     journal_files,

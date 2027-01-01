@@ -1,0 +1,660 @@
+of 3: none
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  DROP INDEX i: true
+  pages free: 1
+  integrity: true
+  rows: 3
+  DROP TABLE t: true
+  pages free: 2
+  integrity: true
+  DELETE FROM t: true
+  pages free: 0
+  integrity: true
+  rows: 0
+of 3: a cell pointer to the last byte
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  DROP INDEX i: true
+  pages free: 1
+  integrity: true
+  rows: 3
+  DROP TABLE t: true
+  pages free: 2
+  integrity: true
+  DELETE FROM t: true
+  pages free: 0
+  integrity: true
+  rows: 0
+of 3: a cell pointer past the page
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  DROP INDEX i: true
+  pages free: 1
+  integrity: true
+  rows: 3
+  DROP TABLE t: true
+  pages free: 2
+  integrity: true
+  DELETE FROM t: true
+  pages free: 0
+  integrity: true
+  rows: 0
+of 3: a cell pointer into the header
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  DROP INDEX i: true
+  pages free: 1
+  integrity: true
+  rows: 3
+  DROP TABLE t: true
+  pages free: 2
+  integrity: true
+  DELETE FROM t: true
+  pages free: 0
+  integrity: true
+  rows: 0
+of 3: a size of 16383
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+of 3: a size of 9 bytes
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+of 3: cells of zeroes
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 3
+  DROP INDEX i: true
+  pages free: 1
+  integrity: true
+  rows: 3
+  DROP TABLE t: true
+  pages free: 2
+  integrity: true
+  DELETE FROM t: true
+  pages free: 0
+  integrity: true
+  rows: 0
+of 3: too many cells
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+of 3: no kind
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 3
+of 500: none
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  DROP INDEX i: true
+  pages free: 9
+  integrity: true
+  rows: 500
+  DROP TABLE t: true
+  pages free: 17
+  integrity: true
+  DELETE FROM t: true
+  pages free: 15
+  integrity: true
+  rows: 0
+of 500: a cell pointer to the last byte
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  DROP INDEX i: true
+  pages free: 9
+  integrity: true
+  rows: 500
+  DROP TABLE t: true
+  pages free: 17
+  integrity: true
+  DELETE FROM t: true
+  pages free: 15
+  integrity: true
+  rows: 0
+of 500: a cell pointer past the page
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  DROP INDEX i: true
+  pages free: 9
+  integrity: true
+  rows: 500
+  DROP TABLE t: true
+  pages free: 17
+  integrity: true
+  DELETE FROM t: true
+  pages free: 15
+  integrity: true
+  rows: 0
+of 500: a cell pointer into the header
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  DROP INDEX i: true
+  pages free: 9
+  integrity: true
+  rows: 500
+  DROP TABLE t: true
+  pages free: 17
+  integrity: true
+  DELETE FROM t: true
+  pages free: 15
+  integrity: true
+  rows: 0
+of 500: a size of 16383
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+of 500: a size of 9 bytes
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+of 500: cells of zeroes
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 500
+  DROP INDEX i: true
+  pages free: 9
+  integrity: true
+  rows: 500
+  DROP TABLE t: true
+  pages free: 17
+  integrity: true
+  DELETE FROM t: true
+  pages free: 15
+  integrity: true
+  rows: 0
+of 500: too many cells
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+of 500: no kind
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 500
+of 20 long: none
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 20
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 20
+  DROP INDEX i: true
+  pages free: 46
+  integrity: true
+  rows: 20
+  DROP TABLE t: true
+  pages free: 92
+  integrity: true
+  DELETE FROM t: true
+  pages free: 90
+  integrity: true
+  rows: 0
+of 20 long: a cell pointer to the last byte
+  REINDEX i: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: true
+  pages free: 44
+  integrity: false
+  rows: 20
+  DROP TABLE t: true
+  pages free: 90
+  integrity: false
+  DELETE FROM t: true
+  pages free: 88
+  integrity: false
+  rows: 0
+of 20 long: a cell pointer past the page
+  REINDEX i: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: true
+  pages free: 44
+  integrity: false
+  rows: 20
+  DROP TABLE t: true
+  pages free: 90
+  integrity: false
+  DELETE FROM t: true
+  pages free: 88
+  integrity: false
+  rows: 0
+of 20 long: a cell pointer into the header
+  REINDEX i: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: true
+  pages free: 44
+  integrity: false
+  rows: 20
+  DROP TABLE t: true
+  pages free: 90
+  integrity: false
+  DELETE FROM t: true
+  pages free: 88
+  integrity: false
+  rows: 0
+of 20 long: a size of 16383
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+of 20 long: a size of 9 bytes
+  REINDEX i: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: true
+  pages free: 44
+  integrity: false
+  rows: 20
+  DROP TABLE t: true
+  pages free: 90
+  integrity: false
+  DELETE FROM t: true
+  pages free: 88
+  integrity: false
+  rows: 0
+of 20 long: cells of zeroes
+  REINDEX i: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: true
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: true
+  pages free: 44
+  integrity: false
+  rows: 20
+  DROP TABLE t: true
+  pages free: 90
+  integrity: false
+  DELETE FROM t: true
+  pages free: 88
+  integrity: false
+  rows: 0
+of 20 long: too many cells
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+of 20 long: no kind
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+of 20 long: an overflow page past the file
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+of 20 long: no first overflow page
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+of 20 long: the second overflow page past the file
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+of 20 long: no second overflow page
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+of 20 long: a last overflow page that goes on
+  REINDEX i: true
+  pages free: 0
+  integrity: true
+  rows: 20
+  REINDEX: true
+  pages free: 0
+  integrity: true
+  rows: 20
+  DROP INDEX i: true
+  pages free: 46
+  integrity: true
+  rows: 20
+  DROP TABLE t: true
+  pages free: 92
+  integrity: true
+  DELETE FROM t: true
+  pages free: 90
+  integrity: true
+  rows: 0
+of 20 long: an overflow page that is the root
+  REINDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  REINDEX: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP INDEX i: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20
+  DROP TABLE t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  DELETE FROM t: 11 database disk image is malformed
+  pages free: 0
+  integrity: false
+  rows: 20

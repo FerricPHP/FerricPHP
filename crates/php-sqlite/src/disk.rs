@@ -17,9 +17,6 @@
 //! * The header says WAL mode only when a connection asked for that mode; the
 //!   engine is shown 2 in bytes 18 and 19 all the same, so opening a database
 //!   does not write to it, whether the engine can use it or not.
-//! * A database with `auto_vacuum` on becomes an ordinary one with the first
-//!   transaction ([`PointerMap`]): the engine does not keep the pointer map,
-//!   and `SQLite` takes a file with a wrong one for damaged.
 //! * The transactions of a database in WAL mode go into its log on disk, which
 //!   other programs use at the same time ([`crate::wal`]). The engine reads
 //!   the database file as if that log were in it. What it reads stays the same
@@ -133,82 +130,26 @@ fn version_of(header: &[u8]) -> [u8; 16] {
     bytes.copied().unwrap_or_default()
 }
 
-/// The pointer map of an `auto_vacuum` database: the pages that say, for each
-/// other page, what it is and which page points to it. The engine is shown
-/// the same database without the setting, with these pages on the freelist,
-/// and the first transaction makes the file that ([`FileState::commit`]).
-struct PointerMap {
-    /// What `PRAGMA auto_vacuum` answers: 1 (full) or 2 (incremental).
-    mode: u8,
-    /// The map's pages.
-    pages: Vec<u32>,
-    /// What differs from the file, by offset.
-    changes: Vec<(u64, Vec<u8>)>,
+/// What `PRAGMA auto_vacuum` answers for a database with this header: 0, 1 (full) or 2
+/// (incremental).
+fn auto_vacuum_of(header: &[u8]) -> u8 {
+    if header.len() < 100 || !header.starts_with(DB_MAGIC) || number(header, 52) == 0 {
+        return 0;
+    }
+    1 + u8::from(number(header, 64) != 0)
 }
 
-impl PointerMap {
-    /// The map of the database of `len` bytes with this header, if it has one.
-    fn of(header: &[u8], len: u64) -> Option<PointerMap> {
-        if header.len() < 100 || !header.starts_with(DB_MAGIC) || number(header, 52) == 0 {
-            return None;
-        }
-        let page = match u16::from_be_bytes([header[16], header[17]]) {
-            1 => 65536,
-            n => u32::from(n),
-        };
-        if page < 512 {
-            return None;
-        }
-        // The page count is valid for the change counter it was written with.
-        let count = match number(header, 28) {
-            n if n > 0 && number(header, 24) == number(header, 92) => n,
-            _ => u32::try_from(len / u64::from(page)).ok()?,
-        };
-        let entries = (page - u32::from(header[20])) / 5;
-        // The page at 1 GiB is never used (`PENDING_BYTE_PAGE`).
-        let pending = 0x4000_0000 / page + 1;
-        let pages: Vec<u32> = (2..=count)
-            .step_by(entries as usize + 1)
-            .map(|p| if p == pending { p + 1 } else { p })
-            .filter(|p| *p <= count)
-            .collect();
-        let at = |p: u32| u64::from(p - 1) * u64::from(page);
-        // Each page of the map is a freelist trunk without leaves; the last
-        // one leads to the freelist there was.
-        let free = u32::try_from(pages.len()).ok()? + number(header, 36);
-        let first = pages.first().copied().unwrap_or(number(header, 32));
-        let mut changes = vec![
-            (32, [first.to_be_bytes(), free.to_be_bytes()].concat()),
-            (52, vec![0; 4]),
-            (64, vec![0; 4]),
-        ];
-        for (i, p) in pages.iter().enumerate() {
-            let next = pages.get(i + 1).copied().unwrap_or(number(header, 32));
-            changes.push((at(*p), [next.to_be_bytes(), [0; 4]].concat()));
-        }
-        Some(PointerMap {
-            mode: if number(header, 64) == 0 { 1 } else { 2 },
-            pages,
-            changes,
-        })
-    }
-
-    /// Makes `bytes`, read at `pos`, what the engine is shown.
-    fn apply(&self, pos: u64, bytes: &mut [u8]) {
-        let end = pos + bytes.len() as u64;
-        let from = self.changes.partition_point(|(at, _)| at + 8 <= pos);
-        for (at, new) in self.changes[from..].iter().take_while(|(at, _)| *at < end) {
-            for (i, b) in new.iter().enumerate() {
-                let slot = (at + i as u64)
-                    .checked_sub(pos)
-                    .and_then(|o| usize::try_from(o).ok())
-                    .and_then(|o| bytes.get_mut(o));
-                if let Some(slot) = slot {
-                    *slot = *b;
-                }
-            }
-        }
-    }
+/// Whether `page` is one of the pointer map of the database with this header
+/// (`PTRMAP_ISPAGE`). Its first byte can be that of a b-tree's page.
+fn is_of_pointer_map(header: &[u8], page: u32) -> bool {
+    let Some(size) = page_size(header).filter(|_| page >= 2 && auto_vacuum_of(header) > 0) else {
+        return false;
+    };
+    let group = (size - usize::from(header[20])) / 5 + 1;
+    let first = (page as usize - 2) / group * group + 2;
+    // The page at 1 GiB is never used (`PENDING_BYTE_PAGE`).
+    let pending = 0x4000_0000 / size + 1;
+    first + usize::from(first == pending) == page as usize
 }
 
 /// The size of the log's header, and of a frame's.
@@ -433,10 +374,8 @@ enum Newer {
 struct Known {
     /// Whether it is in WAL mode, for its header.
     wal: bool,
-    map: Option<PointerMap>,
-    /// What `PRAGMA auto_vacuum` answered before the setting went with the
-    /// first transaction: this connection goes on as if it were there.
-    had_mode: u8,
+    /// What `PRAGMA auto_vacuum` answers.
+    auto_vacuum: u8,
     /// The header the engine last read or wrote.
     header: Option<[u8; 100]>,
     /// What [`version_of`] said of the file when this process last read or
@@ -521,8 +460,6 @@ pub(crate) struct FileState {
     /// Held while the first of this process to read finds out what others did
     /// to the file.
     gate: Mutex<()>,
-    /// Set while the file still has the pointer map the engine is not shown.
-    mapped: AtomicBool,
     known: Mutex<Known>,
     /// Whether the file was read: until then the engine is shown an empty one.
     read: AtomicBool,
@@ -699,6 +636,8 @@ struct Transaction<'a> {
     reserved: u8,
     /// Whether what is deleted is to be overwritten.
     wiped: bool,
+    /// The header of the database after it.
+    header: [u8; 100],
 }
 
 /// Makes the file at `path`, which the engine wrote by itself for a
@@ -715,13 +654,20 @@ pub(crate) fn finish_copy(path: &Path) -> io::Result<()> {
     let usable = size - usize::from(page[20]);
     page.resize(size, 0);
     let mut pos = 0;
+    let (mut number, mut header) = (0, [0; 100]);
     let mut changed = false;
     while read_some(&file, pos, &mut page)? == size {
         let before = page.clone();
-        if pos == 0 && page[18..20] == [2, 2] {
-            page[18..20].fill(1);
+        if pos == 0 {
+            header.copy_from_slice(&page[..100]);
+            if page[18..20] == [2, 2] {
+                page[18..20].fill(1);
+            }
         }
-        zero_btree_page_free(&mut page, if pos == 0 { 100 } else { 0 }, usable);
+        number += 1;
+        if !is_of_pointer_map(&header, number) {
+            zero_btree_page_free(&mut page, if pos == 0 { 100 } else { 0 }, usable);
+        }
         if page != before {
             write_at(&file, pos, &page)?;
             changed = true;
@@ -769,7 +715,7 @@ impl Pages for Transaction<'_> {
     fn add_image(&self, number: u32, to: &mut Vec<u8>) -> io::Result<()> {
         let start = to.len();
         self.add_shown_image(number, to)?;
-        if self.wiped {
+        if self.wiped && !is_of_pointer_map(&self.header, number) {
             let header = if number == 1 { 100 } else { 0 };
             let usable = self.page.saturating_sub(usize::from(self.reserved));
             zero_btree_page_free(&mut to[start..], header, usable);
@@ -891,7 +837,6 @@ impl FileState {
             over: AtomicBool::new(false),
             covered: AtomicBool::new(false),
             gate: Mutex::default(),
-            mapped: AtomicBool::new(false),
             known: Mutex::default(),
             read: AtomicBool::new(private),
             logged: AtomicBool::new(false),
@@ -983,8 +928,7 @@ impl FileState {
 
     /// What `PRAGMA auto_vacuum` answers.
     pub fn auto_vacuum(&self) -> u8 {
-        let known = lock(&self.known);
-        known.map.as_ref().map_or(known.had_mode, |m| m.mode)
+        lock(&self.known).auto_vacuum
     }
 
     /// Why the last transaction did not get into the file, once.
@@ -1382,9 +1326,7 @@ impl FileState {
         if !now.is_empty() {
             known.first = None;
         }
-        let map = PointerMap::of(now, self.size_of(known)?);
-        self.mapped.store(map.is_some(), Ordering::Relaxed);
-        known.map = map;
+        known.auto_vacuum = auto_vacuum_of(now);
         known.version = version_of(now);
         let cookie = number(now, 40);
         if let Some(before) = before {
@@ -1576,6 +1518,7 @@ impl FileState {
                 old: None,
                 reserved: before[20],
                 wiped: false,
+                header: [0; 100],
             };
             self.put(page, count, &pages, safety)?;
             known.version = version;
@@ -1650,9 +1593,6 @@ impl FileState {
         if pos == 0 && bytes.len() >= 20 && bytes.starts_with(DB_MAGIC) && bytes[18..20] == [1, 1] {
             bytes[18..20].copy_from_slice(&[2, 2]);
         }
-        if let Some(map) = &known.map {
-            map.apply(pos, bytes);
-        }
         if pos == 0 && bytes.len() >= 44 && bytes.starts_with(DB_MAGIC) {
             if number(bytes, 40) < known.least {
                 bytes[40..44].copy_from_slice(&known.least.to_be_bytes());
@@ -1681,7 +1621,7 @@ impl FileState {
         self.locked()?;
         if !self.logged.load(Ordering::SeqCst) {
             n = read_some(self.lock.file()?.as_ref(), pos, to)?;
-            if pos != 0 && !self.mapped.load(Ordering::Relaxed) {
+            if pos != 0 {
                 return Ok(n);
             }
         }
@@ -1923,9 +1863,10 @@ impl FileState {
         new[40..44].copy_from_slice(&cookie.to_be_bytes());
         seal(&mut new, &version_of(&before), count, wal);
         let reserved = new[20];
+        let header = new[..100].to_vec();
         let wiped = self.secure_delete.load(Ordering::Relaxed) != 0;
         for (n, page) in (0u64..).zip(new.chunks_exact_mut(to)) {
-            if wiped {
+            if wiped && !is_of_pointer_map(&header, n as u32 + 1) {
                 let start = if n == 0 { 100 } else { 0 };
                 zero_btree_page_free(page, start, to - usize::from(reserved));
             }
@@ -1965,7 +1906,6 @@ impl FileState {
         // The log gets the first page only when it is another one. Else it is
         // the one that was read or written last: nobody has written since.
         let whole = known.shared.is_none()
-            || known.map.is_some()
             || known.first.is_some()
             || known.header.is_none()
             || at.contains_key(&1)
@@ -1981,9 +1921,6 @@ impl FileState {
             } else {
                 first = self.newest_first(known, page)?;
                 old = known.shared.is_none().then(|| first.clone());
-                if let Some(map) = &known.map {
-                    map.apply(0, &mut first);
-                }
             }
             if first.len() != page || !first.starts_with(DB_MAGIC) {
                 return Err(io::Error::from(io::ErrorKind::InvalidData).into());
@@ -1998,15 +1935,6 @@ impl FileState {
             seal(&mut first, &known.version, count, known.wal);
             new = Some((shown, version_of(&first), number(&first, 40)));
             own.insert(1, first);
-        }
-        if let Some(map) = &known.map {
-            // The engine took the map's pages for free ones; it wrote some of
-            // them, or all.
-            for n in map.pages.iter().filter(|n| !at.contains_key(*n)) {
-                let mut image = vec![0; page];
-                map.apply(u64::from(n - 1) * page as u64, &mut image);
-                own.insert(*n, image);
-            }
         }
         if self.secure_delete.load(Ordering::Relaxed) == 1 {
             self.wipe_freed(known, page, count, &at, &mut own)?;
@@ -2025,9 +1953,13 @@ impl FileState {
         }
         let reserved = known.header.map_or(0, |h| h[20]);
         let wiped = self.secure_delete.load(Ordering::Relaxed) != 0;
+        let header = new.as_ref().and_then(|(shown, ..)| *shown).or(known.header);
+        // What the engine has moved from the end to free pages is no longer there.
+        at.retain(|page, _| *page <= count);
         let pages = Transaction {
             reserved,
             wiped,
+            header: header.unwrap_or([0; 100]),
             log: &known.log,
             page,
             at,
@@ -2041,6 +1973,7 @@ impl FileState {
                 .map_err(|e| self.denied(e))?;
         }
         if let Some((shown, version, cookie)) = new {
+            known.auto_vacuum = shown.map_or(0, |header| auto_vacuum_of(&header));
             known.header = shown;
             known.version = version;
             known.cookie = cookie;
@@ -2049,10 +1982,6 @@ impl FileState {
         known.applied = end;
         known.first = None;
         known.blank = false;
-        if let Some(map) = known.map.take() {
-            known.had_mode = map.mode;
-        }
-        self.mapped.store(false, Ordering::Relaxed);
         if known.wal && known.shared.is_none() && !self.private {
             // A new database.
             self.take_log(known);
@@ -2392,31 +2321,18 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_map_becomes_free_pages() {
-        // 512 bytes a page: 102 entries, so pages 2, 105 and 208.
-        let map = PointerMap::of(&header(512, 7, 210, 3, [9, 4]), 0).expect("a map");
-        assert_eq!(map.mode, 1);
-        assert_eq!(map.pages, [2, 105, 208]);
-        let mut first = header(512, 7, 210, 3, [9, 4]);
-        map.apply(0, &mut first);
-        assert_eq!([number(&first, 32), number(&first, 36)], [2, 7]);
-        assert_eq!([number(&first, 52), number(&first, 64)], [0, 0]);
-        assert_eq!(number(&first, 28), 210);
-        let mut page = vec![0xff; 512];
-        map.apply(207 * 512, &mut page);
-        assert_eq!([number(&page, 0), number(&page, 4)], [9, 0]);
-        let mut other = vec![0xff; 512];
-        map.apply(3 * 512, &mut other);
-        assert!(other.iter().all(|b| *b == 0xff));
-    }
-
-    #[test]
-    fn a_page_count_of_another_change_is_not_used() {
-        let mut h = header(512, 7, 210, 3, [0, 0]);
-        h[92] = 1;
-        let map = PointerMap::of(&h, 512 * 50).expect("a map");
-        assert_eq!(map.pages, [2]);
-        assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
+    fn the_pages_of_a_pointer_map() {
+        // 512 bytes a page: 102 entries.
+        let h = header(512, 7, 210, 3, [9, 4]);
+        let pages: Vec<u32> = (1..=210).filter(|n| is_of_pointer_map(&h, *n)).collect();
+        assert_eq!(pages, [2, 105, 208]);
+        assert_eq!(auto_vacuum_of(&h), 1);
+        let h = header(512, 7, 210, 0, [9, 4]);
+        assert!(!is_of_pointer_map(&h, 2));
+        assert_eq!(auto_vacuum_of(&h), 0);
+        // The page after the one at 1 GiB.
+        let h = header(4096, 7, 210, 3, [9, 4]);
+        assert!((262_145 - 2) % 820 != 0 && !is_of_pointer_map(&h, 262_145));
     }
 
     #[test]

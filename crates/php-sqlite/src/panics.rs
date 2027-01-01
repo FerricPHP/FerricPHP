@@ -26,7 +26,7 @@ const NOT_IN_INDEX: &str = "IdxDelete: no matching index entry";
 
 /// What the engine's errors start with that find a page damaged, or an index
 /// that doesn't fit its table.
-const DAMAGE: [&str; 52] = [
+const DAMAGE: [&str; 55] = [
     MALFORMED,
     "Invalid page type",
     "Invalid page number",
@@ -37,6 +37,9 @@ const DAMAGE: [&str; 52] = [
     "page ",
     "parent page ",
     "expected interior cell",
+    "expected an index page",
+    "an index entry does not end",
+    "the payload at ",
     "cell payload",
     "payload size is smaller",
     "overflow chain",

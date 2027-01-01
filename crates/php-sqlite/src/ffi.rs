@@ -1857,7 +1857,7 @@ pub(crate) struct Connection {
     /// The level a `synchronous` pragma set: the engine has no `EXTRA`.
     synchronous: Cell<Option<u8>>,
     /// Configured `PRAGMA auto_vacuum` mode (`0` = none, `1` = full, `2` = incremental).
-    auto_vacuum_mode: Cell<Option<u8>>,
+    auto_vacuum_mode: Cell<u8>,
     /// Whether `PRAGMA writable_schema` is on.
     writable_schema: Cell<bool>,
     /// `sqlite3_changes()`, when the engine does not have it: after
@@ -2113,14 +2113,19 @@ impl Opened {
 
 impl compat::Settings for Connection {
     fn auto_vacuum(&self) -> u8 {
-        let of_file = || self.main_file().map_or(0, |f| f.state.auto_vacuum());
-        self.auto_vacuum_mode.get().unwrap_or_else(of_file)
+        let of_file = self.main_file().filter(|_| self.has_pages());
+        of_file.map_or_else(|| self.auto_vacuum_mode.get(), |f| f.state.auto_vacuum())
     }
 
-    fn set_auto_vacuum(&self, mode: u8) {
-        if !self.has_pages() || (compat::Settings::auto_vacuum(self) > 0 && mode > 0) {
-            self.auto_vacuum_mode.set(Some(mode));
+    fn set_auto_vacuum(&self, mode: u8) -> bool {
+        if let Some(conn) = self.engine() {
+            conn.set_auto_vacuum_of_vacuum(mode);
         }
+        let changes = !self.has_pages() || (compat::Settings::auto_vacuum(self) > 0 && mode > 0);
+        if changes {
+            self.auto_vacuum_mode.set(mode);
+        }
+        changes
     }
 
     fn synchronous(&self, schema: Option<&str>) -> Option<u8> {
@@ -2670,8 +2675,7 @@ fn database_opts() -> tc::DatabaseOpts {
         .with_vacuum(true)
         .with_without_rowid(true)
         .with_attach(true)
-        // The engine writes a wrong pointer map (`disk::PointerMap`).
-        .with_autovacuum(false)
+        .with_autovacuum(true)
 }
 
 /// Makes the file of `target`, if it may, and finds out whether it can be
@@ -3316,7 +3320,7 @@ impl Connection {
             engines: Cell::new(0),
             writes: Together::default(),
             savepoints: RefCell::default(),
-            auto_vacuum_mode: Cell::new(None),
+            auto_vacuum_mode: Cell::new(0),
             synchronous: Cell::new(None),
             writable_schema: Cell::new(false),
             changed: Cell::new(None),
@@ -4107,7 +4111,7 @@ impl Connection {
         let _ = self.vtab_ddl_in(&stmt)?;
         self.set_error(SQLITE_OK, None);
         Some(
-            self.prepare_internal("PRAGMA auto_vacuum=NONE")
+            self.prepare_internal(compat::NOTHING)
                 .map(|s| (Some(s), used)),
         )
     }
@@ -6001,9 +6005,6 @@ impl Connection {
             if done.is_ok() && makes && !nothing {
                 self.sync_vtab_shadow(text);
             }
-            if done.is_ok() && !nothing {
-                self.maybe_auto_vacuum(text);
-            }
             if let Err((rc, message)) = done {
                 // Some of its rows may be committed (`OR FAIL`).
                 self.settle();
@@ -6081,16 +6082,6 @@ impl Connection {
         self.set_error(code, Some(message));
         code
     }
-    /// Takes the free pages out of the file: a `VACUUM`, one transaction like
-    /// any other.
-    fn compact_database(&self) -> Result<(), Failure> {
-        if !engine_vacuums() && self.rewrite(None, None)? {
-            return Ok(());
-        }
-        let _copying = views::Copying::new(&self.rules, "main");
-        self.run_instead("VACUUM")
-            .map_err(|(code, message)| (code, Some(message)))
-    }
 
     /// Executes `PRAGMA [main.]incremental_vacuum[(N)]`, returning `Some(Ok(n))`
     /// with the number of reclaimed pages (each yielding an empty 0-column row
@@ -6136,7 +6127,7 @@ impl Connection {
                 .map(|n| n as usize),
             _ => None,
         };
-        if compat::Settings::auto_vacuum(self) != 2 || !self.get_autocommit() {
+        if compat::Settings::auto_vacuum(self) == 0 {
             return Some(Ok(0));
         }
         let freelist = self
@@ -6147,32 +6138,11 @@ impl Connection {
             return Some(Ok(0));
         }
         let count = limit.map_or(freelist, |n| freelist.min(n));
-        if let Err(err) = self.compact_database() {
-            return Some(Err(err));
-        }
-        Some(Ok(count))
-    }
-
-    /// Reclaims freelist pages automatically after a write in `auto_vacuum = FULL`.
-    fn maybe_auto_vacuum(&self, sql: &[u8]) {
-        if compat::Settings::auto_vacuum(self) != 1
-            || !self.get_autocommit()
-            || self.is_readonly.get()
-        {
-            return;
-        }
-        if !starts_with_keyword(sql, b"delete")
-            && !starts_with_keyword(sql, b"drop")
-            && !starts_with_keyword(sql, b"update")
-            && !starts_with_keyword(sql, b"replace")
-            && !starts_with_keyword(sql, b"commit")
-            && !starts_with_keyword(sql, b"end")
-        {
-            return;
-        }
-        if self.pragma_value("main", "freelist_count").unwrap_or(0) > 0 {
-            let _ = self.compact_database();
-        }
+        let done = self.run_instead(&format!("PRAGMA main.incremental_vacuum({count})"));
+        Some(
+            done.map(|_| count)
+                .map_err(|(code, message)| (code, Some(message))),
+        )
     }
 
     /// Prepares the first statement of `sql`, returning it (`None` when the
@@ -8999,9 +8969,6 @@ impl RawStatement {
             }
             if self.makes && !nothing {
                 self.conn.sync_vtab_shadow(self.text());
-            }
-            if !self.is_query && !nothing {
-                self.conn.maybe_auto_vacuum(self.text());
             }
             self.closes();
             if !self.is_query && is_begin_exclusive(self.text()) {

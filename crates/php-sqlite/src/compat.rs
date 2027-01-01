@@ -460,7 +460,11 @@ pub(crate) fn empty_statements(sql: &[u8]) -> usize {
 pub(crate) trait Settings {
     /// What `PRAGMA auto_vacuum` answers.
     fn auto_vacuum(&self) -> u8;
-    fn set_auto_vacuum(&self, _mode: u8) {}
+    /// Notes it for `VACUUM`. Whether the database gets it at once: one without a
+    /// page does, and else full and incremental can be exchanged.
+    fn set_auto_vacuum(&self, _mode: u8) -> bool {
+        false
+    }
     /// The level `PRAGMA synchronous` set for the main database or the attached
     /// one `schema`, if the engine has not the same.
     fn synchronous(&self, schema: Option<&str>) -> Option<u8>;
@@ -518,7 +522,7 @@ pub(crate) trait Settings {
 }
 
 /// A statement that does nothing.
-pub(crate) const NOTHING: &str = "PRAGMA auto_vacuum=NONE";
+pub(crate) const NOTHING: &str = "PRAGMA legacy_file_format=0";
 
 /// What to prepare in place of a statement.
 #[derive(Debug, PartialEq, Eq)]
@@ -1039,8 +1043,11 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
                     _ => 0,
                 },
             };
-            conn.set_auto_vacuum(mode);
-            NOTHING.to_string()
+            if conn.set_auto_vacuum(mode) {
+                format!("PRAGMA auto_vacuum = {mode}")
+            } else {
+                NOTHING.to_string()
+            }
         }
         ("incremental_vacuum", _) if main => NOTHING.to_string(),
         ("schema_version", Some(_)) if conn.defensive() => NOTHING.to_string(),
@@ -1337,7 +1344,7 @@ mod tests {
     fn other_pragmas() {
         let c = Conn::default();
         assert_eq!(sql(&c, "PRAGMA auto_vacuum"), "SELECT 2 AS auto_vacuum");
-        assert_eq!(sql(&c, "PRAGMA auto_vacuum(1)"), "PRAGMA auto_vacuum=NONE");
+        assert_eq!(sql(&c, "PRAGMA auto_vacuum(1)"), NOTHING);
         let error = |s: &str| Some((Instead::Error(s.to_string()), 0));
         let run = |s: &str| run(&c, s).map(|(i, _)| (i, 0));
         assert_eq!(run("PRAGMA integrity_check(here)"), None);
@@ -1348,8 +1355,8 @@ mod tests {
             error("no such table: main.gone")
         );
         assert_eq!(run("SELECT 1"), None);
-        assert_eq!(sql(&c, "vacuum;"), "PRAGMA auto_vacuum=NONE");
-        assert_eq!(sql(&c, "vacuum \"main\""), "PRAGMA auto_vacuum=NONE");
+        assert_eq!(sql(&c, "vacuum;"), NOTHING);
+        assert_eq!(sql(&c, "vacuum \"main\""), NOTHING);
         assert_eq!(run("VACUUM INTO 'x'"), None);
         assert_eq!(run("CREATE TABLE t(a UNIQUE, UNIQUE(a, 'b'))"), None);
     }

@@ -24,11 +24,11 @@ use turso_core::{TransactionMode, MAIN_DB_ID};
 
 /// What the engine prepares when it finds another schema than the one in which
 /// there was nothing to do. It does nothing either.
-const STALE: &str = "PRAGMA auto_vacuum=NONE -- it has to be prepared again";
+const STALE: &str = "PRAGMA legacy_file_format=0 -- it has to be prepared again";
 
 /// What stands for a `DROP ... IF EXISTS` in a database that isn't there. It does
 /// nothing later either, when there is one.
-pub(crate) const NOWHERE: &str = "PRAGMA auto_vacuum /* of no database */ =NONE";
+pub(crate) const NOWHERE: &str = "PRAGMA legacy_file_format /* of no database */ =0";
 
 /// How often a statement is prepared again because of another schema
 /// (`SQLITE_MAX_SCHEMA_RETRY`).
