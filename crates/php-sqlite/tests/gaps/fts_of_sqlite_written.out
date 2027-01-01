@@ -1,0 +1,167 @@
+INSERT INTO three(a) VALUES('new note')
+INSERT INTO three(rowid, a) SELECT k + 10, a FROM t
+REPLACE INTO three(rowid, a) VALUES(1, 'new note')
+UPDATE three SET a = 'newer note' WHERE rowid = 1
+DELETE FROM three WHERE three MATCH 'first'
+SELECT rowid, a FROM three WHERE three MATCH 'note' ORDER BY rowid
+  [1,"newer note"]
+  [2,"other note"]
+  [3,"new note"]
+  [12,"other note"]
+INSERT INTO three(three) VALUES('optimize')
+INSERT INTO three(three) VALUES('integrity-check')
+PRAGMA integrity_check
+  ["ok"]
+INSERT INTO four(a) VALUES('new note')
+INSERT INTO four(rowid, a) SELECT k + 10, a FROM t
+REPLACE INTO four(rowid, a) VALUES(1, 'new note')
+UPDATE four SET a = 'newer note' WHERE rowid = 1
+DELETE FROM four WHERE four MATCH 'first'
+SELECT rowid, a FROM four WHERE four MATCH 'note' ORDER BY rowid
+  [1,"newer note"]
+  [2,"other note"]
+  [3,"new note"]
+  [12,"other note"]
+INSERT INTO four(four) VALUES('optimize')
+INSERT INTO four(four) VALUES('integrity-check')
+PRAGMA integrity_check
+  ["ok"]
+INSERT INTO five(a) VALUES('new note')
+INSERT INTO five(rowid, a) SELECT k + 10, a FROM t
+REPLACE INTO five(rowid, a) VALUES(1, 'new note')
+UPDATE five SET a = 'newer note' WHERE rowid = 1
+DELETE FROM five WHERE five MATCH 'first'
+SELECT rowid, a FROM five WHERE five MATCH 'note' ORDER BY rowid
+  [1,"newer note"]
+  [2,"other note"]
+  [3,"new note"]
+  [12,"other note"]
+INSERT INTO five(five) VALUES('optimize')
+INSERT INTO five(five) VALUES('integrity-check')
+PRAGMA integrity_check
+  ["ok"]
+INSERT INTO "a ""name"""("a b") VALUES('new note')
+INSERT INTO "a ""name"""(rowid, "a b") SELECT k + 10, a FROM t
+REPLACE INTO "a ""name"""(rowid, "a b") VALUES(1, 'new note')
+UPDATE "a ""name""" SET "a b" = 'newer note' WHERE rowid = 1
+DELETE FROM "a ""name""" WHERE "a ""name""" MATCH 'first'
+SELECT rowid, "a b" FROM "a ""name""" WHERE "a ""name""" MATCH 'note' ORDER BY rowid
+  [1,"newer note"]
+  [2,"other note"]
+  [3,"new note"]
+  [12,"other note"]
+INSERT INTO "a ""name"""("a ""name""") VALUES('optimize')
+INSERT INTO "a ""name"""("a ""name""") VALUES('integrity-check')
+PRAGMA integrity_check
+  ["ok"]
+INSERT INTO five(five, rank) VALUES('merge', 16)
+WITH n(x) AS (SELECT 'new note') INSERT INTO main.five(a) SELECT x FROM n RETURNING a, rowid, a || '!' AS c
+  ["new note",-1,"new note!"]
+INSERT INTO four(a, b) VALUES(1, 2.5) RETURNING *
+  [1,2.5]
+DELETE FROM five RETURNING a
+  Unable to prepare statement: DELETE RETURNING is not available on virtual tables
+UPDATE four SET a = 1 RETURNING a
+  Unable to prepare statement: UPDATE RETURNING is not available on virtual tables
+BEGIN
+INSERT INTO five(a) VALUES('third note')
+INSERT INTO four(a) VALUES('third note')
+ALTER TABLE five RENAME TO six
+ALTER TABLE four RENAME TO "new four"
+INSERT INTO six(a) VALUES('fourth note')
+COMMIT
+INSERT INTO three(three) VALUES('integrity-check')
+INSERT INTO "new four"("new four") VALUES('integrity-check')
+INSERT INTO six(six) VALUES('integrity-check')
+PRAGMA integrity_check
+  ["ok"]
+SELECT a FROM six WHERE six MATCH 'third OR fourth' ORDER BY a
+  ["fourth note"]
+  ["third note"]
+SELECT type, name, tbl_name FROM sqlite_schema ORDER BY name
+  ["table","a \"name\"","a \"name\""]
+  ["table","a \"name\"_content","a \"name\"_content"]
+  ["table","a \"name\"_docsize","a \"name\"_docsize"]
+  ["table","a \"name\"_segdir","a \"name\"_segdir"]
+  ["table","a \"name\"_segments","a \"name\"_segments"]
+  ["table","a \"name\"_stat","a \"name\"_stat"]
+  ["table","new four","new four"]
+  ["table","new four_content","new four_content"]
+  ["table","new four_docsize","new four_docsize"]
+  ["table","new four_segdir","new four_segdir"]
+  ["table","new four_segments","new four_segments"]
+  ["table","new four_stat","new four_stat"]
+  ["table","of_t","of_t"]
+  ["table","of_t_config","of_t_config"]
+  ["table","of_t_data","of_t_data"]
+  ["table","of_t_docsize","of_t_docsize"]
+  ["table","of_t_idx","of_t_idx"]
+  ["table","own","own"]
+  ["table","own_content","own_content"]
+  ["table","own_docsize","own_docsize"]
+  ["table","own_segdir","own_segdir"]
+  ["table","own_segments","own_segments"]
+  ["table","own_stat","own_stat"]
+  ["table","six","six"]
+  ["table","six_config","six_config"]
+  ["table","six_content","six_content"]
+  ["table","six_data","six_data"]
+  ["table","six_docsize","six_docsize"]
+  ["table","six_idx","six_idx"]
+  ["index","sqlite_autoindex_a \"name\"_segdir_1","a \"name\"_segdir"]
+  ["index","sqlite_autoindex_new four_segdir_1","new four_segdir"]
+  ["index","sqlite_autoindex_own_segdir_1","own_segdir"]
+  ["index","sqlite_autoindex_three_segdir_1","three_segdir"]
+  ["table","t","t"]
+  ["table","three","three"]
+  ["table","three_content","three_content"]
+  ["table","three_segdir","three_segdir"]
+  ["table","three_segments","three_segments"]
+ALTER TABLE six RENAME TO three
+  Unable to prepare statement: there is already another table or index with this name: three
+ALTER TABLE six RENAME COLUMN a TO c
+  Unable to prepare statement: cannot rename columns of virtual table "six"
+ALTER TABLE six ADD COLUMN c
+  Unable to prepare statement: virtual tables may not be altered
+INSERT INTO t VALUES(4, 'by a trigger')
+UPDATE v SET a = 'by another' WHERE k = 4
+DELETE FROM t WHERE k = 2
+INSERT INTO three(three) VALUES('integrity-check')
+INSERT INTO six(six) VALUES('integrity-check')
+PRAGMA integrity_check
+  ["ok"]
+SELECT rowid, a FROM six WHERE six MATCH 'by'
+  [104,"by another"]
+INSERT INTO six VALUES('ours')
+INSERT INTO o.six(a) VALUES('of the other file')
+UPDATE o.three SET b = 'y' WHERE a MATCH 'note'
+SELECT count(*) FROM o.six WHERE o.six MATCH 'other'
+  Unable to prepare statement: no such column: o.six
+SELECT * FROM main.six
+  ["ours"]
+INSERT INTO three(three) VALUES('integrity-check')
+INSERT INTO six(six) VALUES('integrity-check')
+PRAGMA integrity_check
+  ["ok"]
+DROP TABLE three
+DROP TABLE six
+DROP TABLE "new four"
+DROP TABLE "a ""name"""
+SELECT name FROM sqlite_schema ORDER BY name
+  ["added"]
+  ["gone"]
+  ["of_t"]
+  ["of_t_config"]
+  ["of_t_data"]
+  ["of_t_docsize"]
+  ["of_t_idx"]
+  ["other"]
+  ["own"]
+  ["own_content"]
+  ["own_docsize"]
+  ["own_segdir"]
+  ["own_segments"]
+  ["own_stat"]
+  ["sqlite_autoindex_own_segdir_1"]
+  ["t"]
+  ["v"]

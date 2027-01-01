@@ -1,0 +1,463 @@
+== a: true
+table | v | v | CREATE VIRTUAL TABLE v USING fts5(a)
+table | v_data | v_data | CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+table | v_idx | v_idx | CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+table | v_content | v_content | CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+table | v_docsize | v_docsize | CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+table | v_config | v_config | CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 88f3fe3f51e16da954e550ac5d4591b5
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+update
+  data: 4 427484b29f83c0a0f7471cefeae2702a
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+delete
+  data: 5 5b587cebf433a335fb67ce8aaa792a7b
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"07"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, b: true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 838277c3488f171a94cdd3dd6fcfaf45
+  idx: [1,"",2] 
+  content: 10 59c049e371a0c8ee3ea65aeb9a3057d5
+  docsize: [1,"0000"] [2,"0100"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0300"] [9,"0B00"] [10,"0E00"] 
+  config: ["version",4] 
+update
+  data: 4 8987dabb54d4c70e7be64d0d144f67e1
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e3bcbde6b856d73f1f3291dca39de9d5
+  docsize: [1,"0000"] [2,"0200"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0300"] [9,"0B00"] [10,"0E00"] 
+  config: ["version",4] 
+delete
+  data: 5 2b18dd5f99897dee43fd7fe82efb7456
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 9fdfd183e7cd7eb5b24b7d74862df906
+  docsize: [1,"0000"] [2,"0200"] [4,"0700"] [6,"0500"] [7,"0300"] [8,"0300"] [9,"0B00"] [10,"0E00"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, b UNINDEXED, prefix='1 3': true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 43134cd61bfa1e8b28eacf46b35115d3
+  idx: [1,"",2] 
+  content: 10 59c049e371a0c8ee3ea65aeb9a3057d5
+  docsize: [1,"0000"] [2,"0100"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0300"] [9,"0B00"] [10,"0E00"] 
+  config: ["version",4] 
+update
+  data: 4 a6aa18ba38a9dd70e424ef678fb12d77
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e3bcbde6b856d73f1f3291dca39de9d5
+  docsize: [1,"0000"] [2,"0200"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0300"] [9,"0B00"] [10,"0E00"] 
+  config: ["version",4] 
+delete
+  data: 5 a752fbea5a838e79b776aaca635c762e
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 9fdfd183e7cd7eb5b24b7d74862df906
+  docsize: [1,"0000"] [2,"0200"] [4,"0700"] [6,"0500"] [7,"0300"] [8,"0300"] [9,"0B00"] [10,"0E00"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, tokenize=porter: true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 390f92e2c3183a4a37cd567b92481594
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+update
+  data: 4 6571b0e2e25dda9521776353c5b331a4
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+delete
+  data: 5 aadf32ce8741ff43e67cbb11b441fbbe
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"07"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, tokenize='porter ascii': true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 e2000ed3037bb75d8babfd6ea7625b4c
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+update
+  data: 4 b58376dde3aee59791c3c50388eba606
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+delete
+  data: 5 fabfa8d3bb2ac8b173a1e2ffa46f61fe
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"07"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, tokenize="unicode61 remove_diacritics 0 tokenchars '-_'": true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 7404f7363df781226b67c8b006e7ef3e
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"08"] [5,"04"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+update
+  data: 4 6a48962043a7cf002e23996ff639697a
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"08"] [5,"04"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+delete
+  data: 5 70ec40b0d82d3d0800e2485cdf92dae3
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"08"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, tokenize='unicode61 remove_diacritics 2 categories ''L* N* P*''': true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 d2e2351f3530a3d077ef3f0f1c62c95e
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"08"] [5,"03"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+update
+  data: 4 f9893976c77f8402974351343496fafb
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"08"] [5,"03"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+delete
+  data: 5 51ca07929ce7a984deaa73d8aeb78547
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"08"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, tokenize=trigram: true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 68ebf5ff7a8f68ef767b8012a7879722
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"03"] [3,"10"] [4,"21"] [5,"0C"] [6,"16"] [7,"06"] [8,"08"] [9,"61"] [10,"54"] 
+  config: ["version",4] 
+update
+  data: 4 38af173764012718241fa0596522285f
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"09"] [3,"10"] [4,"21"] [5,"0C"] [6,"16"] [7,"06"] [8,"08"] [9,"61"] [10,"54"] 
+  config: ["version",4] 
+delete
+  data: 5 e874836d43d82785e16861d8b216b4ab
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"09"] [4,"21"] [6,"16"] [7,"06"] [8,"08"] [9,"61"] [10,"54"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, tokenize='trigram case_sensitive 1': true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+rows
+  data: 3 a39eb3abe24f271370a65ed60ffe9307
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"03"] [3,"10"] [4,"21"] [5,"0C"] [6,"16"] [7,"06"] [8,"08"] [9,"61"] [10,"54"] 
+  config: ["version",4] 
+update
+  data: 4 73fd770457e811d277a8cbc535d1e048
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"09"] [3,"10"] [4,"21"] [5,"0C"] [6,"16"] [7,"06"] [8,"08"] [9,"61"] [10,"54"] 
+  config: ["version",4] 
+delete
+  data: 5 a8d402d9f7fa33522852569c9c2e09c1
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"09"] [4,"21"] [6,"16"] [7,"06"] [8,"08"] [9,"61"] [10,"54"] 
+  config: ["version",4] 
+2 2
+check: sound 8
+== a, columnsize=0: true
+empty
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: none
+  config: ["version",4] 
+rows
+  data: 3 88f3fe3f51e16da954e550ac5d4591b5
+  idx: [1,"",2] 
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: none
+  config: ["version",4] 
+update
+  data: 4 427484b29f83c0a0f7471cefeae2702a
+  idx: [1,"",2] [2,"",2] 
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: none
+  config: ["version",4] 
+delete
+  data: 5 5b587cebf433a335fb67ce8aaa792a7b
+  idx: [1,"",2] [2,"",2] [3,"",2] 
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: none
+  config: ["version",4] 
+2 2
+check: sound 8
+rolled back
+  data: [1,""] [10,"00000000000000"] 
+  idx: 
+  content: 
+  docsize: 
+  config: ["version",4] 
+savepoint: sound 3
+false constraint failed 0
+INSERT INTO v(rowid, a) VALUES(2, 'again'): sound 3
+false in a transaction: sound 4
+true not an error 1
+INSERT OR REPLACE INTO v(rowid, a) VALUES(2, 'again'): sound 4
+true in a transaction: sound 5
+true not an error 0
+INSERT OR IGNORE INTO v(rowid, a) VALUES(2, 'never'): sound 5
+true in a transaction: sound 6
+false constraint failed 0
+INSERT INTO v(rowid, a) VALUES(7, 'seven'), (2, 'no'), (8, 'eight'): sound 6
+false in a transaction: sound 7
+true not an error 1
+UPDATE v SET rowid = 9 WHERE rowid = 1: sound 7
+true in a transaction: sound 8
+true not an error 1
+UPDATE OR REPLACE v SET rowid = 9 WHERE rowid = 2: sound 7
+true in a transaction: sound 8
+true not an error 8
+UPDATE v SET a = a || ' more': sound 8
+true in a transaction: sound 9
+true not an error 2
+REPLACE INTO v(rowid, a, b) VALUES(9, NULL, 12.5), (9, x'61', 3): sound 9
+true in a transaction: sound 10
+true not an error 8
+DELETE FROM v WHERE a MATCH 'more': sound 2
+true in a transaction: sound 3
+trigger: sound 5
+trigger: sound 2
+and another
+15 rows, 
+  data: 17 de6d65defc8d7a796374784972bd2e35
+  idx: [1,"",2] [2,"",2] [3,"",2] [4,"",2] [5,"",2] [6,"",2] [7,"",2] [8,"",2] [9,"",2] [10,"",2] [11,"",2] [12,"",2] [13,"",2] [14,"",2] [15,"",2] 
+  content: 15 be32d5ca5c3a0906ec1334ed3c850fb9
+  docsize: [1,"05"] [2,"06"] [3,"07"] [4,"08"] [5,"09"] [6,"0A"] [7,"0B"] [8,"0C"] [9,"0D"] [10,"0E"] [11,"0F"] [12,"10"] [13,"11"] [14,"12"] [15,"13"] 
+  config: ["version",4] 
+many: sound 3015
+more: sound 3015
+true 1 0
+optimized: sound 3015
+1 segment
+rebuilt
+  data: 18 16ef8dd1d610e7668c8b94e13f257069
+  idx: [1,"",2] [1,"30313339",4] [1,"3031373932",6] [1,"3032313930",8] [1,"3032353839",10] [1,"3032393836",12] [1,"303438",14] [1,"30363639",16] [1,"30383538",18] [1,"3062",20] [1,"3069",22] [1,"306F6E",28] [1,"3077",32] 
+  content: 3015 f1dcb428e8f9691fe1f0b577105dde91
+  docsize: 3015 a239907204a16218bd088ad377254e84
+  config: ["version",4] 
+no rows: sound 0
+15 rows, INSERT INTO v(v, rank) VALUES('pgsz', 64)
+  data: 17 87777463d73a4b47f051a9098acbcb5f
+  idx: [1,"",2] [2,"",2] [3,"",2] [4,"",2] [5,"",2] [6,"",2] [7,"",2] [8,"",2] [9,"",2] [10,"",2] [11,"",2] [12,"",2] [13,"",2] [14,"",2] [15,"",2] 
+  content: 15 be32d5ca5c3a0906ec1334ed3c850fb9
+  docsize: [1,"05"] [2,"06"] [3,"07"] [4,"08"] [5,"09"] [6,"0A"] [7,"0B"] [8,"0C"] [9,"0D"] [10,"0E"] [11,"0F"] [12,"10"] [13,"11"] [14,"12"] [15,"13"] 
+  config: ["pgsz",64] ["version",4] 
+many: sound 3015
+more: sound 3015
+true 1 0
+optimized: sound 3015
+1 segment
+rebuilt
+  data: 1114 c113b83d2e83ab30c27b7a7b45e43e28
+  idx: 655 ca3a8e8ee5fe4c72de5ed34332965851
+  content: 3015 f1dcb428e8f9691fe1f0b577105dde91
+  docsize: 3015 a239907204a16218bd088ad377254e84
+  config: ["pgsz",64] ["version",4] 
+no rows: sound 0
+15 rows, INSERT INTO v(v, rank) VALUES('automerge', 0)
+  data: 17 8c5fdbfcb3312da7618d696ca1fd1738
+  idx: [1,"",2] [2,"",2] [3,"",2] [4,"",2] [5,"",2] [6,"",2] [7,"",2] [8,"",2] [9,"",2] [10,"",2] [11,"",2] [12,"",2] [13,"",2] [14,"",2] [15,"",2] 
+  content: 15 be32d5ca5c3a0906ec1334ed3c850fb9
+  docsize: [1,"05"] [2,"06"] [3,"07"] [4,"08"] [5,"09"] [6,"0A"] [7,"0B"] [8,"0C"] [9,"0D"] [10,"0E"] [11,"0F"] [12,"10"] [13,"11"] [14,"12"] [15,"13"] 
+  config: ["automerge",0] ["version",4] 
+many: sound 3015
+more: sound 3015
+true 1 0
+optimized: sound 3015
+1 segment
+rebuilt
+  data: 18 d7ed3faf33aa9c18fff53f9edeba9164
+  idx: [1,"",2] [1,"30313339",4] [1,"3031373932",6] [1,"3032313930",8] [1,"3032353839",10] [1,"3032393836",12] [1,"303438",14] [1,"30363639",16] [1,"30383538",18] [1,"3062",20] [1,"3069",22] [1,"306F6E",28] [1,"3077",32] 
+  content: 3015 f1dcb428e8f9691fe1f0b577105dde91
+  docsize: 3015 a239907204a16218bd088ad377254e84
+  config: ["automerge",0] ["version",4] 
+no rows: sound 0
+15 rows, INSERT INTO v(v, rank) VALUES('crisismerge', 3)
+  data: 3 bb01d0072c72208a163e28c970f78dc0
+  idx: [4,"",2] 
+  content: 15 be32d5ca5c3a0906ec1334ed3c850fb9
+  docsize: [1,"05"] [2,"06"] [3,"07"] [4,"08"] [5,"09"] [6,"0A"] [7,"0B"] [8,"0C"] [9,"0D"] [10,"0E"] [11,"0F"] [12,"10"] [13,"11"] [14,"12"] [15,"13"] 
+  config: ["crisismerge",3] ["version",4] 
+many: sound 3015
+more: sound 3015
+true 1 0
+optimized: sound 3015
+1 segment
+rebuilt
+  data: 18 15abbc5e2275895a16ec35e6cef36bb6
+  idx: [1,"",2] [1,"30313339",4] [1,"3031373932",6] [1,"3032313930",8] [1,"3032353839",10] [1,"3032393836",12] [1,"303438",14] [1,"30363639",16] [1,"30383538",18] [1,"3062",20] [1,"3069",22] [1,"306F6E",28] [1,"3077",32] 
+  content: 3015 f1dcb428e8f9691fe1f0b577105dde91
+  docsize: 3015 a239907204a16218bd088ad377254e84
+  config: ["crisismerge",3] ["version",4] 
+no rows: sound 0
+'nix': false SQL logic error
+'nix'
+  data: [1,"0101"] [10,"000000000101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["version",4] 
+'merge', 10: true not an error
+'merge', 10
+  data: [1,"0101"] [10,"000000000101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["version",4] 
+'merge', -1: true not an error
+'merge', -1
+  data: [1,"0101"] [10,"000000000101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["version",4] 
+'pgsz', 10: false SQL logic error
+'pgsz', 10
+  data: [1,"0101"] [10,"000000000101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["version",4] 
+'pgsz', 100: true not an error
+'pgsz', 100
+  data: [1,"0101"] [10,"000000010101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["pgsz",100] ["version",4] 
+'usermerge', 1: false SQL logic error
+'usermerge', 1
+  data: [1,"0101"] [10,"000000000101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["version",4] 
+'hashsize', 5000: true not an error
+'hashsize', 5000
+  data: [1,"0101"] [10,"000000010101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["hashsize",5000] ["version",4] 
+'rank', 'bm25(10.0)': true not an error
+'rank', 'bm25(10.0)'
+  data: [1,"0101"] [10,"000000010101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["rank","bm25(10.0)"] ["version",4] 
+'delete-all': false 'delete-all' may only be used with a contentless or external content fts5 table
+'delete-all'
+  data: [1,"0101"] [10,"000000000101010001010101"] [137438953473,"0000000A02307801020204"] 
+  idx: [1,"",2] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  config: ["version",4] 
+
+Warning: SQLite3::exec(): table v_content may not be modified in /home/buzz/phprust/crates/php-sqlite/tests/gaps/fts5_index.php on line 84
+UPDATE v_content SET c0 = 'other': sound 1
+
+Warning: SQLite3::exec(): table v_docsize may not be modified in /home/buzz/phprust/crates/php-sqlite/tests/gaps/fts5_index.php on line 84
+DELETE FROM v_docsize: sound 1
+
+Warning: SQLite3::exec(): table v_data may not be modified in /home/buzz/phprust/crates/php-sqlite/tests/gaps/fts5_index.php on line 84
+UPDATE v_data SET block = x'0102' WHERE id = 1: sound 1
+
+Warning: SQLite3::exec(): table v_data may not be modified in /home/buzz/phprust/crates/php-sqlite/tests/gaps/fts5_index.php on line 84
+UPDATE v_data SET block = x'00000006046f6e65' WHERE id > 100: sound 1
+
+Warning: SQLite3::exec(): table v_data may not be modified in /home/buzz/phprust/crates/php-sqlite/tests/gaps/fts5_index.php on line 84
+DELETE FROM v_data WHERE id > 100: sound 1

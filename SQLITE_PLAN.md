@@ -15,18 +15,18 @@
 | # | Item | State today | Task |
 |---|---|---|---|
 | 1 | A damaged page with 0 cells loses its rows without an error | done | 2 |
-| 2 | `REINDEX` and `DROP INDEX` of a damaged index fail | done, but for a `VACUUM` of one | 3, 7 |
+| 2 | `REINDEX` and `DROP INDEX` of a damaged index fail | done | 3, 7 |
 | 3 | Whole numbers in `REAL` columns take 8 bytes | done | 4 |
 | 4 | A row changed during an open `SELECT` (`WITHOUT ROWID`) | done | 5 |
-| 5 | `INSERT INTO a SELECT * FROM b` gives new rowids | task 7; Remo's test is here | 7 |
-| 6 | `VACUUM` keeps rowids that C renumbers | the same | 7 |
-| 7 | `INSERT … SELECT *` with generated columns fails | the same; the test has the case | 7 |
-| 8 | `VACUUM` is slow | 370 ms, C 51 ms | 7 |
-| 9 | Small statements are slow | prepared select by key 19 µs, C 8; `querySingle()` 44 µs, C 7 | 7 |
-| 10 | Row order without `ORDER BY` | 61 of 760 tested queries differ | 8 |
+| 5 | `INSERT INTO a SELECT * FROM b` gives new rowids | done | 7 |
+| 6 | `VACUUM` keeps rowids that C renumbers | done | 7 |
+| 7 | `INSERT … SELECT *` with generated columns fails | done | 7 |
+| 8 | `VACUUM` is slow | 53 ms, C 24 | 7 |
+| 9 | Small statements are slow | `querySingle()` takes fewer instructions than C; prepared select 20 µs, C 8; prepared insert 6 µs, C 1.4 | 7 |
+| 10 | Row order without `ORDER BY` | 3 of 760 tested queries differ | 8 |
 | 11 | A newer Turso | done: 0.9.0-pre.13 | 1 |
-| 12 | FTS tables made by us can't be read by C | "vtable constructor failed" | 9, 10 |
-| 13 | FTS tables made by C can't be written to | refused, on purpose | 9, 10 |
+| 12 | FTS tables made by us can't be read by C | done, but for the kinds named in phase D | 9, 10 |
+| 13 | FTS tables made by C can't be written to | done, but for the same kinds | 9, 10 |
 | 14 | UTF-16 databases | refused, by name, since 362510247 | 11 |
 | 15 | `PRAGMA auto_vacuum` isn't kept (not in #235) | done | 6 |
 
@@ -326,31 +326,35 @@ Today a search goes through all rows of `<name>_content` and looks at the words.
 
 **Decision:** we write C's index in C's format, and go on searching as today. That solves both items with the smaller half of the work. Reading the index, which would also make searches fast, is a later step.
 
-Each of the two tasks gets its own step-by-step plan when it starts, because the formats decide the steps. What is fixed now:
+**Done**, but for what "Still to do" lists at the end of this phase. The tests haven't been run as a suite yet: that is phase F.
 
 ### Task 9: FTS5
 
-**Files:** create `crates/php-sqlite/src/fts5/{format,segment,index}.rs`; modify `vtabs.rs`. Port of `ext/fts5/fts5_index.c` and `fts5_storage.c`. Test: `gaps/fts5_shared_with_c`.
+**Files:** `crates/php-sqlite/src/fts5/{mod,format,segment,index}.rs`, and for both kinds `fts/{mod,definition,tokenize,unicode}.rs`; `vtabs.rs`, `ffi.rs`, `rtree_sql.rs`. Port of `ext/fts5/fts5_index.c`, `fts5_storage.c`, `fts5_config.c` and the tokenizers. Tests: `gaps/fts5_index`, `fts_of_sqlite`, `fts_of_sqlite_written`, `fts_of_other_tables`, `star_of_full_text_tables`, `virtual_table_definitions`, `virtual_tables_copied`.
 
 - **Tables:** `_data`, `_idx`, `_content`, `_docsize` and `_config`, with the texts C gives them, and `version` 4.
 - **A write** adds one segment per transaction at level 0, with the words of the new rows. Deleted rows get delete marks, made from their old text. `_docsize` and the averages record are kept.
 - **Merging:** when there are 16 segments on a level, as `fts5IndexAutomerge()` and `fts5IndexCrisismerge()` do.
-- **Interface:** `Fts5Index::open(conn, db, name)`, `insert(rowid, &[Option<&str>])`, `delete(rowid, &[Option<&str>])` and `sync()`, called before the transaction commits.
-- **Still refused, by name:** tables with `content=`, `contentless_delete`, `detail=` other than `full`, or a tokenizer we don't have.
+- **How it hangs together:** triggers that only the schema in memory has note each row that comes or goes. Before the transaction commits, a new hook of the engine (`ConnectionHooks::before_commit`) writes their words to the index, through the trait `FtsIndex`.
+- **A merge** goes to its end. C does it in pieces, a few pages with each write.
+- **`content=` with the name of a table** works too, with the command `delete`.
+- **Without an index C can read:** tables with `content=''`, `contentless_delete=1` or `detail=` other than `full`. We make and search them as before the plan. Those C made are refused for writing, with the reason.
 
-**The test**, which has to pass in phase F: C and we take turns with one file (create, insert, update, delete, `optimize`, `rebuild`), and after each turn C's `INSERT INTO v(v) VALUES('integrity-check')` passes and both find the same rows for 200 searches. Also after a `ROLLBACK`, after a savepoint that is rolled back, after 1,000 single inserts, and with accents, Cyrillic, CJK and 1 MB texts. Our existing tables, which have no index, get one at their first write.
+**Checked on the way:** C and we took turns with one file, 20 rounds of random changes for each of 11 kinds of tables. After each round C's `integrity-check` has to pass, and both have to find the same rows for 20 searches. Our existing tables, which have no index, get one at their first write.
 
 ### Task 10: FTS3 and FTS4
 
-**Files:** create `crates/php-sqlite/src/fts3/{format,segment,index}.rs`; modify `vtabs.rs`. Port of `ext/fts3/fts3_write.c`. Test: `gaps/fts4_shared_with_c`.
+**Files:** `crates/php-sqlite/src/fts3/{mod,segment}.rs`. Port of `ext/fts3/fts3_write.c` and the arguments of `fts3.c`. Tests: `gaps/fts3_index` and those of task 9.
 
 - **Tables:** `_content`, `_segments` and `_segdir`; for FTS4 also `_docsize` and `_stat`.
-- **Differences from FTS5:** the format of the word lists, the `simple` and `porter` tokenizers, `languageid=`, `prefix=` and `order=`.
-- **The same interface** as `Fts5Index`, so `vtabs.rs` calls both through one trait, `FtsIndex`.
+- **Differences from FTS5:** the format of the word lists, the `simple` and `porter` tokenizers, `prefix=` and `order=`.
+- **Without an index C can read:** tables with `languageid=` or `compress=`, and `content=""`.
 
-**The test**, which has to pass in phase F: that of task 9 for FTS3 and FTS4, with `matchinfo()` and `offsets()` the same from both.
+**Still to do**, each for itself, and none of it in this plan's time:
 
-**End of phase D:** `only_read()` in `vtabs.rs` is left only for the kinds that are still refused, and its message says which.
+- **Searches with the index.** A search still goes through all rows: 25 ms for 20,000 rows, where C takes 0.2 to 0.6 ms. Our reading of the search text is also simpler than C's: no `NEAR`, no `^`, no `{a b}:`, and no error for a mistake in it. A port of `fts5_expr.c` and `fts3_expr.c` with `bm25()`, `snippet()` and `matchinfo()` repairs both, and then tables with `content=''` work too. About 3 hours.
+- `detail=none` and `detail=column`, `contentless_delete=1`, `languageid=`, `compress=`: about 1 hour together, after the searches.
+- The modules `fts5vocab`, `fts4aux` and `fts3tokenize`, which we don't have: about 1 hour.
 
 ---
 
@@ -381,6 +385,8 @@ It also gets a step-by-step plan of its own when it starts.
 **Found on the way, to look at here:**
 
 - We take `INSERT INTO a SELECT … FROM b ON CONFLICT DO NOTHING`. C says `near "DO": syntax error`, as it reads `ON` as the condition of a join.
+- `DROP TABLE IF EXISTS nodb.no` in a transaction says "no such table: nodb.no", where C says nothing (`nothing_to_do`).
+- `ATTACH` refuses a database with pages of another size than the main one's. C takes it.
 - A `DELETE` or `UPDATE` in a damaged file can change another number of rows than C's before it stops.
 
 ### Task 12: the SQLite tests pass

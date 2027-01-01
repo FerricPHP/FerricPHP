@@ -18,6 +18,7 @@ use crate::compat::{quoted, schema_of, tokens};
 use crate::dialect::{self, Rules};
 use crate::rewrite::{visit, Visit};
 use crate::rtree::{self, named, Target};
+use crate::vtabs::VTabEngine;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use turso_core as tc;
@@ -40,7 +41,7 @@ fn error<T>(message: String) -> tc::Result<T> {
 }
 
 /// The tree of a statement of ours, with `part` in its [`HOLE`].
-fn template(sql: &str, part: Option<Select>) -> tc::Result<Stmt> {
+pub(crate) fn template(sql: &str, part: Option<Select>) -> tc::Result<Stmt> {
     struct Fill(Option<Select>);
     impl Visit for Fill {
         fn query(&mut self, select: &mut Select) {
@@ -85,7 +86,7 @@ fn list(count: usize, of: impl Fn(usize) -> String) -> String {
 }
 
 /// The rows of the query in the [`HOLE`], whose columns are `c0`, `c1`, ...
-fn rows_of(count: usize) -> String {
+pub(crate) fn rows_of(count: usize) -> String {
     let names = list(count, |i| format!("NULL AS c{i}"));
     format!("SELECT {names} WHERE 0 UNION ALL SELECT * FROM ({HOLE})")
 }
@@ -183,6 +184,20 @@ impl<'a> Write<'a> {
         } else {
             columns.len()
         };
+        let mut from: Vec<Option<usize>> =
+            (0..all).map(|i| columns.is_empty().then_some(i)).collect();
+        for (i, column) in columns.iter().enumerate() {
+            match self.column(column.as_str()) {
+                Some(at) => from[at] = from[at].or(Some(i)),
+                None if is_rowid(column.as_str()) => {}
+                None => {
+                    return error(format!(
+                        "table {name} has no column named {}",
+                        column.as_str()
+                    ))
+                }
+            }
+        }
         let given = source.as_ref().and_then(|s| match &s.body.select {
             OneSelect::Values(rows) => rows.first().map(Vec::len),
             OneSelect::Select { columns, .. } => {
@@ -200,20 +215,6 @@ impl<'a> Write<'a> {
                 return error(format!("{given} values for {count} columns"));
             }
             _ => {}
-        }
-        let mut from: Vec<Option<usize>> =
-            (0..all).map(|i| columns.is_empty().then_some(i)).collect();
-        for (i, column) in columns.iter().enumerate() {
-            match self.column(column.as_str()) {
-                Some(at) => from[at] = from[at].or(Some(i)),
-                None if is_rowid(column.as_str()) => {}
-                None => {
-                    return error(format!(
-                        "table {name} has no column named {}",
-                        column.as_str()
-                    ))
-                }
-            }
         }
         let values = list(all, |i| {
             from[i].map_or("NULL".to_string(), |c| format!("c{c}"))
@@ -502,7 +503,14 @@ pub(crate) fn statement(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
 /// Rewrites a statement of a trigger, whose tables are in its database. One
 /// that can't be right is refused when the trigger fires.
 pub(crate) fn command(stmt: &mut TriggerCmd, target: Option<Target>) {
-    let Some(Err(e)) = target.map(|target| rewritten(stmt, &target)) else {
+    let Some(target) = target else {
+        return;
+    };
+    let done = match &target.fts {
+        Some(meta) => crate::vtabs::trigger_command(stmt, meta),
+        None => rewritten(stmt, &target),
+    };
+    let Err(e) = done else {
         return;
     };
     let text = match e {
@@ -551,6 +559,10 @@ pub(crate) fn stand_in(command: &mut TriggerCmd, target: Option<Target>) {
     let Some(target) = target else {
         return;
     };
+    let shadow = match &target.fts {
+        Some(meta) => meta.backing_table.clone(),
+        None => format!("{}_rowid", target.name),
+    };
     let table = match command {
         TriggerCmd::Update {
             tbl_name,
@@ -574,7 +586,7 @@ pub(crate) fn stand_in(command: &mut TriggerCmd, target: Option<Target>) {
         }
         _ => return,
     };
-    *table = Name::exact(format!("{}_rowid", target.name));
+    *table = Name::exact(shadow);
 }
 
 /// The text the engine made of `before` with the tables and names it had.
@@ -699,6 +711,19 @@ pub(crate) fn steps(
             let row = format!("INSERT INTO {schema} VALUES('table',?1,?1,0,?2)");
             let stored = text(&format!("CREATE VIRTUAL TABLE {own}"));
             let mut steps = vec![(row, vec![text(name), stored])];
+            if let Some(module) = VTabEngine::from_module(t.module_name.as_str()) {
+                let columns_of = |table: &str| {
+                    let sql = format!("SELECT * FROM {prefix}{}", quoted(table));
+                    let stmt = conn.prepare_internal(sql).map_err(|e| e.to_string())?;
+                    let names = (0..stmt.num_columns()).map(|i| stmt.get_column_name(i));
+                    Ok(names.map(|name| name.to_string()).collect())
+                };
+                let tables = crate::fts::steps(&prefix, &schema, name, module, &t.args, columns_of);
+                steps.extend(tables.map_err(LimboError::SqlError)?);
+                steps.push(refresh(&prefix, &[], &[name.to_string()]));
+                return Ok(steps);
+            }
+            rtree::columns(&t.args).map_err(LimboError::SqlError)?;
             let page = conn.get_page_size().get() as usize;
             let tables = rtree::create(&prefix, name, &t.args, page);
             // The engine writes the text of a table anew.
@@ -715,13 +740,19 @@ pub(crate) fn steps(
         }
         Stmt::AlterTable(t) => {
             let given = t.name.name.as_str();
-            let Some((database, target)) = named(conn, Some(database), given) else {
+            let rtree = named(conn, Some(database), given);
+            let found = rtree.map(|(database, target)| {
+                let behind = ["_rowid", "_node", "_parent"].map(str::to_string);
+                (database, target.name, Vec::from(behind))
+            });
+            let found = found.or_else(|| crate::fts::named(conn, database, given));
+            let Some((database, name, behind)) = found else {
                 return error(format!("no such table: {given}"));
             };
             let AlterTableBody::RenameTo(new) = &t.body else {
                 return Ok(Vec::new());
             };
-            let (old, new) = (&target.name, new.as_str());
+            let (old, new) = (&name, new.as_str());
             // CREATE VIRTUAL TABLE name, and CREATE TABLE name of the others.
             let renamed = |from: &str, to: &str, at: usize| -> tc::Result<String> {
                 let mut sql = crate::pragmas::table_text(conn, &quoted(&database), from)?;
@@ -735,13 +766,22 @@ pub(crate) fn steps(
                     "UPDATE {schema} SET name=?1,tbl_name=?1,sql=?2 WHERE type='table' AND name=?3"
                 );
                 let (mut steps, mut gone, mut made) = (Vec::new(), Vec::new(), Vec::new());
-                for (of, at) in [("", 3), ("_rowid", 2), ("_node", 2), ("_parent", 2)] {
+                let behind = behind.iter().map(|of| (of.as_str(), 2));
+                for (of, at) in std::iter::once(("", 3)).chain(behind) {
                     let (from, to) = (format!("{old}{of}"), format!("{new}{of}"));
                     if crate::dialect::find(conn, Some(&database), &to).is_some() {
                         return Err(LimboError::SqlError("SQL logic error".to_string()));
                     }
                     let sql = renamed(&from, &to, at)?;
                     steps.push((row.clone(), vec![text(&to), text(&sql), text(&from)]));
+                    if of == "_segdir" {
+                        // Its PRIMARY KEY has an index, which has the name of the table.
+                        let of_key = |name: &str| text(&format!("sqlite_autoindex_{name}_1"));
+                        let row = format!(
+                            "UPDATE {schema} SET name=?1,tbl_name=?2 WHERE type='index' AND name=?3"
+                        );
+                        steps.push((row, vec![of_key(&to), text(&to), of_key(&from)]));
+                    }
                     gone.push(from);
                     made.push(to);
                 }
@@ -785,7 +825,8 @@ fn definition(sql: &[u8]) -> Option<&[u8]> {
     let all = tokens(sql);
     let using = all.iter().position(|t| t.is(sql, "using"))?;
     let name = all.get(using.checked_sub(1)?)?;
-    let end = all.iter().rfind(|t| t.is(sql, ")"))?.end;
+    // (A module without arguments has no brackets.)
+    let end = all.iter().rfind(|t| !t.is(sql, ";"))?.end;
     sql.get(name.start..end)
 }
 
@@ -800,10 +841,7 @@ pub(crate) fn has_steps(
 ) -> tc::Result<bool> {
     let find = |name: &str| crate::dialect::find(conn, Some(database), name).is_some();
     match stmt {
-        Stmt::CreateVirtualTable(t) if !find(t.tbl_name.name.as_str()) => {
-            rtree::columns(&t.args).map_err(LimboError::SqlError)?;
-            Ok(true)
-        }
+        Stmt::CreateVirtualTable(t) if !find(t.tbl_name.name.as_str()) => Ok(true),
         Stmt::CreateVirtualTable(t) if t.if_not_exists => Ok(false),
         Stmt::CreateVirtualTable(_) => {
             let sql = definition(sql).unwrap_or(sql);
@@ -1041,6 +1079,11 @@ pub(crate) fn refreshed(program: &mut ProgramBuilder, ctx: &CmdContext<'_>, name
         });
     };
     read(program, own, "table", &made, None);
+    // (The index of a PRIMARY KEY has the name of its table, and only `v_segdir` of FTS3 and 4 has one.)
+    let of_key = |name: &String| format!("sqlite_autoindex_{name}_1");
+    let keys = made.iter().filter(|name| name.ends_with("_segdir"));
+    let keys: Vec<String> = keys.map(of_key).collect();
+    read(program, own, "index", &keys, None);
     for view_name in &views {
         program.emit_insn(Insn::DropView {
             db: own,

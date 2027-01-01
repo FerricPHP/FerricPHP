@@ -63,6 +63,8 @@ pub(crate) struct Target {
     pub int: bool,
     /// Whether it has no nodes: see [`is_old`].
     pub is_old: bool,
+    /// It is a full-text table, which a trigger writes to in its own way.
+    pub fts: Option<Arc<crate::vtabs::VTabMeta>>,
 }
 
 thread_local! {
@@ -105,9 +107,9 @@ pub(crate) fn reads(func: &tc::function::FuncCtx) -> bool {
     matches!(&func.func, tc::Func::External(own) if own.name == "rtreecheck")
 }
 
-/// Whether an R*Tree table was seen.
+/// Whether an R*Tree or a full-text table was seen.
 pub(crate) fn any() -> bool {
-    LAST.load(Relaxed) > 0
+    LAST.load(Relaxed) > 0 || crate::fts::any()
 }
 
 /// The tables for the triggers of the database `of`.
@@ -121,6 +123,9 @@ fn writable(conn: &Arc<Connection>, of: usize) -> Writable {
                     for table in schema.tables(NamespaceId::ROOT) {
                         let name = table.legacy_name_ref().to_ascii_lowercase();
                         all.entry(name).or_insert_with(|| target(table));
+                    }
+                    for (name, target) in crate::fts::targets(schema) {
+                        all.insert(name, Some(target));
                     }
                 });
             }
@@ -194,9 +199,12 @@ impl LoadStep for Triggers {
         }
         let tables = load.schema().tables(NamespaceId::ROOT);
         let targets = tables.filter_map(|t| target(t));
-        let targets: HashMap<_, _> = targets.map(|t| (t.name.to_ascii_lowercase(), t)).collect();
+        let targets = targets.map(|t| (t.name.to_ascii_lowercase(), t));
+        let targets: HashMap<_, _> = targets.chain(crate::fts::targets(load.schema())).collect();
         // An older text may have been read for another schema.
-        let is_ours = |name: &str| name.ends_with("_rowid") || targets.contains_key(name);
+        let is_ours = |name: &str| {
+            name.ends_with("_rowid") || name.ends_with("_content") || targets.contains_key(name)
+        };
         for trigger in load.schema_mut()?.triggers_mut(NamespaceId::ROOT) {
             let mut written = trigger
                 .commands
@@ -309,6 +317,7 @@ fn target(table: &Table) -> Option<Target> {
         coords: own[1..].iter().filter(|c| !c.ty_str.is_empty()).count(),
         int: own.get(1)?.ty_str.eq_ignore_ascii_case("INT"),
         is_old: false,
+        fts: None,
     })
 }
 
@@ -422,10 +431,10 @@ struct Shadow {
 /// A statement of ours that stays prepared. The engine takes a connection for
 /// nested, which ends no transaction, as long as such a statement exists: this
 /// one only counts while [`nested`] runs it.
-struct Kept(Arc<Connection>, tc::Statement);
+pub(crate) struct Kept(Arc<Connection>, pub tc::Statement);
 
 impl Kept {
-    fn new(conn: &Arc<Connection>, sql: &str) -> tc::Result<Self> {
+    pub fn new(conn: &Arc<Connection>, sql: &str) -> tc::Result<Self> {
         let stmt = conn.prepare_internal(sql)?;
         conn.end_nested();
         Ok(Kept(Arc::clone(conn), stmt))
@@ -460,7 +469,7 @@ fn forget(gone: impl Fn(&Shadow) -> bool) {
 }
 
 /// Runs `f`, whose statements belong to the one that runs.
-fn nested<T>(conn: &Connection, f: impl FnOnce() -> T) -> T {
+pub(crate) fn nested<T>(conn: &Connection, f: impl FnOnce() -> T) -> T {
     conn.start_nested();
     let done = f();
     conn.end_nested();

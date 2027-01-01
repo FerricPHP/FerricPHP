@@ -122,12 +122,12 @@ rust-version = "1.88"
 # TEXT that isn't UTF-8, a schema that the next connection takes over, fewer
 # instructions for a write, a schema as SQLite writes it), all six crates of one commit.
 [patch.crates-io]
-turso_ast = { git = "https://github.com/FerricPHP/turso", rev = "9f320e5ab620de0c6dd3e4ad3b6d96abb485f50a" }
-turso_core = { git = "https://github.com/FerricPHP/turso", rev = "9f320e5ab620de0c6dd3e4ad3b6d96abb485f50a" }
-turso_ext = { git = "https://github.com/FerricPHP/turso", rev = "9f320e5ab620de0c6dd3e4ad3b6d96abb485f50a" }
-turso_macros = { git = "https://github.com/FerricPHP/turso", rev = "9f320e5ab620de0c6dd3e4ad3b6d96abb485f50a" }
-turso_parser = { git = "https://github.com/FerricPHP/turso", rev = "9f320e5ab620de0c6dd3e4ad3b6d96abb485f50a" }
-turso_sqlite = { git = "https://github.com/FerricPHP/turso", rev = "9f320e5ab620de0c6dd3e4ad3b6d96abb485f50a" }
+turso_ast = { git = "https://github.com/FerricPHP/turso", rev = "5044eb62f76647f9c577bf4619d31acd9059ece6" }
+turso_core = { git = "https://github.com/FerricPHP/turso", rev = "5044eb62f76647f9c577bf4619d31acd9059ece6" }
+turso_ext = { git = "https://github.com/FerricPHP/turso", rev = "5044eb62f76647f9c577bf4619d31acd9059ece6" }
+turso_macros = { git = "https://github.com/FerricPHP/turso", rev = "5044eb62f76647f9c577bf4619d31acd9059ece6" }
+turso_parser = { git = "https://github.com/FerricPHP/turso", rev = "5044eb62f76647f9c577bf4619d31acd9059ece6" }
+turso_sqlite = { git = "https://github.com/FerricPHP/turso", rev = "5044eb62f76647f9c577bf4619d31acd9059ece6" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

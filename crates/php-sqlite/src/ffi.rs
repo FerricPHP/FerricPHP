@@ -2795,8 +2795,10 @@ fn open_database(
     let made = {
         let _blind = (!read).then(Blind::new);
         open_engine(target, state.as_ref()).and_then(|db| {
-            let conn =
-                panics::call(|| db.connect(tc::ConnectOpts::new(tc::SessionRole::Superuser)));
+            let conn = panics::call(|| {
+                let options = tc::ConnectOpts::new(tc::SessionRole::Superuser);
+                db.connect_with_hooks(options, Arc::new(crate::fts::Hooks))
+            });
             Ok((conn.map_err(OpenError::of)?, db))
         })
     };
@@ -3362,6 +3364,7 @@ impl Connection {
     /// `sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, on, NULL)`.
     pub fn set_defensive(&self, on: bool) {
         self.defensive.set(on);
+        self.rules.defensive.set(on);
     }
 
     /// `OP_JournalMode` for the `journal_mode` pragma `p`: the mode it
@@ -3538,6 +3541,9 @@ impl Connection {
     /// [`Self::stepped`]; the statement can run `anew` as long as nobody has
     /// seen a row of it.
     fn stepped_on(&self, stmt: &mut tc::Statement, anew: bool) -> Result<bool, LimboError> {
+        if anew && crate::fts::any() && !stmt.get_program().is_readonly() {
+            self.index_old_tables();
+        }
         // A statement that begins has asked for the file ([`Self::take`]).
         for file in self.files.borrow().iter().filter(|_| !anew) {
             if let Err(why) = file.state.goes_on(file.hold.get()) {
@@ -4126,7 +4132,14 @@ impl Connection {
                 connected.insert(name.to_ascii_lowercase());
             }
         }
-        let _ = self.vtab_ddl_in(&stmt)?;
+        let db = self.vtab_ddl_in(&stmt)?;
+        if let Some(conn) = self.engine() {
+            if let Err(e) = crate::rtree_sql::has_steps(&conn, &stmt, sql, &db) {
+                let (code, message) = self.error_in(e, sql);
+                self.set_error(code, message);
+                return Some(Err(code));
+            }
+        }
         self.set_error(SQLITE_OK, None);
         Some(
             self.prepare_internal(compat::NOTHING)
@@ -4145,7 +4158,9 @@ impl Connection {
         };
         let name = match stmt {
             Stmt::CreateVirtualTable(t) => {
-                let ours = crate::rtree::is_module(t.module_name.as_str());
+                let module = t.module_name.as_str();
+                let ours = crate::rtree::is_module(module)
+                    || crate::vtabs::VTabEngine::from_module(module).is_some();
                 return ours.then(|| own(&t.tbl_name).unwrap_or("main".to_string()));
             }
             Stmt::DropTable { tbl_name, .. } => tbl_name,
@@ -4156,11 +4171,7 @@ impl Connection {
         if let Some((db, _)) = crate::rtree::named(&self.engine()?, db.as_deref(), name) {
             return Some(db);
         }
-        let drops = matches!(stmt, Stmt::DropTable { .. });
-        let _ = self
-            .rules
-            .vtab_meta(db.as_deref(), name)
-            .filter(|_| drops)?;
+        let _ = self.rules.vtab_meta(db.as_deref(), name)?;
         dialect::find(&self.engine()?, db.as_deref(), name).map(|o| o.database)
     }
 
@@ -4190,7 +4201,10 @@ impl Connection {
         let (schema, prefix) = compat::schema_of(Some(db));
         let row = format!("DELETE FROM {schema} WHERE type = 'table' AND lower(name) = lower(?)");
         let mut steps = vec![(row, vec![tc::Value::build_text(name.clone())])];
-        let drop = |s: &String| format!("DROP TABLE IF EXISTS {prefix}{}", compat::quoted(s));
+        // (`rtreeDestroy()` and `fts3DestroyMethod()`)
+        let is_rtree = self.rules.vtab_meta(Some(db), given).is_none();
+        let exists = if is_rtree { "" } else { "IF EXISTS " };
+        let drop = |s: &String| format!("DROP TABLE {exists}{prefix}{}", compat::quoted(s));
         steps.extend(shadows.iter().map(|s| (drop(s), Vec::new())));
         steps.push(crate::rtree_sql::refresh(&prefix, &[name], &[]));
         Ok(steps)
@@ -4264,8 +4278,12 @@ impl Connection {
             conn.set_changes(saved_changes);
             return Err(e);
         }
-        if matches!(stmt, Stmt::CreateVirtualTable(_)) {
-            // (In SQLite the last statement of that wrote the root node.)
+        let writes = |made: &tc::ast::CreateVirtualTable| {
+            let module = crate::vtabs::VTabEngine::from_module(made.module_name.as_str());
+            module.is_none_or(|module| module == crate::vtabs::VTabEngine::Fts5)
+        };
+        if matches!(&stmt, Stmt::CreateVirtualTable(made) if writes(made)) {
+            // (In SQLite the last statement of that wrote the root node, or a setting.)
             conn.set_changes(1);
             self.changed.set(None);
         } else {
@@ -4273,6 +4291,11 @@ impl Connection {
         }
         if let Stmt::DropTable { tbl_name, .. } = &stmt {
             self.rules.drop_table_meta(tbl_name.name.as_str());
+        }
+        if let Stmt::AlterTable(alter) = &stmt {
+            self.rules.drop_table_meta(alter.name.name.as_str());
+            crate::fts::closed(&conn);
+            crate::fts::hook(&conn, Some(&db));
         }
         let mut connected = self.rules.connected.borrow_mut();
         match &stmt {
@@ -4332,13 +4355,51 @@ impl Connection {
             SQLITE_ERROR => run(&nothing, true),
             _ => Err(e),
         })?;
+        // What the transaction has changed goes to the tables that have their names now.
+        crate::fts::sync(conn).map_err(failed)?;
         let steps = self.vtab_steps(stmt, sql, db).map_err(failed)?;
         let Some(((refresh, _), steps)) = steps.split_last() else {
             return Ok(());
         };
         steps.iter().try_for_each(|step| run(step, false))?;
         // (That one isn't nested: the engine asks our catalog only then.)
-        self.transaction(refresh)
+        self.transaction(refresh)?;
+        if let tc::ast::Stmt::CreateVirtualTable(made) = stmt {
+            let name = made.tbl_name.name.as_str();
+            crate::fts::begin(conn, db, name).map_err(failed)?;
+            crate::fts::hook(conn, Some(db));
+        }
+        Ok(())
+    }
+
+    /// Gives the full-text tables of older builds their index, before the first write.
+    fn index_old_tables(&self) {
+        thread_local! {
+            static RUNS: Cell<bool> = const { Cell::new(false) };
+        }
+        let Some(conn) = self.engine().filter(|conn| !conn.is_nested_stmt()) else {
+            return;
+        };
+        if RUNS.replace(true) {
+            return;
+        }
+        for (database, meta, args) in crate::fts::old(&conn) {
+            let alone = conn.get_auto_commit();
+            if alone && self.transaction("BEGIN IMMEDIATE").is_err() {
+                break;
+            }
+            let rowid = conn.last_insert_rowid();
+            conn.start_nested();
+            let made = crate::fts::create(&conn, &database, &meta, &args);
+            conn.end_nested();
+            conn.update_last_rowid(rowid);
+            crate::fts::hook(&conn, Some(&database));
+            if alone {
+                let end = if made.is_ok() { "COMMIT" } else { "ROLLBACK" };
+                let _ = self.transaction(end);
+            }
+        }
+        RUNS.set(false);
     }
 
     fn recursive_triggers_on(&self) -> bool {
@@ -4359,38 +4420,13 @@ impl Connection {
             != 0
     }
 
-    /// Creates or drops backing shadow tables for `fts3`, `fts4` and `fts5`
-    /// virtual tables right after `CREATE VIRTUAL TABLE` or `DROP TABLE`
-    /// succeeds.
+    /// Drops the tables behind `fts3`, `fts4` and `fts5` tables right after a
+    /// `DROP TABLE` that the engine ran.
     fn sync_vtab_shadow(&self, sql: &[u8]) {
         let Some(conn) = self.engine() else {
             return;
         };
-        if starts_with_keyword(sql, b"create") {
-            let text = String::from_utf8_lossy(sql);
-            // `IF NOT EXISTS` leaves a table there that may be one of `SQLite`'s.
-            let made = crate::vtabs::parse_create_vtab_sql(&text)
-                .filter(|(db, name, ..)| !self.rules.has_index_of_sqlite(db.as_deref(), name));
-            if let Some((db, name, module, args)) = made {
-                if let Some(meta) = crate::vtabs::VTabMeta::from_spec(&name, &module, &args, None) {
-                    let saved_changes = conn.changes();
-                    let create_sql = meta.create_backing_sql(db.as_deref());
-                    let alone = conn.get_auto_commit();
-                    if !alone || self.transaction("BEGIN IMMEDIATE").is_ok() {
-                        conn.start_nested();
-                        if let Ok(mut stmt) = conn.prepare_internal(&create_sql) {
-                            while matches!(step_blocking(&mut stmt), Ok(true)) {}
-                        }
-                        conn.end_nested();
-                        if alone {
-                            let _ = self.transaction("COMMIT");
-                        }
-                    }
-                    conn.set_changes(saved_changes);
-                    self.rules.register_vtab(meta);
-                }
-            }
-        } else if starts_with_keyword(sql, b"drop") {
+        if starts_with_keyword(sql, b"drop") {
             self.drop_orphans();
             let drops = self.rules.take_pending_vtab_drops();
             if drops.is_empty() {
@@ -5595,6 +5631,8 @@ impl Connection {
         let there = |f: &Opened| conn.get_pager_from_database_index(&f.db).is_ok();
         let (kept, gone): (Vec<_>, Vec<_>) = files.into_iter().partition(there);
         self.files.replace(kept);
+        self.rules.forget_vtabs();
+        crate::fts::closed(&conn);
         gone.into_iter().for_each(Self::close_file);
     }
 
@@ -5687,11 +5725,35 @@ impl Connection {
             // The engine has it for a broken constraint.
             code = SQLITE_ERROR;
         }
+        if let Some(rest) = text.strip_prefix("UNIQUE constraint failed: ") {
+            let table = rest.split_once("_content.").map(|(table, _)| table);
+            let is_behind = |name: &str| {
+                let is_named = String::from_utf8_lossy(sql).contains("_content");
+                !is_named && self.rules.vtab_meta(None, name).is_some()
+            };
+            if table.is_some_and(is_behind) {
+                text = "constraint failed".to_string();
+            }
+        }
         if text.starts_with("no such savepoint: ") {
             // The engine has the name in small letters.
             if let Some(name) = last_name(sql) {
                 text = format!("no such savepoint: {name}");
             }
+        }
+        // (The rewritten statement has a list of columns.)
+        let fills = self.rules.fills.take();
+        if let (Some((table, count)), Some((given, _))) = (fills, text.split_once(" values for ")) {
+            if given.parse::<usize>().is_ok() {
+                text =
+                    format!("table {table} has {count} columns but {given} values were supplied");
+            }
+        }
+        if let Some((table, rest)) = (text.strip_prefix("table "))
+            .and_then(|rest| rest.split_once("_content has "))
+            .filter(|(table, _)| self.rules.vtab_meta(None, table).is_some())
+        {
+            text = format!("table {table} has {rest}");
         }
         let sql = String::from_utf8_lossy(sql);
         // The engine refuses a trigger that writes to any virtual table.
@@ -5699,7 +5761,10 @@ impl Connection {
         let table = unsafe_use.and_then(|rest| rest.strip_suffix('"'));
         let table = table.filter(|name| self.rules.has_index_of_sqlite(None, name));
         if let Some(meta) = table.and_then(|name| self.rules.vtab_meta(None, name)) {
-            text = crate::vtabs::only_read(&meta);
+            let why = self.rules.why_only_read(None, &meta);
+            if let Some(why) = why {
+                text = crate::vtabs::only_read(&meta, &why);
+            }
         }
         if let Some(own) = messages::of_sqlite(&text, &sql, self.engine().as_ref()) {
             text = own;
@@ -5785,6 +5850,7 @@ impl Connection {
         }
         if let Some(conn) = self.conn.borrow_mut().take() {
             crate::rtree::closed(&conn);
+            crate::fts::closed(&conn);
             let alive = engine_tls_alive();
             let mut files = self.files.take();
             let named = files.iter().any(|f| f.id.is_some());
@@ -8028,7 +8094,11 @@ impl Connection {
                 return code;
             }
         }
+        // (It writes the tables behind the virtual ones too.)
+        let _indexes_too = crate::fts::Copies::begin();
+        let was_defensive = dest.rules.defensive.replace(false);
         let copied = backup_copy(self, &src_schema, dest, &dst_schema);
+        dest.rules.defensive.set(was_defensive);
         if alone {
             let _ = self.transaction("ROLLBACK");
             // Lets go of the file.

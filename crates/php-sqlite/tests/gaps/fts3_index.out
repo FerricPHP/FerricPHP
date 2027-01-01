@@ -1,0 +1,501 @@
+== fts3(a): true
+table | v | v | CREATE VIRTUAL TABLE v USING fts3(a)
+table | v_content | v_content | CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+table | v_segments | v_segments | CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+table | v_segdir | v_segdir | CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+index | sqlite_autoindex_v_segdir_1 | v_segdir | NULL
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: none
+  stat: none
+rows
+  segments: 
+  segdir: 1 4c0a3238570498f877bcfc2a541cb9e8
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: none
+  stat: none
+update
+  segments: 
+  segdir: 2 1fff073203602b7d4c7ada448274fb78
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: none
+  stat: none
+delete
+  segments: 
+  segdir: 3 455345e869c92b8360c7da88f2f4ce79
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: none
+  stat: none
+2 2
+check: sound 8
+== fts4(a, b): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+rows
+  segments: 
+  segdir: 1 4c0a3238570498f877bcfc2a541cb9e8
+  content: 10 59c049e371a0c8ee3ea65aeb9a3057d5
+  docsize: [1,"0000"] [2,"0100"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0400"] [9,"0B00"] [10,"0E00"] 
+  stat: [0,"0A3600DB02"] 
+update
+  segments: 
+  segdir: 2 1fff073203602b7d4c7ada448274fb78
+  content: 10 e3bcbde6b856d73f1f3291dca39de9d5
+  docsize: [1,"0000"] [2,"0200"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0400"] [9,"0B00"] [10,"0E00"] 
+  stat: [0,"0A3700E102"] 
+delete
+  segments: 
+  segdir: 3 455345e869c92b8360c7da88f2f4ce79
+  content: 8 9fdfd183e7cd7eb5b24b7d74862df906
+  docsize: [1,"0000"] [2,"0200"] [4,"0700"] [6,"0500"] [7,"0300"] [8,"0400"] [9,"0B00"] [10,"0E00"] 
+  stat: [0,"082E00C102"] 
+2 0
+check: sound 8
+== fts4(a, b, prefix='1,3', notindexed=b): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+rows
+  segments: 
+  segdir: 3 4bb2d45b42c45a78960c9f75bd07e027
+  content: 10 59c049e371a0c8ee3ea65aeb9a3057d5
+  docsize: [1,"0000"] [2,"0100"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0400"] [9,"0B00"] [10,"0E00"] 
+  stat: [0,"0A3600DB02"] 
+update
+  segments: 
+  segdir: 6 ce6f09bf60313abcecb6e91142d66c7c
+  content: 10 e3bcbde6b856d73f1f3291dca39de9d5
+  docsize: [1,"0000"] [2,"0200"] [3,"0300"] [4,"0700"] [5,"0600"] [6,"0500"] [7,"0300"] [8,"0400"] [9,"0B00"] [10,"0E00"] 
+  stat: [0,"0A3700E102"] 
+delete
+  segments: 
+  segdir: 9 e83edefb3761f26b2dfe73ed3340db6f
+  content: 8 9fdfd183e7cd7eb5b24b7d74862df906
+  docsize: [1,"0000"] [2,"0200"] [4,"0700"] [6,"0500"] [7,"0300"] [8,"0400"] [9,"0B00"] [10,"0E00"] 
+  stat: [0,"082E00C102"] 
+2 0
+check: sound 8
+== fts4(a, tokenize=porter): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+rows
+  segments: 
+  segdir: 1 4fec933e5c899417435c9c28c5c2da7c
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"07"] [5,"05"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A35DB02"] 
+update
+  segments: 
+  segdir: 2 836c2358374f2cd4a780fb022a3944eb
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"07"] [5,"05"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A36E102"] 
+delete
+  segments: 
+  segdir: 3 1c53e949cc49a13cab3cae4e0ac474c2
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"07"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"082EC102"] 
+2 0
+check: sound 8
+== fts3(a, tokenize porter): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: none
+  stat: none
+rows
+  segments: 
+  segdir: 1 4fec933e5c899417435c9c28c5c2da7c
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: none
+  stat: none
+update
+  segments: 
+  segdir: 2 836c2358374f2cd4a780fb022a3944eb
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: none
+  stat: none
+delete
+  segments: 
+  segdir: 3 1c53e949cc49a13cab3cae4e0ac474c2
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: none
+  stat: none
+2 2
+check: sound 8
+== fts4(a, tokenize=unicode61 "remove_diacritics=0" "tokenchars=-_"): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+rows
+  segments: 
+  segdir: 1 8947a08983116052a22dedb19a81c29f
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"08"] [5,"04"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A34DB02"] 
+update
+  segments: 
+  segdir: 2 2ac76d5753e0ff3d86579930a6022805
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"08"] [5,"04"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A35E102"] 
+delete
+  segments: 
+  segdir: 3 1fc6406ff33ac657a579e42872651d8d
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"08"] [6,"05"] [7,"03"] [8,"03"] [9,"0B"] [10,"0E"] 
+  stat: [0,"082EC102"] 
+2 0
+check: sound 8
+== fts4(a, tokenize=simple 'aeiou'): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+rows
+  segments: 
+  segdir: 1 4c0a3238570498f877bcfc2a541cb9e8
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A36DB02"] 
+update
+  segments: 
+  segdir: 2 1fff073203602b7d4c7ada448274fb78
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A37E102"] 
+delete
+  segments: 
+  segdir: 3 455345e869c92b8360c7da88f2f4ce79
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"07"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"082EC102"] 
+2 0
+check: sound 8
+== fts4(a, order=desc): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+rows
+  segments: 
+  segdir: 1 ae7c1e0eccdd454d72cd376c2d30f447
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A36DB02"] 
+update
+  segments: 
+  segdir: 2 17072a1d9f04b83fe3971837aeee217b
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A37E102"] 
+delete
+  segments: 
+  segdir: 3 2ed81185b154f2798e75c087a2b718a8
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"07"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"082EC102"] 
+2 0
+check: sound 8
+== fts4(a, matchinfo=fts3): true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: none
+  stat: 
+rows
+  segments: 
+  segdir: 1 4c0a3238570498f877bcfc2a541cb9e8
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: none
+  stat: [0,"0A36DB02"] 
+update
+  segments: 
+  segdir: 2 1fff073203602b7d4c7ada448274fb78
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: none
+  stat: [0,"0A37E102"] 
+delete
+  segments: 
+  segdir: 3 455345e869c92b8360c7da88f2f4ce79
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: none
+  stat: [0,"082EC102"] 
+2 0
+check: sound 8
+== fts4: true
+empty
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+rows
+  segments: 
+  segdir: 1 4c0a3238570498f877bcfc2a541cb9e8
+  content: 10 d5d1c3df4911eda560f6f4fbb71f9988
+  docsize: [1,"00"] [2,"01"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A36DB02"] 
+update
+  segments: 
+  segdir: 2 1fff073203602b7d4c7ada448274fb78
+  content: 10 e5b9cd291bf1b7f1bdf7b9605ff63801
+  docsize: [1,"00"] [2,"02"] [3,"03"] [4,"07"] [5,"06"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"0A37E102"] 
+delete
+  segments: 
+  segdir: 3 455345e869c92b8360c7da88f2f4ce79
+  content: 8 fb459e8d872711eb86eafd89ebaca52a
+  docsize: [1,"00"] [2,"02"] [4,"07"] [6,"05"] [7,"03"] [8,"04"] [9,"0B"] [10,"0E"] 
+  stat: [0,"082EC102"] 
+2 0
+check: sound 8
+rolled back
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: 
+savepoint: sound 3
+false constraint failed 0
+INSERT INTO v(rowid, a) VALUES(2, 'again'): sound 3
+false in a transaction: sound 4
+true not an error 1
+INSERT OR REPLACE INTO v(rowid, a) VALUES(2, 'again'): sound 4
+true in a transaction: sound 5
+true not an error 0
+INSERT OR IGNORE INTO v(rowid, a) VALUES(2, 'never'): sound 5
+true in a transaction: sound 6
+false constraint failed 0
+INSERT INTO v(rowid, a) VALUES(7, 'seven'), (2, 'no'), (8, 'eight'): sound 6
+false in a transaction: sound 7
+true not an error 1
+UPDATE v SET rowid = 9 WHERE rowid = 1: sound 7
+true in a transaction: sound 8
+true not an error 1
+UPDATE OR REPLACE v SET rowid = 9 WHERE rowid = 2: sound 8
+true in a transaction: sound 9
+true not an error 9
+UPDATE v SET a = a || ' more': sound 9
+true in a transaction: sound 10
+true not an error 2
+REPLACE INTO v(rowid, a, b) VALUES(9, NULL, 12.5), (9, x'61', 3): sound 10
+true in a transaction: sound 11
+true not an error 9
+DELETE FROM v WHERE a MATCH 'more': sound 2
+true in a transaction: sound 3
+trigger: sound 5
+trigger: sound 2
+and another
+40 rows, 512
+  segments: 4 b4f927c8c70902fb25b7f1a92226ccaa
+  segdir: 10 a71ee72dd16beba8795d9d5d2f1c0623
+  content: 40 0cef951a96e204ea5e4eac108b3e3c59
+  docsize: none
+  stat: none
+many: sound 3040
+more: sound 3040
+more
+  segments: 100 dcf73fdc9a66432370a125d4b8c2381e
+  segdir: 16 3cd561d40eeacf05821e6cda1c57914f
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: none
+  stat: none
+true 1 0
+optimized: sound 3040
+optimized
+  segments: 99 b201297267c6f9692f26b04fb8c3e5e9
+  segdir: 1 54a77f79cec8eac78d34c796835d0504
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: none
+  stat: none
+rebuilt
+  segments: 99 1ff6149d1bf2a523df6b09fedf6bf6bc
+  segdir: 1 d033c11f4b50100d7c8e5ad194f95166
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: none
+  stat: none
+no rows: sound 0
+no rows
+  segments: 
+  segdir: 
+  content: 
+  docsize: none
+  stat: none
+40 rows, 4096
+  segments: 
+  segdir: 10 2f5b04753208e256863d33c7ee805b6d
+  content: 40 0cef951a96e204ea5e4eac108b3e3c59
+  docsize: none
+  stat: none
+many: sound 3040
+more: sound 3040
+more
+  segments: 16 8b59f2ab41dd01d3ce8a7618db3a2941
+  segdir: 16 8ed7dcbee2f56c404774d7b1d171a5b6
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: none
+  stat: none
+true 1 0
+optimized: sound 3040
+optimized
+  segments: 16 37dc1d91e289edd994887ff483b4df51
+  segdir: [1,0,32,47,"47 64033","012004313339300103373936000432313934010335393001023939000234380003363639000338353800016100016700026D6F00016F01016E000174000177"] 
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: none
+  stat: none
+rebuilt
+  segments: 16 2c73f563599bf2c128b6c02ffcb4d829
+  segdir: [0,0,1,16,"16 64033","010104313339300103373936000432313934010335393001023939000234380003363639000338353800016100016700026D6F00016F01016E000174000177"] 
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: none
+  stat: none
+no rows: sound 0
+no rows
+  segments: 
+  segdir: 
+  content: 
+  docsize: none
+  stat: none
+40 rows, 512
+  segments: 4 b4f927c8c70902fb25b7f1a92226ccaa
+  segdir: 10 a71ee72dd16beba8795d9d5d2f1c0623
+  content: 40 0cef951a96e204ea5e4eac108b3e3c59
+  docsize: [1,"05"] [2,"06"] [3,"07"] [4,"08"] [5,"09"] [6,"0A"] [7,"0B"] [8,"0C"] [9,"0D"] [10,"0E"] [11,"0F"] [12,"10"] [13,"11"] [14,"12"] [15,"13"] [16,"14"] [17,"15"] [18,"16"] [19,"17"] [20,"18"] [21,"19"] [22,"1A"] [23,"1B"] [24,"1C"] [25,"1D"] [26,"1E"] [27,"1F"] [28,"20"] [29,"21"] [30,"22"] [31,"23"] [32,"24"] [33,"25"] [34,"26"] [35,"27"] [36,"28"] [37,"29"] [38,"2A"] [39,"2B"] [40,"2C"] 
+  stat: [0,"28D407E630"] 
+many: sound 3040
+more: sound 3040
+more
+  segments: 100 dcf73fdc9a66432370a125d4b8c2381e
+  segdir: 16 3cd561d40eeacf05821e6cda1c57914f
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: 3040 86268522ac43105015180c7785be303e
+  stat: [0,"E0179C7CFDF504"] 
+true 1 0
+optimized: sound 3040
+optimized
+  segments: 99 b201297267c6f9692f26b04fb8c3e5e9
+  segdir: 1 54a77f79cec8eac78d34c796835d0504
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: 3040 86268522ac43105015180c7785be303e
+  stat: [0,"E0179C7CFDF504"] 
+rebuilt
+  segments: 99 1ff6149d1bf2a523df6b09fedf6bf6bc
+  segdir: 1 d033c11f4b50100d7c8e5ad194f95166
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: 3040 86268522ac43105015180c7785be303e
+  stat: [0,"E0179C7CFDF504"] 
+no rows: sound 0
+no rows
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: [0,"000000"] 
+40 rows, 4096
+  segments: 
+  segdir: 10 2f5b04753208e256863d33c7ee805b6d
+  content: 40 0cef951a96e204ea5e4eac108b3e3c59
+  docsize: [1,"05"] [2,"06"] [3,"07"] [4,"08"] [5,"09"] [6,"0A"] [7,"0B"] [8,"0C"] [9,"0D"] [10,"0E"] [11,"0F"] [12,"10"] [13,"11"] [14,"12"] [15,"13"] [16,"14"] [17,"15"] [18,"16"] [19,"17"] [20,"18"] [21,"19"] [22,"1A"] [23,"1B"] [24,"1C"] [25,"1D"] [26,"1E"] [27,"1F"] [28,"20"] [29,"21"] [30,"22"] [31,"23"] [32,"24"] [33,"25"] [34,"26"] [35,"27"] [36,"28"] [37,"29"] [38,"2A"] [39,"2B"] [40,"2C"] 
+  stat: [0,"28D407E630"] 
+many: sound 3040
+more: sound 3040
+more
+  segments: 16 8b59f2ab41dd01d3ce8a7618db3a2941
+  segdir: 16 8ed7dcbee2f56c404774d7b1d171a5b6
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: 3040 86268522ac43105015180c7785be303e
+  stat: [0,"E0179C7CFDF504"] 
+true 1 0
+optimized: sound 3040
+optimized
+  segments: 16 37dc1d91e289edd994887ff483b4df51
+  segdir: [1,0,32,47,"47 64033","012004313339300103373936000432313934010335393001023939000234380003363639000338353800016100016700026D6F00016F01016E000174000177"] 
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: 3040 86268522ac43105015180c7785be303e
+  stat: [0,"E0179C7CFDF504"] 
+rebuilt
+  segments: 16 2c73f563599bf2c128b6c02ffcb4d829
+  segdir: [0,0,1,16,"16 64033","010104313339300103373936000432313934010335393001023939000234380003363639000338353800016100016700026D6F00016F01016E000174000177"] 
+  content: 3040 a05290cbfc90e3687e6de61aaa237bb8
+  docsize: 3040 86268522ac43105015180c7785be303e
+  stat: [0,"E0179C7CFDF504"] 
+no rows: sound 0
+no rows
+  segments: 
+  segdir: 
+  content: 
+  docsize: 
+  stat: [0,"000000"] 
+'nix': false SQL logic error
+'nix'
+  segments: 
+  segdir: [0,0,0,0,"0 7","00017803010200"] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  stat: [0,"010101"] 
+'flush': true not an error
+'flush'
+  segments: 
+  segdir: [0,0,0,0,"0 7","00017803010200"] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  stat: [0,"010101"] 
+'merge=10,2': false table v has no column named rank
+'merge=10,2'
+  segments: 
+  segdir: [0,0,0,0,"0 7","00017803010200"] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  stat: [0,"010101"] 
+'merge=10,1': false table v has no column named rank
+'merge=10,1'
+  segments: 
+  segdir: [0,0,0,0,"0 7","00017803010200"] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  stat: [0,"010101"] 
+'automerge=4': true not an error
+'automerge=4'
+  segments: 
+  segdir: [0,0,0,0,"0 7","00017803010200"] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  stat: [0,"010101"] [2,"34"] 
+'optimize': true not an error
+'optimize'
+  segments: 
+  segdir: [0,0,0,0,"0 7","00017803010200"] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  stat: [0,"010101"] 
+'integrity-check': true not an error
+'integrity-check'
+  segments: 
+  segdir: [0,0,0,0,"0 7","00017803010200"] 
+  content: [1,"x"] 
+  docsize: [1,"01"] 
+  stat: [0,"010101"] 

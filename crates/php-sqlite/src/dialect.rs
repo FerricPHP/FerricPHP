@@ -13,7 +13,7 @@
 use crate::collations;
 use crate::compat::quoted;
 use crate::ffi::{call_function, step_blocking, CollationFunction, Overloads};
-use crate::{pragmas, rawtext, rewrite, texts, views, vtabs};
+use crate::{fts, pragmas, rawtext, rewrite, texts, views, vtabs};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -119,7 +119,7 @@ pub(crate) struct Rules {
     pub returned: RefCell<Vec<Vec<tc::Value>>>,
     pub returned_count: Cell<usize>,
     /// Cached metadata for FTS3/FTS4/FTS5 and R*Tree virtual tables (by lowercase name).
-    vtabs: RefCell<HashMap<String, vtabs::VTabMeta>>,
+    vtabs: RefCell<HashMap<(String, String), vtabs::VTabMeta>>,
     /// The virtual tables a statement was about before (by lowercase name),
     /// which `SQLite` has connected (`sqlite3VtabCallConnect()`).
     pub connected: RefCell<HashSet<String>>,
@@ -133,6 +133,10 @@ pub(crate) struct Rules {
     encoding: Cell<rawtext::DbEncoding>,
     /// Whether this connection counts in [`OTHER_LIKE`].
     other_like: Cell<bool>,
+    /// `SQLITE_DBCONFIG_DEFENSIVE`: the tables behind a virtual table can't be written to.
+    pub defensive: Cell<bool>,
+    /// The full-text table of an INSERT without a list of columns, and how many it has.
+    pub fills: RefCell<Option<(String, usize)>>,
     /// Whether a database was attached.
     pub attached: Cell<bool>,
     /// Names of attached databases that aren't plain words, and the plain
@@ -237,14 +241,13 @@ impl Rules {
     }
 
     pub fn drop_table_meta(&self, table: &str) {
-        let key = table.to_ascii_lowercase();
-        self.vtabs.borrow_mut().remove(&key);
+        let mut all = self.vtabs.borrow_mut();
+        all.retain(|_, meta| !meta.name.eq_ignore_ascii_case(table));
     }
 
-    pub fn register_vtab(&self, meta: vtabs::VTabMeta) {
-        self.vtabs
-            .borrow_mut()
-            .insert(meta.name.to_ascii_lowercase(), meta);
+    /// Forgets what is known of virtual tables, when other databases have the names.
+    pub fn forget_vtabs(&self) {
+        self.vtabs.borrow_mut().clear();
     }
 
     pub fn note_vtab_drop(&self, db: Option<&str>, table: &str) {
@@ -261,7 +264,9 @@ impl Rules {
 
     /// Whether [`Self::vtab_meta`] was asked for `name` before.
     pub fn has_vtab_meta(&self, name: &str) -> bool {
-        self.vtabs.borrow().contains_key(&name.to_ascii_lowercase())
+        let all = self.vtabs.borrow();
+        all.values()
+            .any(|meta| meta.name.eq_ignore_ascii_case(name))
     }
 
     /// Looks up FTS3/FTS4/FTS5 virtual table metadata, lazily
@@ -269,7 +274,11 @@ impl Rules {
     /// earlier connection.
     pub fn vtab_meta(&self, database: Option<&str>, name: &str) -> Option<vtabs::VTabMeta> {
         let key = name.to_ascii_lowercase();
-        if let Some(meta) = self.vtabs.borrow().get(&key).cloned() {
+        let place = (
+            database.unwrap_or_default().to_ascii_lowercase(),
+            key.clone(),
+        );
+        if let Some(meta) = self.vtabs.borrow().get(&place).cloned() {
             return Some(meta);
         }
         if key.starts_with("pragma_")
@@ -346,11 +355,26 @@ impl Rules {
                 .get_btree_table(NamespaceId::ROOT, &backing_name)
                 .map(|t| column_names(t.columns()))
         });
-        let mut meta = vtabs::VTabMeta::from_spec(&tbl, &module, &args, existing_cols)?;
-        meta.foreign_content = vtabs::has_content_option(engine, &args)
-            && self.has_index_of_sqlite(Some(&db_name), &tbl);
-        self.vtabs.borrow_mut().insert(key, meta.clone());
+        let other = conn.with_schema(db_id, |schema| {
+            fts::with_other_texts(schema, &tbl, engine, &args)
+        });
+        let meta =
+            other.unwrap_or_else(|| vtabs::VTabMeta::from_spec(&tbl, engine, &args, existing_cols));
+        self.vtabs.borrow_mut().insert(place, meta.clone());
         Some(meta)
+    }
+
+    /// The database of the table `name` of a statement that doesn't say it.
+    pub fn database_of(&self, name: &str) -> Option<String> {
+        let conn = self.connection()?;
+        find(&conn, None, name).map(|found| found.database)
+    }
+
+    /// The number of the database of the table `name`.
+    pub fn database_id_of(&self, database: Option<&str>, name: &str) -> Option<usize> {
+        let conn = self.connection()?;
+        let database = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
+        find(&conn, database.as_deref(), name).map(|found| found.id)
     }
 
     /// Whether the virtual table `name` has an index of `SQLite`: ours have only
@@ -382,6 +406,18 @@ impl Rules {
             })
         });
         found == Some(true)
+    }
+
+    /// Why the index of a table that has one can't be written: see [`fts::why_only_read`].
+    pub fn why_only_read(&self, database: Option<&str>, meta: &vtabs::VTabMeta) -> Option<String> {
+        let conn = self.conn.borrow().upgrade()?;
+        let database = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
+        find_all(&conn, database.as_deref(), |id, _| {
+            let is_here = conn.with_schema(id, |schema| {
+                schema.get_table(NamespaceId::ROOT, &meta.name).is_some()
+            });
+            is_here.then(|| fts::why_only_read(&conn, id, meta))
+        })?
     }
 
     /// Candidate primary-key and unique-index column lists of `table`.
@@ -834,6 +870,19 @@ impl Dialect for PhpDialect {
         Ok(read)
     }
 
+    fn compile_trigger_body(
+        &self,
+        trigger: &tc::schema::Trigger,
+        builder: &mut tc::trigger_body::TriggerBodyBuilder<'_>,
+    ) -> tc::Result<()> {
+        if fts::any() {
+            if let Some(trigger) = fts::with_database(trigger, builder.table_database_id()) {
+                return self.0.compile_trigger_body(&trigger, builder);
+            }
+        }
+        self.0.compile_trigger_body(trigger, builder)
+    }
+
     fn facts(&self) -> &DialectFacts {
         const FACTS: DialectFacts = DialectFacts {
             schema: SchemaFacts {
@@ -927,6 +976,11 @@ impl Dialect for PhpDialect {
         }
         if name.eq_ignore_ascii_case(vtabs::WRONG_ARGS) && arg_count == 1 {
             return Ok(Some(own(vtabs::WRONG_ARGS)));
+        }
+        for known in [fts::NOTE, fts::COMMAND, fts::ROW] {
+            if name.eq_ignore_ascii_case(known) {
+                return Ok(Some(own(known)));
+            }
         }
         if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
             return Ok(Some(own("__ferric_fts_bm25")));
@@ -1101,6 +1155,12 @@ fn call(conn: &tc::Connection, name: &str, args: &[tc::Value]) -> tc::Result<tc:
     if name.contains("rtree") {
         let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.connection());
         if let Some(done) = own.and_then(|conn| crate::rtree::call(&conn, name, args)) {
+            return done;
+        }
+    }
+    if name == fts::NOTE || name == fts::COMMAND || name == fts::ROW {
+        let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.connection());
+        if let Some(done) = own.and_then(|conn| fts::call(&conn, name, args)) {
             return done;
         }
     }

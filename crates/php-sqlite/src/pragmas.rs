@@ -685,7 +685,8 @@ fn rows(
         return Ok(Vec::new());
     };
     let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let database = compat::quoted(&database);
+    let plain = database;
+    let database = compat::quoted(&plain);
     let mut rows = query(
         conn,
         &format!("PRAGMA {database}.{}({})", pragma.name, literal(arg)),
@@ -769,6 +770,30 @@ fn rows(
         }
         "table_info" | "table_xinfo" => {
             rows.retain(|r| text(r.get(1)) != crate::rtree::MARK);
+            let meta = rules
+                .as_ref()
+                .filter(|_| view.is_none())
+                .and_then(|rules| rules.vtab_meta(Some(&plain), &table));
+            if let Some(meta) = meta {
+                let is_all = pragma.name == "table_xinfo";
+                let hidden = meta.hidden_columns().into_iter().filter(|_| is_all);
+                let shown = meta.columns.iter().map(|name| (name.clone(), 0));
+                let all = shown.chain(hidden.map(|name| (name, 1))).enumerate();
+                let row = |(at, (name, is_hidden)): (usize, (String, i64))| {
+                    let number = Value::from_i64;
+                    let mut row = vec![
+                        number(i64::try_from(at).unwrap_or(0)),
+                        Value::build_text(name),
+                        Value::build_text(String::new()),
+                        number(0),
+                        Value::Null,
+                        number(0),
+                    ];
+                    row.extend(is_all.then(|| number(is_hidden)));
+                    row
+                };
+                return Ok(all.map(row).collect());
+            }
             if let Some(view) = view {
                 for (row, declared) in rows.iter_mut().zip(declared(conn, &view)) {
                     if let (Some(kind), Some(cell)) = (declared, row.get_mut(2)) {

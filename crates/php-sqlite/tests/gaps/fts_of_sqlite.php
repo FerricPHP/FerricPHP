@@ -1,7 +1,6 @@
 <?php
-// Full-text tables that SQLite made: their index is in shadow tables that ours
-// don't have, and a write that leaves them alone damages it. Each write is
-// refused with nothing changed; reading, DROP and our own tables work.
+// Full-text tables that SQLite made: a write changes their index too, which is
+// in the tables behind them, and SQLite finds nothing wrong after it.
 // The file was made by php8.5:
 //   PRAGMA page_size = 512;
 //   CREATE TABLE t(k INTEGER PRIMARY KEY, a);
@@ -63,9 +62,11 @@ foreach (['rebuild', 'optimize', 'integrity-check'] as $command) {
 }
 ask($db, "INSERT INTO five(five, rank) VALUES('merge', 16)");
 ask($db, "WITH n(x) AS (SELECT 'new note') INSERT INTO main.five(a) SELECT x FROM n RETURNING a");
-ask($db, "INSERT INTO of_t(rowid, a) VALUES(3, 'new note')");
-ask($db, "INSERT INTO own(rowid, a) VALUES(3, 'new note')");
+ask($db, "INSERT INTO of_t(rowid, a) VALUES(3, 'third note')");
+ask($db, "INSERT INTO own_content VALUES(3, 'new note')");
+ask($db, "INSERT INTO own(own) VALUES('rebuild')");
 ask($db, 'ALTER TABLE five RENAME TO six');
+ask($db, 'ALTER TABLE six RENAME TO five');
 ask($db, 'CREATE VIRTUAL TABLE IF NOT EXISTS four USING fts4(a, b, tokenize=porter)');
 ask($db, "CREATE VIRTUAL TABLE IF NOT EXISTS of_t USING fts5(a, content='t', content_rowid='k')");
 ask($db, 'SELECT rowid, a, b FROM four');
@@ -76,6 +77,7 @@ ask($db, 'BEGIN');
 ask($db, "INSERT INTO t VALUES(3, 'third note')");
 ask($db, "INSERT INTO five(a) VALUES('third note')");
 ask($db, 'ALTER TABLE five RENAME TO six');
+ask($db, 'ALTER TABLE six RENAME TO five');
 ask($db, 'COMMIT');
 ask($db, 'SELECT k FROM t');
 sqlite_says($file, 'three', 'four', 'five');
@@ -90,13 +92,14 @@ ask($db, 'DELETE FROM t WHERE k = 1');
 ask($db, "UPDATE v SET a = 'new note' WHERE k = 1");
 $db->exec('DROP TRIGGER added; DROP TRIGGER gone; DROP TRIGGER other; DROP VIEW v; DELETE FROM t WHERE k = 3');
 ask($db, 'SELECT k, a FROM t');
+ask($db, "INSERT INTO of_t(of_t) VALUES('rebuild')");
 sqlite_says($file, 'three', 'four', 'five', 'of_t');
 
 echo "-- one of ours, and one of SQLite's in its place\n";
 $ours = $argv[1] . '/ours.db';
 $own = new SQLite3($ours);
 $own->enableExceptions(true);
-$own->exec('PRAGMA page_size = 512; CREATE VIRTUAL TABLE five USING fts5(a, b); CREATE TABLE five_data(five, note)');
+$own->exec('PRAGMA page_size = 512; CREATE VIRTUAL TABLE five USING fts5(a, b); CREATE TABLE five_note(five, note)');
 $own->close();
 copy($made, $file2 = $argv[1] . '/theirs.db');
 $own = new SQLite3(':memory:');

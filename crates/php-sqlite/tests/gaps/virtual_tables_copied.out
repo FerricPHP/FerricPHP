@@ -1,0 +1,61 @@
+bool(true)
+backup(): ok ok
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  INSERT INTO v(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM v WHERE rowid = 2: not an error
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  INSERT INTO w(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM w WHERE rowid = 2: not an error
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO x(x) VALUES('integrity-check'): not an error
+  INSERT INTO x(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM x WHERE rowid = 2: not an error
+  INSERT INTO x(x) VALUES('integrity-check'): not an error
+VACUUM INTO: ok ok
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  INSERT INTO v(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM v WHERE rowid = 2: not an error
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  INSERT INTO w(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM w WHERE rowid = 2: not an error
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO x(x) VALUES('integrity-check'): not an error
+  INSERT INTO x(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM x WHERE rowid = 2: not an error
+  INSERT INTO x(x) VALUES('integrity-check'): not an error
+VACUUM: ok ok
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  INSERT INTO v(rowid, a) VALUES(9, 'one nine'): constraint failed
+  DELETE FROM v WHERE rowid = 2: not an error
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  INSERT INTO w(rowid, a) VALUES(9, 'one nine'): constraint failed
+  DELETE FROM w WHERE rowid = 2: not an error
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO x(x) VALUES('integrity-check'): not an error
+  INSERT INTO x(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM x WHERE rowid = 2: not an error
+  INSERT INTO x(x) VALUES('integrity-check'): not an error
+the first one: ok ok
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  INSERT INTO v(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM v WHERE rowid = 2: not an error
+  INSERT INTO v(v) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  INSERT INTO w(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM w WHERE rowid = 2: not an error
+  INSERT INTO w(w) VALUES('integrity-check'): not an error
+  1,9
+  INSERT INTO x(x) VALUES('integrity-check'): not an error
+  INSERT INTO x(rowid, a) VALUES(9, 'one nine'): not an error
+  DELETE FROM x WHERE rowid = 2: not an error
+  INSERT INTO x(x) VALUES('integrity-check'): not an error

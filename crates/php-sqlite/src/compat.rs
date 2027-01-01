@@ -281,9 +281,13 @@ impl VirtualTableModule for SupportedVTabModule {
         let raw_args: Vec<String> = (0..args.len())
             .map(|i| text(args, i).trim().to_string())
             .collect();
-        let meta = crate::vtabs::VTabMeta::from_spec("x", self.0, &raw_args, None)
+        let module = crate::vtabs::VTabEngine::from_module(self.0)
             .ok_or_else(|| LimboError::SqlError(no_such_module(self.0)))?;
-        let columns: Vec<String> = meta.columns.iter().map(|n| quoted(n)).collect();
+        let meta = crate::vtabs::VTabMeta::from_spec("x", module, &raw_args, None);
+        // (One that has the columns of another table can't know them here.)
+        let other = meta.columns.is_empty().then(|| quoted("content"));
+        let own = meta.columns.iter().map(|n| quoted(n));
+        let columns: Vec<String> = own.chain(other).collect();
         Ok(format!("CREATE TABLE x({})", columns.join(", ")))
     }
 

@@ -1,94 +1,56 @@
 INSERT INTO three(a) VALUES('new note')
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO three(rowid, a) SELECT k + 10, a FROM t
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 REPLACE INTO three(rowid, a) VALUES(1, 'new note')
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE three SET a = 'new note' WHERE rowid = 1
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM three WHERE three MATCH 'first'
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM three
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 SELECT a FROM three WHERE three MATCH 'first'
-  ["first note"]
 INSERT INTO four(a) VALUES('new note')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO four(rowid, a) SELECT k + 10, a FROM t
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 REPLACE INTO four(rowid, a) VALUES(1, 'new note')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE four SET a = 'new note' WHERE rowid = 1
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM four WHERE four MATCH 'first'
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM four
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 SELECT a FROM four WHERE four MATCH 'first'
-  ["first note"]
 INSERT INTO five(a) VALUES('new note')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO five(rowid, a) SELECT k + 10, a FROM t
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 REPLACE INTO five(rowid, a) VALUES(1, 'new note')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE five SET a = 'new note' WHERE rowid = 1
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM five WHERE five MATCH 'first'
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM five
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 SELECT a FROM five WHERE five MATCH 'first'
-  ["first note"]
 INSERT INTO "a ""name"""("a b") VALUES('new note')
-  Unable to prepare statement: table a "name": it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO "a ""name"""(rowid, "a b") SELECT k + 10, a FROM t
-  Unable to prepare statement: table a "name": it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 REPLACE INTO "a ""name"""(rowid, "a b") VALUES(1, 'new note')
-  Unable to prepare statement: table a "name": it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE "a ""name""" SET "a b" = 'new note' WHERE rowid = 1
-  Unable to prepare statement: table a "name": it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM "a ""name""" WHERE "a ""name""" MATCH 'first'
-  Unable to prepare statement: table a "name": it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM "a ""name"""
-  Unable to prepare statement: table a "name": it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 SELECT "a b" FROM "a ""name""" WHERE "a ""name""" MATCH 'first'
-  ["first note"]
 INSERT INTO four(four) VALUES('rebuild')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO five(five) VALUES('rebuild')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO four(four) VALUES('optimize')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO five(five) VALUES('optimize')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO four(four) VALUES('integrity-check')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO five(five) VALUES('integrity-check')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO five(five, rank) VALUES('merge', 16)
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 WITH n(x) AS (SELECT 'new note') INSERT INTO main.five(a) SELECT x FROM n RETURNING a
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
-INSERT INTO of_t(rowid, a) VALUES(3, 'new note')
-  Unable to prepare statement: table of_t: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
-INSERT INTO own(rowid, a) VALUES(3, 'new note')
-  Unable to prepare statement: table own: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
+  ["new note"]
+INSERT INTO of_t(rowid, a) VALUES(3, 'third note')
+INSERT INTO own_content VALUES(3, 'new note')
+  Unable to prepare statement: table own_content may not be modified
+INSERT INTO own(own) VALUES('rebuild')
 ALTER TABLE five RENAME TO six
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
+ALTER TABLE six RENAME TO five
 CREATE VIRTUAL TABLE IF NOT EXISTS four USING fts4(a, b, tokenize=porter)
 CREATE VIRTUAL TABLE IF NOT EXISTS of_t USING fts5(a, content='t', content_rowid='k')
 SELECT rowid, a, b FROM four
-  [1,"first note","x"]
-  [2,"other note","x"]
-the file is as it was
+THE FILE IS CHANGED
 -- in a transaction, which goes on
 BEGIN
 INSERT INTO t VALUES(3, 'third note')
 INSERT INTO five(a) VALUES('third note')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 ALTER TABLE five RENAME TO six
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
+ALTER TABLE six RENAME TO five
 COMMIT
 SELECT k FROM t
   [1]
@@ -96,40 +58,33 @@ SELECT k FROM t
   [3]
 -- by a trigger
 INSERT INTO t VALUES(4, 'fourth note')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM t WHERE k = 1
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE v SET a = 'new note' WHERE k = 1
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 SELECT k, a FROM t
-  [1,"first note"]
   [2,"other note"]
+  [4,"fourth note"]
+INSERT INTO of_t(of_t) VALUES('rebuild')
 -- one of ours, and one of SQLite's in its place
 UPDATE o.five SET b = 'y' WHERE a MATCH 'note'
 SELECT * FROM o.five
   ["a note","y"]
-Unable to execute statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
+written
 INSERT INTO five VALUES('ours', 'z')
 INSERT INTO o.five(a) VALUES('new note')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO four(a) VALUES('new note')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM o.five
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 SELECT * FROM main.five
   ["ours","z"]
-the file is as it was
+THE FILE IS CHANGED
 -- VACUUM and DROP
 VACUUM
 INSERT INTO four(a) VALUES('new note')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 BEGIN
 DROP TABLE five
 SELECT count(*) FROM sqlite_schema WHERE name LIKE 'five%'
   [0]
 ROLLBACK
 SELECT a FROM five WHERE five MATCH 'first'
-  ["first note"]
 SAVEPOINT s
 DROP TABLE five
 SELECT count(*) FROM sqlite_schema WHERE name LIKE 'five%'
@@ -137,7 +92,6 @@ SELECT count(*) FROM sqlite_schema WHERE name LIKE 'five%'
 ROLLBACK TO s
 RELEASE s
 SELECT a FROM five WHERE five MATCH 'first'
-  ["first note"]
 DROP TABLE three
 DROP TABLE five
 DROP TABLE "a ""name"""
@@ -160,43 +114,27 @@ SELECT name FROM sqlite_schema ORDER BY name
 CREATE VIRTUAL TABLE five USING fts5(a, b)
 INSERT INTO five SELECT a, b FROM four
 SELECT a FROM five WHERE five MATCH 'other'
-  ["other note"]
 DROP TABLE five
 -- module names in capitals, and R*Tree tables
 INSERT INTO three(a) VALUES('new note')
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE three SET a = 'new note' WHERE a MATCH 'first'
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM three
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO three(three) VALUES('optimize')
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 CREATE VIRTUAL TABLE IF NOT EXISTS three USING FTS5(a)
 DELETE FROM o.three
-  Unable to prepare statement: table three: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO four(a) VALUES('new note')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE four SET a = 'new note' WHERE a MATCH 'first'
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM four
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO four(four) VALUES('optimize')
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 CREATE VIRTUAL TABLE IF NOT EXISTS four USING FTS5(a)
 DELETE FROM o.four
-  Unable to prepare statement: table four: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO five(a) VALUES('new note')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 UPDATE five SET a = 'new note' WHERE a MATCH 'first'
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 DELETE FROM five
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 INSERT INTO five(five) VALUES('optimize')
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
 CREATE VIRTUAL TABLE IF NOT EXISTS five USING FTS5(a)
 DELETE FROM o.five
-  Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
-the file is as it was
+THE FILE IS CHANGED
 INSERT INTO r VALUES(3, 1, 2)
 REPLACE INTO r VALUES(1, 1, 2)
 UPDATE r SET x0 = -1 WHERE id = 1
@@ -209,7 +147,7 @@ REPLACE INTO i VALUES(1, 1, 2)
 UPDATE i SET x0 = -1 WHERE id = 1
 DELETE FROM i WHERE id = 1
 ALTER TABLE i RENAME TO other
-  Unable to execute statement: there is already another table or index with this name: other
+  Unable to prepare statement: there is already another table or index with this name: other
 CREATE VIRTUAL TABLE IF NOT EXISTS i USING RTREE(id, x0, x1)
 DELETE FROM o.i
 INSERT INTO small VALUES(3, 1, 2)
@@ -217,7 +155,7 @@ REPLACE INTO small VALUES(1, 1, 2)
 UPDATE small SET x0 = -1 WHERE id = 1
 DELETE FROM small WHERE id = 1
 ALTER TABLE small RENAME TO other
-  Unable to execute statement: there is already another table or index with this name: other
+  Unable to prepare statement: there is already another table or index with this name: other
 CREATE VIRTUAL TABLE IF NOT EXISTS small USING RTREE(id, x0, x1)
 DELETE FROM o.small
 DELETE FROM t

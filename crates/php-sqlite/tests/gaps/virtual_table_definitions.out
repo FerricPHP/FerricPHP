@@ -1,0 +1,573 @@
+fts5(): false vtable constructor failed: v
+fts5(a, b=c): false unrecognized option: "b"
+fts5(a b): false unrecognized column option: b
+fts5(a UNINDEXED): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a UNINDEXED)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a unindexed, b UNINDEXED x): false parse error in "b UNINDEXED x"
+fts5(rank): false reserved fts5 column name: rank
+fts5(rowid): false reserved fts5 column name: rowid
+fts5(a, a): false vtable constructor failed: v
+fts5(a, tokenize=nix): false no such tokenizer: nix
+fts5(a, tokenize='porter nix'): false error in tokenizer constructor
+fts5(a, tokenize='unicode61 nix 1'): false error in tokenizer constructor
+fts5(a, tokenize='unicode61 remove_diacritics 5'): false error in tokenizer constructor
+fts5(a, tokenize='trigram case_sensitive 1'): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, tokenize='trigram case_sensitive 1')
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, tokenize='trigram case_sensitive 3'): false error in tokenizer constructor
+fts5(a, prefix='0'): false prefix length out of range (max 999)
+fts5(a, prefix='x'): false malformed prefix=... directive
+fts5(a, prefix='1 2 1000'): false prefix length out of range (max 999)
+fts5(a, prefix='1,2'): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, prefix='1,2')
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, detail=nix): false malformed detail=... directive
+fts5(a, columnsize=2): false malformed columnsize=... directive
+fts5(a, columnsize=0): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, columnsize=0)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, contentless_delete=1): false contentless_delete=1 requires a contentless table
+fts5(a, content=t): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, content=t)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, content=t, content=u): false multiple content=... directives
+fts5(a, tokenize=ascii, tokenize=ascii): false multiple tokenize=... directives
+fts5(a, content_rowid=k): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, content_rowid=k)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5('a b', "c d", [e f], `g h`): true not an error false table v has 4 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5('a b', "c d", [e f], `g h`)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0, c1, c2, c3)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a b","",0,null,0,0]
+   [1,"c d","",0,null,0,0]
+   [2,"e f","",0,null,0,0]
+   [3,"g h","",0,null,0,0]
+   [4,"v","",0,null,0,1]
+   [5,"rank","",0,null,0,1]
+fts5(a, prefix=2, prefix=3): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, prefix=2, prefix=3)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a=b): false unrecognized option: "a"
+fts5(a, ): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, )
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, 'b' 'c'): false unrecognized column option: c
+fts5(a, tokenize="unicode61 tokenchars '-_'"): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, tokenize="unicode61 tokenchars '-_'")
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, tokenize='unicode61 remove_diacritics'): false error in tokenizer constructor
+fts5(a, prefix): true not an error false table v has 2 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, prefix)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0, c1)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"prefix","",0,null,0,0]
+   [2,"v","",0,null,0,1]
+   [3,"rank","",0,null,0,1]
+fts5(a, TOKENIZE = porter): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, TOKENIZE = porter)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, pre=2): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, pre=2)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, c=1, tok=ascii): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, c=1, tok=ascii)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a, tokendata=1): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts5(a, tokendata=1)
+   CREATE TABLE 'v_data'(id INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+   CREATE TABLE 'v_content'(id INTEGER PRIMARY KEY, c0)
+   CREATE TABLE 'v_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+   CREATE TABLE 'v_config'(k PRIMARY KEY, v) WITHOUT ROWID
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"rank","",0,null,0,1]
+fts5(a INT): false unrecognized column option: INT
+fts5(a, b PRIMARY KEY): false parse error in "b PRIMARY KEY"
+fts4(): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4()
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0content')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"content","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4: true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0content')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"content","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(a, b=c): false unrecognized parameter: b=c
+fts4(a INT, b TEXT NOT NULL): true not an error false table v has 2 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a INT, b TEXT NOT NULL)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a', 'c1b')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"b","",0,null,0,0]
+   [2,"v","",0,null,0,1]
+   [3,"docid","",0,null,0,1]
+   [4,"__langid","",0,null,0,1]
+fts4(a, a): false vtable constructor failed: v
+fts4(a, A): false vtable constructor failed: v
+fts4(a, tokenize=nix): false unknown tokenizer: nix
+fts4(a, tokenize=porter x): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a, tokenize=porter x)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(a, tokenize=unicode61 "nix=1"): false unknown tokenizer
+fts4(a, tokenize=unicode61 "remove_diacritics=3"): false unknown tokenizer
+fts4(a, prefix='0'): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a, prefix='0')
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(a, prefix='x'): false error parsing prefix parameter: x
+fts4(a, prefix='2,,4'): false error parsing prefix parameter: 2,,4
+fts4(a, order=nix): false unrecognized order: nix
+fts4(a, order=DESC): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a, order=DESC)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(a, matchinfo=nix): false unrecognized matchinfo: nix
+fts4(a, matchinfo=fts3): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a, matchinfo=fts3)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(a, notindexed=b): false no such column: b
+fts4(a, notindexed=a): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a, notindexed=a)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(a, compress=c): false missing uncompress parameter in fts4 constructor
+fts4(a, content=t): true not an error false constraint failed
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a, content=t)
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(content=t): true not an error false table v has 2 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(content=t)
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"b","",0,null,0,0]
+   [2,"v","",0,null,0,1]
+   [3,"docid","",0,null,0,1]
+   [4,"__langid","",0,null,0,1]
+fts4(content=nix): false no such table: main.nix
+fts4(a, docid): false vtable constructor failed: v
+fts4(a, rowid): true not an error false table v has 2 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts4(a, rowid)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a', 'c1rowid')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   CREATE TABLE 'v_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+   CREATE TABLE 'v_stat'(id INTEGER PRIMARY KEY, value BLOB)
+   [0,"a","",0,null,0,0]
+   [1,"rowid","",0,null,0,0]
+   [2,"v","",0,null,0,1]
+   [3,"docid","",0,null,0,1]
+   [4,"__langid","",0,null,0,1]
+fts4(a, v): false vtable constructor failed: v
+fts3(a, b=c): true not an error false table v has 2 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts3(a, b=c)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a', 'c1b')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   [0,"a","",0,null,0,0]
+   [1,"b","",0,null,0,0]
+   [2,"v","",0,null,0,1]
+   [3,"docid","",0,null,0,1]
+   [4,"__langid","",0,null,0,1]
+fts3(tokenize=nix, a): false unknown tokenizer: nix
+fts3(a, prefix=2): true not an error false table v has 2 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts3(a, prefix=2)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a', 'c1prefix')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   [0,"a","",0,null,0,0]
+   [1,"prefix","",0,null,0,0]
+   [2,"v","",0,null,0,1]
+   [3,"docid","",0,null,0,1]
+   [4,"__langid","",0,null,0,1]
+fts3(a, order=desc): true not an error false table v has 2 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts3(a, order=desc)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a', 'c1order')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   [0,"a","",0,null,0,0]
+   [1,"order","",0,null,0,0]
+   [2,"v","",0,null,0,1]
+   [3,"docid","",0,null,0,1]
+   [4,"__langid","",0,null,0,1]
+fts3('a b', "c d", [e]): true not an error false table v has 3 columns but 1 values were supplied
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts3('a b', "c d", [e])
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a b', 'c1c d', 'c2e')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   [0,"a b","",0,null,0,0]
+   [1,"c d","",0,null,0,0]
+   [2,"e","",0,null,0,0]
+   [3,"v","",0,null,0,1]
+   [4,"docid","",0,null,0,1]
+   [5,"__langid","",0,null,0,1]
+fts3(a, tokenize=simple): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts3(a, tokenize=simple)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts3(a, tokenize simple): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts3(a, tokenize simple)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0a')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   [0,"a","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts4(a, tokenize=icu): false unknown tokenizer: icu
+fts3(rowid): true not an error true not an error
+   CREATE TABLE t(a,b)
+   CREATE VIRTUAL TABLE v USING fts3(rowid)
+   CREATE TABLE 'v_content'(docid INTEGER PRIMARY KEY, 'c0rowid')
+   CREATE TABLE 'v_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+   CREATE TABLE 'v_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+   [0,"rowid","",0,null,0,0]
+   [1,"v","",0,null,0,1]
+   [2,"docid","",0,null,0,1]
+   [3,"__langid","",0,null,0,1]
+fts3(a, v): false vtable constructor failed: v
+nix(a): false no such module: nix
+1 fts5(a) CREATE TABLE v_docsize2(a): true not an error
+1 fts5(a) CREATE TABLE p_content(a): true not an error
+1 fts5(a) CREATE INDEX i ON v_content(rowid): false no such column: rowid
+1 fts5(a) CREATE TRIGGER g AFTER INSERT ON v_content BEGIN SELECT 1; END: false cannot create triggers on shadow tables
+1 fts5(a) CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END: false cannot create triggers on virtual tables
+1 fts5(a) CREATE INDEX i ON v(a): false virtual tables may not be indexed
+1 fts5(a) ALTER TABLE v_content RENAME TO y: false table v_content may not be altered
+1 fts5(a) ALTER TABLE v_content ADD COLUMN y: false table v_content may not be altered
+1 fts5(a) ALTER TABLE p RENAME TO v_stat: true not an error
+1 fts5(a) ALTER TABLE p RENAME TO v_data: false no such table: p
+1 fts5(a) CREATE TABLE v_stat(a): false table v_stat already exists
+1 fts5(a) CREATE TABLE v_data(a): false object name reserved for internal use: v_data
+1 fts5(a) CREATE TABLE v_parent(a): true not an error
+1 fts5(a) CREATE VIEW v_idx AS SELECT 1: false object name reserved for internal use: v_idx
+1 fts5(a) DROP TABLE v_content: false table v_content may not be dropped
+1 fts5(a) DELETE FROM v_content: false table v_content may not be modified
+1 fts5(a) INSERT INTO v_content DEFAULT VALUES: false table v_content may not be modified
+1 fts5(a) DROP TABLE v: true not an error
+1 fts5(a) CREATE TABLE v_data(a): true not an error
+1 fts4(a) CREATE TABLE v_docsize2(a): true not an error
+1 fts4(a) CREATE TABLE p_content(a): true not an error
+1 fts4(a) CREATE INDEX i ON v_segdir(rowid): false no such column: rowid
+1 fts4(a) CREATE TRIGGER g AFTER INSERT ON v_segdir BEGIN SELECT 1; END: false cannot create triggers on shadow tables
+1 fts4(a) CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END: false cannot create triggers on virtual tables
+1 fts4(a) CREATE INDEX i ON v(a): false virtual tables may not be indexed
+1 fts4(a) ALTER TABLE v_segdir RENAME TO y: false table v_segdir may not be altered
+1 fts4(a) ALTER TABLE v_segdir ADD COLUMN y: false table v_segdir may not be altered
+1 fts4(a) ALTER TABLE p RENAME TO v_stat: false there is already another table or index with this name: v_stat
+1 fts4(a) ALTER TABLE p RENAME TO v_data: true not an error
+1 fts4(a) CREATE TABLE v_stat(a): false object name reserved for internal use: v_stat
+1 fts4(a) CREATE TABLE v_data(a): false table v_data already exists
+1 fts4(a) CREATE TABLE v_parent(a): true not an error
+1 fts4(a) CREATE VIEW v_idx AS SELECT 1: true not an error
+1 fts4(a) DROP TABLE v_segdir: false table v_segdir may not be dropped
+1 fts4(a) DELETE FROM v_segdir: false table v_segdir may not be modified
+1 fts4(a) INSERT INTO v_segdir DEFAULT VALUES: false table v_segdir may not be modified
+1 fts4(a) DROP TABLE v: true not an error
+1 fts4(a) CREATE TABLE v_data(a): false table v_data already exists
+1 rtree(a,b,c) CREATE TABLE v_docsize2(a): true not an error
+1 rtree(a,b,c) CREATE TABLE p_content(a): true not an error
+1 rtree(a,b,c) CREATE INDEX i ON v_node(rowid): false no such column: rowid
+1 rtree(a,b,c) CREATE TRIGGER g AFTER INSERT ON v_node BEGIN SELECT 1; END: false cannot create triggers on shadow tables
+1 rtree(a,b,c) CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END: false cannot create triggers on virtual tables
+1 rtree(a,b,c) CREATE INDEX i ON v(a): false virtual tables may not be indexed
+1 rtree(a,b,c) ALTER TABLE v_node RENAME TO y: false table v_node may not be altered
+1 rtree(a,b,c) ALTER TABLE v_node ADD COLUMN y: false table v_node may not be altered
+1 rtree(a,b,c) ALTER TABLE p RENAME TO v_stat: true not an error
+1 rtree(a,b,c) ALTER TABLE p RENAME TO v_data: false no such table: p
+1 rtree(a,b,c) CREATE TABLE v_stat(a): false table v_stat already exists
+1 rtree(a,b,c) CREATE TABLE v_data(a): true not an error
+1 rtree(a,b,c) CREATE TABLE v_parent(a): false object name reserved for internal use: v_parent
+1 rtree(a,b,c) CREATE VIEW v_idx AS SELECT 1: true not an error
+1 rtree(a,b,c) DROP TABLE v_node: false table v_node may not be dropped
+1 rtree(a,b,c) DELETE FROM v_node: false table v_node may not be modified
+1 rtree(a,b,c) INSERT INTO v_node DEFAULT VALUES: false table v_node may not be modified
+1 rtree(a,b,c) DROP TABLE v: true not an error
+1 rtree(a,b,c) CREATE TABLE v_data(a): false table v_data already exists
+0 fts5(a) CREATE TABLE v_docsize2(a): true not an error
+0 fts5(a) CREATE TABLE p_content(a): true not an error
+0 fts5(a) CREATE INDEX i ON v_content(rowid): false no such column: rowid
+0 fts5(a) CREATE TRIGGER g AFTER INSERT ON v_content BEGIN SELECT 1; END: true not an error
+0 fts5(a) CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END: false cannot create triggers on virtual tables
+0 fts5(a) CREATE INDEX i ON v(a): false virtual tables may not be indexed
+0 fts5(a) ALTER TABLE v_content RENAME TO y: true not an error
+0 fts5(a) ALTER TABLE v_content ADD COLUMN y: false no such table: v_content
+0 fts5(a) ALTER TABLE p RENAME TO v_stat: true not an error
+0 fts5(a) ALTER TABLE p RENAME TO v_data: false no such table: p
+0 fts5(a) CREATE TABLE v_stat(a): false table v_stat already exists
+0 fts5(a) CREATE TABLE v_data(a): false table v_data already exists
+0 fts5(a) CREATE TABLE v_parent(a): true not an error
+0 fts5(a) CREATE VIEW v_idx AS SELECT 1: false table v_idx already exists
+0 fts5(a) DROP TABLE v_content: false no such table: v_content
+0 fts5(a) DELETE FROM v_content: false no such table: v_content
+0 fts5(a) INSERT INTO v_content DEFAULT VALUES: false no such table: v_content
+0 fts5(a) DROP TABLE v: true not an error
+0 fts5(a) CREATE TABLE v_data(a): true not an error
+0 fts4(a) CREATE TABLE v_docsize2(a): true not an error
+0 fts4(a) CREATE TABLE p_content(a): true not an error
+0 fts4(a) CREATE INDEX i ON v_segdir(rowid): false no such column: rowid
+0 fts4(a) CREATE TRIGGER g AFTER INSERT ON v_segdir BEGIN SELECT 1; END: true not an error
+0 fts4(a) CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END: false cannot create triggers on virtual tables
+0 fts4(a) CREATE INDEX i ON v(a): false virtual tables may not be indexed
+0 fts4(a) ALTER TABLE v_segdir RENAME TO y: true not an error
+0 fts4(a) ALTER TABLE v_segdir ADD COLUMN y: false no such table: v_segdir
+0 fts4(a) ALTER TABLE p RENAME TO v_stat: false there is already another table or index with this name: v_stat
+0 fts4(a) ALTER TABLE p RENAME TO v_data: true not an error
+0 fts4(a) CREATE TABLE v_stat(a): false table v_stat already exists
+0 fts4(a) CREATE TABLE v_data(a): false table v_data already exists
+0 fts4(a) CREATE TABLE v_parent(a): true not an error
+0 fts4(a) CREATE VIEW v_idx AS SELECT 1: true not an error
+0 fts4(a) DROP TABLE v_segdir: false no such table: v_segdir
+0 fts4(a) DELETE FROM v_segdir: false no such table: v_segdir
+0 fts4(a) INSERT INTO v_segdir DEFAULT VALUES: false no such table: v_segdir
+0 fts4(a) DROP TABLE v: true not an error
+0 fts4(a) CREATE TABLE v_data(a): false table v_data already exists
+0 rtree(a,b,c) CREATE TABLE v_docsize2(a): true not an error
+0 rtree(a,b,c) CREATE TABLE p_content(a): true not an error
+0 rtree(a,b,c) CREATE INDEX i ON v_node(rowid): false no such column: rowid
+0 rtree(a,b,c) CREATE TRIGGER g AFTER INSERT ON v_node BEGIN SELECT 1; END: true not an error
+0 rtree(a,b,c) CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END: false cannot create triggers on virtual tables
+0 rtree(a,b,c) CREATE INDEX i ON v(a): false virtual tables may not be indexed
+0 rtree(a,b,c) ALTER TABLE v_node RENAME TO y: true not an error
+0 rtree(a,b,c) ALTER TABLE v_node ADD COLUMN y: false no such table: v_node
+0 rtree(a,b,c) ALTER TABLE p RENAME TO v_stat: true not an error
+0 rtree(a,b,c) ALTER TABLE p RENAME TO v_data: false no such table: p
+0 rtree(a,b,c) CREATE TABLE v_stat(a): false table v_stat already exists
+0 rtree(a,b,c) CREATE TABLE v_data(a): true not an error
+0 rtree(a,b,c) CREATE TABLE v_parent(a): false table v_parent already exists
+0 rtree(a,b,c) CREATE VIEW v_idx AS SELECT 1: true not an error
+0 rtree(a,b,c) DROP TABLE v_node: false no such table: v_node
+0 rtree(a,b,c) DELETE FROM v_node: false no such table: v_node
+0 rtree(a,b,c) INSERT INTO v_node DEFAULT VALUES: false no such table: v_node
+0 rtree(a,b,c) DROP TABLE v: false no such table: main.v_node
+0 rtree(a,b,c) CREATE TABLE v_data(a): false table v_data already exists
+INSERT INTO t(a,zz) VALUES(1): table t has no column named zz
+INSERT INTO t(a,b) VALUES(1): 1 values for 2 columns
+INSERT INTO t VALUES(1): table t has 2 columns but 1 values were supplied
+INSERT INTO t(a,zz) SELECT 1,2,3: table t has no column named zz
+INSERT INTO t(zz) VALUES(nix): table t has no column named zz
+INSERT INTO t(a) VALUES(1,2),(3): all VALUES must have the same number of terms
+INSERT INTO t(zz) SELECT 1 FROM nix: table t has no column named zz
+INSERT INTO v(a,zz) VALUES(1): table v has no column named zz
+INSERT INTO v(a,b) VALUES(1): 1 values for 2 columns
+INSERT INTO v VALUES(1): table v has 2 columns but 1 values were supplied
+INSERT INTO v(a,zz) SELECT 1,2,3: table v has no column named zz
+INSERT INTO v(zz) VALUES(nix): table v has no column named zz
+INSERT INTO v(a) VALUES(1,2),(3): all VALUES must have the same number of terms
+INSERT INTO v(zz) SELECT 1 FROM nix: table v has no column named zz
+INSERT INTO r(a,zz) VALUES(1): table r has no column named zz
+INSERT INTO r(a,b) VALUES(1): 1 values for 2 columns
+INSERT INTO r VALUES(1): table r has 3 columns but 1 values were supplied
+INSERT INTO r(a,zz) SELECT 1,2,3: table r has no column named zz
+INSERT INTO r(zz) VALUES(nix): table r has no column named zz
+INSERT INTO r(a) VALUES(1,2),(3): all VALUES must have the same number of terms
+INSERT INTO r(zz) SELECT 1 FROM nix: table r has no column named zz
+INSERT INTO w(a,zz) VALUES(1): table w has no column named zz
+INSERT INTO w(a,b) VALUES(1): 1 values for 2 columns
+INSERT INTO w VALUES(1): table w has 2 columns but 1 values were supplied
+INSERT INTO w(a,zz) SELECT 1,2,3: table w has no column named zz
+INSERT INTO w(zz) VALUES(nix): table w has no column named zz
+INSERT INTO w(a) VALUES(1,2),(3): all VALUES must have the same number of terms
+INSERT INTO w(zz) SELECT 1 FROM nix: table w has no column named zz
+ALTER TABLE v RENAME TO t: not prepared there is already another table or index with this name: t
+ALTER TABLE v RENAME TO x: prepared not an error | not an error
+ALTER TABLE r RENAME TO t: not prepared there is already another table or index with this name: t
+ALTER TABLE r ADD COLUMN c: not prepared virtual tables may not be altered
+CREATE VIRTUAL TABLE t USING fts4(a): not prepared table t already exists
+CREATE VIRTUAL TABLE t USING rtree(a,b,c): not prepared table t already exists
+CREATE VIRTUAL TABLE q USING rtree(a): prepared not an error | Too few columns for an rtree table
+CREATE VIRTUAL TABLE q USING fts5(a, b=c): prepared not an error | unrecognized option: "b"
+ALTER TABLE x DROP COLUMN a: not prepared cannot drop column from virtual table "x"
+ALTER TABLE x RENAME a TO c: not prepared cannot rename columns of virtual table "x"
+ALTER TABLE t RENAME TO r: not prepared there is already another table or index with this name: r
+ALTER TABLE nix RENAME TO r: not prepared no such table: nix
+DROP TABLE nix: not prepared no such table: nix
+DROP TABLE x_content: not prepared table x_content may not be dropped

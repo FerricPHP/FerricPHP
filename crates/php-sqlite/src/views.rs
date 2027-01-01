@@ -2052,6 +2052,7 @@ impl Catalog for PhpCatalog {
 
     fn load_steps(&self) -> Vec<Box<dyn LoadStep>> {
         let mut steps = SqliteCatalog.load_steps();
+        steps.push(Box::new(crate::fts::Triggers));
         steps.push(Box::new(crate::rtree::Triggers));
         steps
     }
