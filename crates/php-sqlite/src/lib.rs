@@ -33,6 +33,8 @@
 //! [`StreamOps`]: php_streams::stream::StreamOps
 
 // FFI code naturally has `argc`/`argv`, `src`/`dst` pairs.
+// The engine's statements hold each other: whether one is `Send` takes that many steps.
+#![recursion_limit = "256"]
 #![allow(clippy::similar_names)]
 // "SQLite" is a proper noun, not an identifier.
 #![allow(clippy::doc_markdown)]

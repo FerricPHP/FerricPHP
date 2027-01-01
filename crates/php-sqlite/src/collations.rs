@@ -31,8 +31,8 @@ use turso_core::ast::{
     SelectTable, SortedColumn, Stmt, TableConstraint, Update,
 };
 use turso_core::function::ExternalCollation;
-use turso_core::schema::{ident::IdentRules, BTreeTable};
-use turso_core::{CollationSeq, CursorType, LimboError};
+use turso_core::schema::{ident::IdentRules, BTreeTable, ColumnTyping};
+use turso_core::{CollationSeq, CursorType, LimboError, UsageRole};
 
 type All = BTreeMap<String, Arc<ExternalCollation>>;
 
@@ -518,7 +518,13 @@ pub(crate) fn table(
     if taken.columns.is_empty() && taken.keys.is_empty() {
         return Ok(None);
     }
-    let mut table = BTreeTable::from_create_table_ast(&tbl_name, &body, root_page, false, rules)?;
+    let typing = ColumnTyping {
+        typer: None,
+        search_order: &[],
+        usage_role: &UsageRole::none(),
+    };
+    let mut table =
+        BTreeTable::from_create_table_ast(&tbl_name, &body, root_page, false, rules, typing)?;
     for name in &taken.keys {
         let CollationSeq::Text(stand_in) = CollationSeq::new(&stand_in(name))? else {
             return Err(unsupported());

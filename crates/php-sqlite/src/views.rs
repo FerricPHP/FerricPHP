@@ -246,7 +246,7 @@ impl Target {
             Arc::make_mut(&mut view).columns = now;
         }
         let of_view = view.columns.iter();
-        let columns = of_view.map(|c| c.name.clone().unwrap_or_default());
+        let columns = of_view.map(|c| c.name.clone());
         let columns = columns.collect();
         Some(Target {
             object,
@@ -287,7 +287,7 @@ fn columns_now(conn: &tc::Connection, id: usize, view: &View) -> Option<Vec<tc::
         return None;
     }
     for (c, given) in columns.iter_mut().zip(&view.explicit_columns) {
-        c.name = Some(given.clone());
+        c.name.clone_from(given);
     }
     Some(columns)
 }
@@ -376,6 +376,7 @@ fn real(value: Box<Expr>) -> Expr {
     let cast = Expr::Cast {
         expr: value.clone(),
         type_name: Some(Type {
+            namespace: None,
             name: "REAL".to_string(),
             size: None,
             array_dimensions: 0,
@@ -1731,6 +1732,7 @@ impl Builder<'_> {
                 select: source,
                 alias: None,
                 lateral: false,
+                set_operation_input: false,
             }),
             joins: Vec::new(),
         };
@@ -1936,6 +1938,7 @@ fn insert(
         body: write.body,
         returning,
         overriding_system_value: false,
+        default_columns: Vec::new(),
     }
 }
 
@@ -1963,6 +1966,7 @@ impl Visit for Qualify<'_> {
 #[derive(Debug)]
 pub(crate) struct PhpCatalog;
 
+#[turso_macros::delegate(to = SqliteCatalog)]
 impl Catalog for PhpCatalog {
     fn emit(
         &self,

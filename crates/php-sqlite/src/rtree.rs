@@ -97,12 +97,12 @@ static LAST: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a column is the hidden one of an R*Tree table.
 pub(crate) fn is_mark(column: &tc::schema::Column) -> bool {
-    column.name.as_deref() == Some(MARK)
+    column.name == MARK
 }
 
 /// Whether `func` is `rtreecheck()`.
 pub(crate) fn reads(func: &tc::function::FuncCtx) -> bool {
-    matches!(&func.func, tc::Func::Dialect(name) if name == "rtreecheck")
+    matches!(&func.func, tc::Func::External(own) if own.name == "rtreecheck")
 }
 
 /// Whether an R*Tree table was seen.
@@ -298,8 +298,10 @@ fn target(table: &Table) -> Option<Target> {
         return None;
     };
     let (last, own) = table.columns.split_last()?;
-    last.name.as_ref().filter(|name| *name == MARK)?;
-    let columns = own.iter().map(|c| c.name.clone().unwrap_or_default());
+    if !is_mark(last) {
+        return None;
+    }
+    let columns = own.iter().map(|c| c.name.clone());
     Some(Target {
         number: last.ty_str.strip_prefix(['n', 'N'])?.parse().ok()?,
         name: Table::Virtual(Arc::clone(table)).legacy_name(),

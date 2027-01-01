@@ -20,8 +20,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use turso_core as tc;
 use turso_core::ast::{Cmd, CreateTableBody, QualifiedName, Stmt};
-use turso_core::dialect::{reject_postgres_table_sql, Dialect, ScalarFuncContext};
-use turso_core::schema::{BTreeTable, Column, SchemaBuilder, Table, View};
+use turso_core::dialect::{
+    reject_postgres_table_sql, Dialect, DialectFacts, ScalarFuncContext, SchemaFacts, SQLITE_FACTS,
+};
+use turso_core::function::{ExtFunc, ExternalFunc};
+use turso_core::native_ext::{FunctionArity, ScalarCall, ScalarFunction};
+use turso_core::schema::{BTreeTable, Column, Schema, Table, View};
 use turso_core::{Catalog, Func, LimboError, NamespaceId, ScalarFunc};
 
 thread_local! {
@@ -551,8 +555,7 @@ impl Rules {
 }
 
 pub(crate) fn column_names(columns: &[Column]) -> Vec<String> {
-    let name = |c: &Column| c.name.clone().unwrap_or_default();
-    columns.iter().map(name).collect()
+    columns.iter().map(|c| c.name.clone()).collect()
 }
 
 /// A table or view.
@@ -625,8 +628,7 @@ pub(crate) fn find(
                     columns
                         .iter()
                         .find(|c| c.is_rowid_alias())
-                        .and_then(|c| c.name.clone())
-                        .unwrap_or_else(|| "ROWID".to_string()),
+                        .map_or_else(|| "ROWID".to_string(), |c| c.name.clone()),
                 ),
             };
             let own = btree.as_ref().map(|t| t.name.as_str().to_string());
@@ -638,7 +640,7 @@ pub(crate) fn find(
                     .unwrap_or_else(|| name.to_ascii_lowercase()),
                 columns: columns
                     .iter()
-                    .map(|c| (c.name.clone().unwrap_or_default(), c.hidden()))
+                    .map(|c| (c.name.clone(), c.hidden()))
                     .collect(),
                 rowid,
                 table: table.filter(|_| view.is_none()),
@@ -832,9 +834,16 @@ impl Dialect for PhpDialect {
         Ok(read)
     }
 
-    /// Only the engine's MVCC mode reads that table, and no database is in it.
-    fn autoincrement_has_backing_table(&self) -> bool {
-        false
+    fn facts(&self) -> &DialectFacts {
+        const FACTS: DialectFacts = DialectFacts {
+            schema: SchemaFacts {
+                // Only the engine's MVCC mode reads that table, and no database is in it.
+                autoincrement_has_backing_table: false,
+                ..SQLITE_FACTS.schema
+            },
+            ..SQLITE_FACTS
+        };
+        &FACTS
     }
 
     fn parse_internal(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
@@ -846,7 +855,7 @@ impl Dialect for PhpDialect {
         Ok(read)
     }
 
-    fn parse_table_sql(&self, sql: &str, root_page: i64) -> tc::Result<BTreeTable> {
+    fn parse_table_sql(&self, _: &Schema, sql: &str, root_page: i64) -> tc::Result<BTreeTable> {
         reject_postgres_table_sql(sql)?;
         match collations::table(sql, root_page, self.ident_rules())? {
             Some(table) => Ok(table),
@@ -889,17 +898,13 @@ impl Dialect for PhpDialect {
         &views::PhpCatalog
     }
 
-    fn schema_builder(&self, enable_custom_types: bool) -> tc::Result<SchemaBuilder> {
-        let mut builder = self.0.schema_builder(enable_custom_types)?;
-        for (name, table) in pragmas::tables()? {
-            builder = builder.table(Arc::clone(name), Arc::clone(table));
-        }
-        Ok(builder)
+    fn tables(&self) -> tc::Result<&'static [(Arc<str>, Arc<Table>)]> {
+        pragmas::tables()
     }
 
     fn resolve_function(&self, name: &str, arg_count: usize) -> tc::Result<Option<Func>> {
         if name.starts_with(collations::UNKEPT) {
-            return Ok(Some(Func::Dialect(name.to_string())));
+            return Ok(Some(own(name)));
         }
         let rules = current();
         if rules
@@ -909,27 +914,27 @@ impl Dialect for PhpDialect {
             return Ok(None);
         }
         if let Some(name) = crate::rtree::resolve(name, arg_count) {
-            return Ok(Some(Func::Dialect(name.to_string())));
+            return Ok(Some(own(name)));
         }
         if name.eq_ignore_ascii_case("__ferric_fts_match") && arg_count >= 4 {
-            return Ok(Some(Func::Dialect("__ferric_fts_match".to_string())));
+            return Ok(Some(own("__ferric_fts_match")));
         }
         if name.eq_ignore_ascii_case("__ferric_fts_snippet") && arg_count >= 8 {
-            return Ok(Some(Func::Dialect("__ferric_fts_snippet".to_string())));
+            return Ok(Some(own("__ferric_fts_snippet")));
         }
         if name.eq_ignore_ascii_case("__ferric_fts_highlight") && arg_count >= 6 {
-            return Ok(Some(Func::Dialect("__ferric_fts_highlight".to_string())));
+            return Ok(Some(own("__ferric_fts_highlight")));
         }
         if name.eq_ignore_ascii_case(vtabs::WRONG_ARGS) && arg_count == 1 {
-            return Ok(Some(Func::Dialect(vtabs::WRONG_ARGS.to_string())));
+            return Ok(Some(own(vtabs::WRONG_ARGS)));
         }
         if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
-            return Ok(Some(Func::Dialect("__ferric_fts_bm25".to_string())));
+            return Ok(Some(own("__ferric_fts_bm25")));
         }
         if name.eq_ignore_ascii_case(views::KEEP)
             && current().is_some_and(|r| r.has_installed.get())
         {
-            return Ok(Some(Func::Dialect(views::KEEP.to_string())));
+            return Ok(Some(own(views::KEEP)));
         }
         let of_ours = match arg_count {
             1 => [
@@ -950,7 +955,7 @@ impl Dialect for PhpDialect {
             _ => None,
         };
         if let Some(name) = of_ours {
-            return Ok(Some(Func::Dialect(name.to_string())));
+            return Ok(Some(own(name)));
         }
         let own = rules.as_ref().is_some_and(|r| r.has_function(name));
         if rules.is_some() && !own && NOT_IN_SQLITE.iter().any(|n| name.eq_ignore_ascii_case(n)) {
@@ -1047,114 +1052,152 @@ impl Dialect for PhpDialect {
         }
         self.0.call_scalar(context, func, args)
     }
+}
 
-    fn exec_scalar_function(
-        &self,
-        conn: &tc::Connection,
-        name: &str,
-        args: &[tc::Value],
-    ) -> tc::Result<tc::Value> {
-        if name.contains("rtree") {
-            let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.connection());
-            if let Some(done) = own.and_then(|conn| crate::rtree::call(&conn, name, args)) {
-                return done;
+/// A scalar function of this crate, by its name: [`call`] runs it.
+#[derive(Debug, Clone)]
+struct Own(Arc<str>);
+
+impl ScalarFunction for Own {
+    type Call = Self;
+
+    fn create_call(&self) -> tc::Result<Self> {
+        Ok(self.clone())
+    }
+}
+
+impl ScalarCall for Own {
+    type Output = tc::Value;
+
+    fn step(
+        &mut self,
+        context: &ScalarFuncContext<'_>,
+        args: &[tc::Register],
+    ) -> tc::types::IOResultOr<tc::Value> {
+        let args: Vec<tc::Value> = args.iter().map(|r| r.get_value().clone()).collect();
+        Ok(tc::IOResult::Done(call(
+            context.connection,
+            &self.0,
+            &args,
+        )?))
+    }
+}
+
+/// The function `name` of this crate as the engine calls it.
+pub(crate) fn own(name: &str) -> Func {
+    Func::External(Arc::new(ExternalFunc {
+        name: name.to_string(),
+        func: ExtFunc::NativeScalar {
+            arity: FunctionArity::Variadic,
+            deterministic: true,
+            return_type: None,
+            function: Arc::new(Own(Arc::from(name))),
+        },
+    }))
+}
+
+/// Calls the function `name` of this crate ([`own`]).
+fn call(conn: &tc::Connection, name: &str, args: &[tc::Value]) -> tc::Result<tc::Value> {
+    if name.contains("rtree") {
+        let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.connection());
+        if let Some(done) = own.and_then(|conn| crate::rtree::call(&conn, name, args)) {
+            return done;
+        }
+    }
+    match (name, args) {
+        (views::KEEP, row) => {
+            if let Some(rules) = current() {
+                rules.returned.borrow_mut().push(row.to_vec());
+                rules.returned_count.set(rules.returned_count.get() + 1);
+            }
+            Ok(tc::Value::Null)
+        }
+        ("__ferric_cast_text", [v]) => Ok(match v {
+            tc::Value::Null => tc::Value::Null,
+            tc::Value::Text(t) => tc::Value::Text(t.clone()),
+            tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
+            other => tc::Value::build_text(other.to_string()),
+        }),
+        ("__ferric_blob_to_text", [v]) => Ok(match v {
+            tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
+            other => other.clone(),
+        }),
+        ("__ferric_text_to_blob", [v]) => Ok(match v {
+            tc::Value::Text(t) if rawtext::has_sentinel_bytes(t.as_str().as_bytes()) => {
+                tc::Value::Blob(rawtext::decode_str(t.as_str()).into_owned())
+            }
+            other => other.clone(),
+        }),
+        ("__ferric_concat", [a, b]) => {
+            if matches!(a, tc::Value::Null) || matches!(b, tc::Value::Null) {
+                return Ok(tc::Value::Null);
+            }
+            fn to_s(v: &tc::Value) -> std::borrow::Cow<'_, str> {
+                match v {
+                    tc::Value::Text(t) => std::borrow::Cow::Borrowed(t.as_str()),
+                    tc::Value::Blob(bytes) => rawtext::encode_bytes(bytes),
+                    other => std::borrow::Cow::Owned(other.to_string()),
+                }
+            }
+            let (sa, sb) = (to_s(a), to_s(b));
+            // Bytes that are no character on either side may be one together.
+            if [&sa, &sb]
+                .iter()
+                .any(|s| rawtext::has_sentinel_bytes(s.as_bytes()))
+            {
+                let both = [rawtext::decode_str(&sa), rawtext::decode_str(&sb)].concat();
+                return Ok(tc::Value::build_text(
+                    rawtext::encode_bytes(&both).into_owned(),
+                ));
+            }
+            let mut out = String::with_capacity(sa.len() + sb.len());
+            out.push_str(&sa);
+            out.push_str(&sb);
+            Ok(tc::Value::build_text(out))
+        }
+        ("__ferric_fts_match", args) => Ok(vtabs::eval_fts_match(args)),
+        ("__ferric_fts_snippet", args) => Ok(vtabs::eval_fts_snippet(args)),
+        ("__ferric_fts_highlight", args) => Ok(vtabs::eval_fts_highlight(args)),
+        ("__ferric_fts_bm25", args) => Ok(vtabs::eval_fts_bm25(args)),
+        (vtabs::WRONG_ARGS, [name]) => Err(LimboError::SqlError(format!(
+            "wrong number of arguments to function {name}()"
+        ))),
+        ("match", _) => Err(LimboError::SqlError(
+            "unable to use function MATCH in the requested context".to_string(),
+        )),
+        ("__ferric_canon", [slot, coll, val]) => {
+            let slot = slot.as_int().unwrap_or(0);
+            let coll = coll.to_string();
+            match val {
+                tc::Value::Text(t) => {
+                    let out = rules_of(std::ptr::from_ref(conn) as usize).map_or_else(
+                        || t.to_string(),
+                        |r| r.canonicalize_text(slot, &coll, t.as_str()),
+                    );
+                    Ok(tc::Value::build_text(out))
+                }
+                other => Ok(other.clone()),
             }
         }
-        match (name, args) {
-            (views::KEEP, row) => {
-                if let Some(rules) = current() {
-                    rules.returned.borrow_mut().push(row.to_vec());
-                    rules.returned_count.set(rules.returned_count.get() + 1);
-                }
-                Ok(tc::Value::Null)
-            }
-            ("__ferric_cast_text", [v]) => Ok(match v {
-                tc::Value::Null => tc::Value::Null,
-                tc::Value::Text(t) => tc::Value::Text(t.clone()),
-                tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
-                other => tc::Value::build_text(other.to_string()),
-            }),
-            ("__ferric_blob_to_text", [v]) => Ok(match v {
-                tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
-                other => other.clone(),
-            }),
-            ("__ferric_text_to_blob", [v]) => Ok(match v {
-                tc::Value::Text(t) if rawtext::has_sentinel_bytes(t.as_str().as_bytes()) => {
-                    tc::Value::Blob(rawtext::decode_str(t.as_str()).into_owned())
-                }
-                other => other.clone(),
-            }),
-            ("__ferric_concat", [a, b]) => {
-                if matches!(a, tc::Value::Null) || matches!(b, tc::Value::Null) {
-                    return Ok(tc::Value::Null);
-                }
-                fn to_s(v: &tc::Value) -> std::borrow::Cow<'_, str> {
-                    match v {
-                        tc::Value::Text(t) => std::borrow::Cow::Borrowed(t.as_str()),
-                        tc::Value::Blob(bytes) => rawtext::encode_bytes(bytes),
-                        other => std::borrow::Cow::Owned(other.to_string()),
-                    }
-                }
-                let (sa, sb) = (to_s(a), to_s(b));
-                // Bytes that are no character on either side may be one together.
-                if [&sa, &sb]
-                    .iter()
-                    .any(|s| rawtext::has_sentinel_bytes(s.as_bytes()))
-                {
-                    let both = [rawtext::decode_str(&sa), rawtext::decode_str(&sb)].concat();
-                    return Ok(tc::Value::build_text(
-                        rawtext::encode_bytes(&both).into_owned(),
-                    ));
-                }
-                let mut out = String::with_capacity(sa.len() + sb.len());
-                out.push_str(&sa);
-                out.push_str(&sb);
-                Ok(tc::Value::build_text(out))
-            }
-            ("__ferric_fts_match", args) => Ok(vtabs::eval_fts_match(args)),
-            ("__ferric_fts_snippet", args) => Ok(vtabs::eval_fts_snippet(args)),
-            ("__ferric_fts_highlight", args) => Ok(vtabs::eval_fts_highlight(args)),
-            ("__ferric_fts_bm25", args) => Ok(vtabs::eval_fts_bm25(args)),
-            (vtabs::WRONG_ARGS, [name]) => Err(LimboError::SqlError(format!(
-                "wrong number of arguments to function {name}()"
-            ))),
-            ("match", _) => Err(LimboError::SqlError(
-                "unable to use function MATCH in the requested context".to_string(),
+        ("sqlite_compileoption_used" | "sqlite_compileoption_get", [tc::Value::Null]) => {
+            Ok(tc::Value::Null)
+        }
+        ("sqlite_compileoption_used", [option]) => Ok(tc::Value::from_i64(i64::from(
+            compile_option_used(&option.to_string()),
+        ))),
+        ("sqlite_compileoption_get", [n]) => Ok(n
+            .to_string()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| COMPILE_OPTIONS.get(n))
+            .map_or(tc::Value::Null, |o| tc::Value::build_text((*o).to_string()))),
+        // A statement prepared again; others are refused before they run.
+        _ => match name.strip_prefix(collations::UNKEPT) {
+            Some(why) => Err(LimboError::ParseError(
+                why.trim_start_matches('\u{1}').to_string(),
             )),
-            ("__ferric_canon", [slot, coll, val]) => {
-                let slot = slot.as_int().unwrap_or(0);
-                let coll = coll.to_string();
-                match val {
-                    tc::Value::Text(t) => {
-                        let out = rules_of(std::ptr::from_ref(conn) as usize).map_or_else(
-                            || t.to_string(),
-                            |r| r.canonicalize_text(slot, &coll, t.as_str()),
-                        );
-                        Ok(tc::Value::build_text(out))
-                    }
-                    other => Ok(other.clone()),
-                }
-            }
-            ("sqlite_compileoption_used" | "sqlite_compileoption_get", [tc::Value::Null]) => {
-                Ok(tc::Value::Null)
-            }
-            ("sqlite_compileoption_used", [option]) => Ok(tc::Value::from_i64(i64::from(
-                compile_option_used(&option.to_string()),
-            ))),
-            ("sqlite_compileoption_get", [n]) => Ok(n
-                .to_string()
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| COMPILE_OPTIONS.get(n))
-                .map_or(tc::Value::Null, |o| tc::Value::build_text((*o).to_string()))),
-            // A statement prepared again; others are refused before they run.
-            _ => match name.strip_prefix(collations::UNKEPT) {
-                Some(why) => Err(LimboError::ParseError(
-                    why.trim_start_matches('\u{1}').to_string(),
-                )),
-                None => self.0.exec_scalar_function(conn, name, args),
-            },
-        }
+            None => Err(LimboError::ParseError(format!("no such function: {name}"))),
+        },
     }
 }
 

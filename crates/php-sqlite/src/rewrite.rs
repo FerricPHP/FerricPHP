@@ -1033,22 +1033,10 @@ fn condition(e: &mut Expr, rules: &Rules) {
 
 /// Whether `op` compares its operands, by their collation.
 fn compares(op: Operator) -> bool {
-    use Operator::{
-        ArrayContains, ArrayOverlap, Equals, Greater, GreaterEquals, Is, IsNot, Less, LessEquals,
-        NotEquals,
-    };
+    use Operator::{Equals, Greater, GreaterEquals, Is, IsNot, Less, LessEquals, NotEquals};
     matches!(
         op,
-        Equals
-            | NotEquals
-            | Is
-            | IsNot
-            | Less
-            | LessEquals
-            | Greater
-            | GreaterEquals
-            | ArrayContains
-            | ArrayOverlap
+        Equals | NotEquals | Is | IsNot | Less | LessEquals | Greater | GreaterEquals
     )
 }
 
@@ -2126,7 +2114,7 @@ fn visit_from(from: &mut FromClause, v: &mut dyn Visit) {
 fn visit_table(t: &mut SelectTable, v: &mut dyn Visit) {
     match t {
         SelectTable::Table(q, _, _) => v.qualified(q),
-        SelectTable::TableCall(q, args, _) => {
+        SelectTable::TableCall(q, args, _, _) => {
             v.qualified(q);
             for e in args {
                 visit_expr(e, v);

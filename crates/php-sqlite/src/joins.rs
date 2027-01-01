@@ -753,7 +753,7 @@ fn table_names(from: &FromClause, names: &mut Vec<String>) {
     let joined = from.joins.iter().map(|j| &j.table);
     for table in std::iter::once(&from.select).chain(joined) {
         let (alias, name) = match &**table {
-            SelectTable::Table(q, alias, _) | SelectTable::TableCall(q, _, alias) => {
+            SelectTable::Table(q, alias, _) | SelectTable::TableCall(q, _, alias, _) => {
                 (alias, q.name.as_str())
             }
             SelectTable::Select { alias, .. } => (alias, ""),

@@ -1543,6 +1543,7 @@ fn rewrite_select_table(tbl: &mut SelectTable, rules: &Rules, has_star: bool) {
         select: sub_select,
         alias: Some(As::As(alias_name)),
         lateral: false,
+        set_operation_input: false,
     };
 }
 

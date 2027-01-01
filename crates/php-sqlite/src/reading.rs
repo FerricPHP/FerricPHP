@@ -20,8 +20,8 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use turso_core as tc;
-use turso_core::ast::ResolveType;
-use turso_core::{Insn, LimboError, NamespaceId};
+
+use turso_core::{ErrorAction, HaltAction, Insn, LimboError, NamespaceId};
 
 type Result<T> = std::result::Result<T, LimboError>;
 
@@ -285,8 +285,7 @@ fn leads(program: &tc::Program, at: usize, insn: &Insn) -> Leads {
         match program.cursor_ref.get(cursor) {
             // Of the virtual ones only `sqlite_schema` is one in the file.
             Some((_, tc::CursorType::VirtualTable(table))) => {
-                let mut names = table.columns.iter().filter_map(|c| c.name.as_deref());
-                names.any(|name| name == "rootpage")
+                table.columns.iter().any(|c| c.name == "rootpage")
             }
             _ => program.insns.iter().any(opens),
         }
@@ -620,7 +619,19 @@ fn rolls_back(conn: &Arc<tc::Connection>, stmt: &tc::Statement) -> bool {
             schema.triggers(NamespaceId::ROOT).any(|t| raises(&t.sql))
         })
     };
-    matches!(program.resolve_type, ResolveType::Rollback)
+    let undoes = |insn: &Insn| {
+        matches!(
+            insn,
+            Insn::Halt {
+                on_error: HaltAction::Error(ErrorAction::Rollback),
+                ..
+            } | Insn::HaltIfNull {
+                on_error: ErrorAction::Rollback,
+                ..
+            }
+        )
+    };
+    program.insns.iter().any(undoes)
         || program.insns.iter().any(calls)
             && (fires(1) || program.write_databases.iter().any(fires))
 }
@@ -689,14 +700,11 @@ impl Beside {
         let program = stmt.get_program();
         let alone = &program.needs_stmt_subtransactions;
         alone.store(self.partly, Ordering::Relaxed);
-        let fails_there = program.resolve_type == ResolveType::Fail;
         readings.held.set(self.was_held);
         let keeps = match &done {
             Ok(_) => true,
-            Err(LimboError::Raise(how, _)) => *how == ResolveType::Fail,
-            Err(e) if e.is_constraint_failure() && fails_there => {
-                !matches!(e, LimboError::ForeignKeyConstraint(_))
-            }
+            Err(LimboError::Raise(how, _)) => *how == ErrorAction::Fail,
+            Err(e) if e.error_action() == ErrorAction::Fail => true,
             Err(e) => !self.partly || is_refused(e),
         };
         if done.is_err() {

@@ -27,9 +27,7 @@ use turso_core::ast::{
     TriggerCmd, With,
 };
 use turso_core::function::FuncCtx;
-use turso_core::{
-    CmdContext, Connection, Func, Insn, LimboError, NamespaceId, ProgramBuilder, Value,
-};
+use turso_core::{CmdContext, Connection, Insn, LimboError, NamespaceId, ProgramBuilder, Value};
 
 /// A statement with the values of its parameters.
 pub(crate) type Step = (String, Vec<Value>);
@@ -929,13 +927,15 @@ pub(crate) fn reads_triggers(program: &mut ProgramBuilder, of: Option<usize>) {
     if let Some(id) = of.and_then(|id| i64::try_from(id).ok()) {
         program.emit_int(id, first);
     }
-    let name = "__ferric_rtree_triggers".to_string();
     let register = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
     program.emit_insn(Insn::Function {
         constant_mask: 0,
         start_reg: register(first),
         dest: register(first + 1),
-        func: FuncCtx::new(Func::Dialect(name), usize::from(of.is_some())),
+        func: FuncCtx::new(
+            dialect::own("__ferric_rtree_triggers"),
+            usize::from(of.is_some()),
+        ),
     });
 }
 

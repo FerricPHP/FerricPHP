@@ -4510,11 +4510,8 @@ impl Connection {
                 }
                 let auto_guard = self.begin_unique_guard(obj.id == tc::MAIN_DB_ID);
                 if is_replace && has_del_trigger {
-                    let all_cols: Vec<String> = btree
-                        .columns()
-                        .iter()
-                        .filter_map(|c| c.name.clone())
-                        .collect();
+                    let all_cols: Vec<String> =
+                        btree.columns().iter().map(|c| c.name.clone()).collect();
                     let target_cols: Vec<String> = if columns.is_empty() {
                         all_cols.clone()
                     } else {
@@ -4525,7 +4522,7 @@ impl Connection {
                         .columns()
                         .iter()
                         .find(|c| c.is_rowid_alias())
-                        .and_then(|c| c.name.as_deref())
+                        .map(|c| c.name.as_str())
                     {
                         if !key_sets
                             .iter()
@@ -4599,11 +4596,8 @@ impl Connection {
                         kind: RecursiveDmlKind::ReplaceOnly,
                     }));
                 }
-                let col_names: Vec<String> = btree
-                    .columns()
-                    .iter()
-                    .filter_map(|c| c.name.clone())
-                    .collect();
+                let col_names: Vec<String> =
+                    btree.columns().iter().map(|c| c.name.clone()).collect();
                 let prev_rowids = self.fetch_matching_rowids(&table, None);
                 let direct_count = match &body {
                     InsertBody::Select(sel, _) => match &sel.body.select {
@@ -4654,11 +4648,8 @@ impl Connection {
                     return Ok(None);
                 }
                 let auto_guard = self.begin_unique_guard(obj.id == tc::MAIN_DB_ID);
-                let col_names: Vec<String> = btree
-                    .columns()
-                    .iter()
-                    .filter_map(|c| c.name.clone())
-                    .collect();
+                let col_names: Vec<String> =
+                    btree.columns().iter().map(|c| c.name.clone()).collect();
                 let before_rows = self.fetch_table_rows(&table, &col_names);
                 let where_s = where_clause.as_ref().map(std::string::ToString::to_string);
                 let direct_ids = self.fetch_matching_rowids(&table, where_s.as_deref());

@@ -1,0 +1,10 @@
+# Builds with the engine in modules/turso instead of the one Cargo.toml names:
+# cargo --config scripts/turso-local.toml build -p php-cli
+# (Don't commit the Cargo.lock that this writes.)
+[patch.crates-io]
+turso_ast = { path = "modules/turso/ast" }
+turso_core = { path = "modules/turso/core" }
+turso_ext = { path = "modules/turso/extensions/core" }
+turso_macros = { path = "modules/turso/macros" }
+turso_parser = { path = "modules/turso/sqlite/parser" }
+turso_sqlite = { path = "modules/turso/sqlite/frontend" }

@@ -675,11 +675,7 @@ fn rows(
             let view = s.get_view(root, &table);
             let columns = match (&view, s.get_table(root, &table)) {
                 (Some(view), _) => dialect::column_names(&view.columns),
-                (None, Some(t)) => t
-                    .columns()
-                    .iter()
-                    .map(|c| c.name.clone().unwrap_or_default())
-                    .collect(),
+                (None, Some(t)) => t.columns().iter().map(|c| c.name.clone()).collect(),
                 (None, None) => return None,
             };
             Some((name.to_string(), table, view, columns))
@@ -866,9 +862,8 @@ fn declared(conn: &Arc<tc::Connection>, view: &View) -> Vec<Option<String>> {
             conn.with_schema(id, |s| {
                 let t = s.get_table(tc::NamespaceId::ROOT, q.name.as_str())?;
                 let of = t.columns().iter().filter(|c| !c.hidden());
-                let of: Vec<(String, String)> = of
-                    .map(|c| (c.name.clone().unwrap_or_default(), c.ty_str.clone()))
-                    .collect();
+                let of: Vec<(String, String)> =
+                    of.map(|c| (c.name.clone(), c.ty_str.clone())).collect();
                 Some((compat::quoted(database), of))
             })
         });

@@ -686,7 +686,7 @@ impl Walk<'_> {
                     source_of(name, object)
                 }
             }
-            SelectTable::TableCall(q, _, alias) => {
+            SelectTable::TableCall(q, _, alias, _) => {
                 let table = q.name.as_str().to_string();
                 let name = alias_of(alias).unwrap_or_else(|| table.clone());
                 source_of(name, self.find(None, &table))
@@ -715,6 +715,7 @@ impl Walk<'_> {
                 select,
                 alias: Some(As::As(Name::exact(source.name.clone()))),
                 lateral: false,
+                set_operation_input: false,
             };
             self.changed = true;
         }
@@ -784,7 +785,7 @@ impl Walk<'_> {
 
     fn joined_table(&mut self, t: &mut SelectTable) -> Done {
         match t {
-            SelectTable::TableCall(_, args, _) => {
+            SelectTable::TableCall(_, args, _, _) => {
                 for e in args {
                     self.expr(e)?;
                 }
@@ -1030,7 +1031,7 @@ impl Walk<'_> {
             let columns = if key.parent_columns.is_empty() {
                 let all = parent.table.iter().flat_map(|t| t.columns());
                 all.filter(|c| c.primary_key())
-                    .filter_map(|c| c.name.clone())
+                    .map(|c| c.name.clone())
                     .collect()
             } else {
                 key.parent_columns.to_vec()
