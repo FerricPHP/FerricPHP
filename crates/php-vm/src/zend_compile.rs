@@ -5466,12 +5466,7 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 Znode::Cv(self.lookup_cv(&n.name))
             }
-            // `$this`: unused where it exists, else `ZEND_FETCH_THIS`
-            // (`zend_delayed_compile_prop`).
-            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
-                self.delayed_prop_container(object, &mut delayed, FETCH_RW)?
-            }
-            ExprKind::Var(_) => return Err(unsup()),
+            // (`$this` too: unused where it exists, else `ZEND_FETCH_THIS`.)
             _ => self.delayed_prop_container(object, &mut delayed, FETCH_RW)?,
         };
         // `zend_delayed_compile_prop`: the name compiled after the object
