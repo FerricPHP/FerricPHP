@@ -449,7 +449,7 @@ Every item gets a test with C's output, and a commit in the engine where the cha
   - [x] `PRAGMA integrity_check` and `quick_check` say what C says
   - [ ] a `DELETE` or `UPDATE` in a damaged file changes as many rows as C's before it stops, and what is in pages that were freed (`gaps/damaged_files`: 91 of 3,532 lines)
 - [x] **Task 15: row order.** The engine has a port of C's planner (`where.c`) and merges subqueries as `flattenSubquery()` does. None of 43,400 random queries gives its rows in another order (`gaps/order_of_random_queries`, `order_of_subqueries`, `merged_subqueries`, `like_reads_index`), and none of the 760 and 5,544 above.
-  - [ ] The authorizer is asked about the queries in a query after all their names, as C does it.
+  - [x] The authorizer is asked about the queries in a query after all their names, as C does it (`gaps/authorizer_order`).
 - [ ] **Task 16: prepared statements.** A select takes 3 times as many instructions as C, an insert too. Also `group_concat()` and a select of a subquery. About 2 hours.
 - [x] **Task 17: full-text searches with the index,** with C's language for searches, `bm25()`, `snippet()`, `matchinfo()` and tables with `content=''`.
 - [x] **Task 18: the other full-text options and modules:** `detail=none` and `column`, `contentless_delete=1`, `languageid=`, `compress=`; `fts5vocab`, `fts4aux` and `fts3tokenize`.

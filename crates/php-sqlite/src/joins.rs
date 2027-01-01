@@ -46,14 +46,19 @@ const AGGREGATES: [&str; 6] = ["count", "sum", "total", "avg", "min", "max"];
 pub(crate) fn aggregates(rules: &Rules, e: &Expr) -> bool {
     let mut is_found = false;
     let _ = walk_expr(e, &mut |part: &Expr| {
-        is_found |= is_aggregate(rules, part, &AGGREGATES) || is_aggregate(rules, part, &ORDERED);
+        is_found |= is_aggregate(rules, part);
         Ok(WalkControl::Continue)
     });
     is_found
 }
 
+/// Whether `e` is a call of an aggregate.
+pub(crate) fn is_aggregate(rules: &Rules, e: &Expr) -> bool {
+    is_one_of(rules, e, &AGGREGATES) || is_one_of(rules, e, &ORDERED)
+}
+
 /// Whether `e` is a call of one of `names` or of an aggregate of the application.
-fn is_aggregate(rules: &Rules, e: &Expr, names: &[&str]) -> bool {
+fn is_one_of(rules: &Rules, e: &Expr, names: &[&str]) -> bool {
     match e {
         Expr::FunctionCall {
             name,
@@ -265,7 +270,7 @@ impl Order<'_> {
     }
 
     fn is_aggregate(&self, e: &Expr, names: &[&str]) -> bool {
-        is_aggregate(self.rules, e, names)
+        is_one_of(self.rules, e, names)
     }
 
     /// The tables of `from`, if they are all ordinary ones.

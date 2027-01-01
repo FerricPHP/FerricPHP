@@ -1,0 +1,1178 @@
+== select * from v
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,a,main,N
+20,v,bb,main,N
+20,v,cc,main,N
+20,v,upper(b),main,N
+21,N,N,N,v
+a|bb|cc|upper(b) 1|3|2|3
+[1,"x",2.5,"X"]
+[2,"X",3.0,"X"]
+[3,"y",4.0,"Y"]
+[4,"z",5.0,"Z"]
+== select a, cc, * from v where cc>2
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,a,main,N
+20,v,cc,main,N
+20,v,a,main,N
+20,v,bb,main,N
+20,v,cc,main,N
+20,v,upper(b),main,N
+20,v,cc,main,N
+21,N,N,N,v
+a|cc|a|bb|cc|upper(b) 1|2|1|3|2|3
+[1,2.5,1,"x",2.5,"X"]
+[2,3.0,2,"X",3.0,"X"]
+[3,4.0,3,"y",4.0,"Y"]
+[4,5.0,4,"z",5.0,"Z"]
+== select x.a from (select a from t limit 3) x order by a desc
+21,N,N,N,N
+20,t,a,main,N
+21,N,N,N,N
+20,t,,N,N
+a 1
+[4]
+[3]
+[2]
+== select a from (select a from t limit 3) order by a desc
+21,N,N,N,N
+20,t,a,main,N
+21,N,N,N,N
+20,t,,N,N
+a 1
+[4]
+[3]
+[2]
+== select a from (select a from t order by c desc limit 2)
+21,N,N,N,N
+20,t,a,main,N
+20,t,c,main,N
+21,N,N,N,N
+a 1
+[4]
+[3]
+== select a from (select a from t order by c desc limit 2) limit 1
+21,N,N,N,N
+20,t,a,main,N
+20,t,c,main,N
+21,N,N,N,N
+a 1
+[4]
+== select count(*) from (select a from t limit 2)
+21,N,N,N,N
+20,t,a,main,N
+31,N,count,N,N
+21,N,N,N,N
+20,t,,N,N
+count(*) 1
+[2]
+== select * from vv
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,a,main,vv
+20,v,bb,main,vv
+20,v,cc,main,vv
+20,v,a,main,vv
+20,vv,a,main,N
+20,vv,bb,main,N
+20,vv,cc,main,N
+21,N,N,N,vv
+21,N,N,N,v
+a|bb|cc 1|3|2
+[2,"X",3.0]
+[3,"y",4.0]
+[4,"z",5.0]
+== select bb, count(*) from v group by bb
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,bb,main,N
+31,N,count,N,N
+20,v,bb,main,N
+21,N,N,N,v
+bb|count(*) 3|1
+["x",2]
+["y",1]
+["z",1]
+== select distinct bb from v
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,bb,main,N
+21,N,N,N,v
+bb 3
+["x"]
+["y"]
+["z"]
+== select bb from v order by bb desc, a
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,bb,main,N
+20,v,bb,main,N
+20,v,a,main,N
+21,N,N,N,v
+bb 3
+["z"]
+["y"]
+["x"]
+["X"]
+== select v.a, u.c from v left join u on v.bb=u.b
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,a,main,N
+20,u,c,main,N
+20,v,bb,main,N
+20,u,b,main,N
+21,N,N,N,v
+a|c 1|1
+[1,5]
+[2,5]
+[3,6]
+[3,8]
+[4,null]
+== select u.a, v.cc from u left join v on v.a=u.a
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,u,a,main,N
+20,v,cc,main,N
+20,v,a,main,N
+20,u,a,main,N
+21,N,N,N,v
+a|cc 1|2
+[1,2.5]
+[3,4.0]
+[9,null]
+[3,4.0]
+== select u.a, v.cc, v.bb from u left join v on v.a=u.a where v.cc is null
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,u,a,main,N
+20,v,cc,main,N
+20,v,bb,main,N
+20,v,cc,main,N
+20,v,a,main,N
+20,u,a,main,N
+21,N,N,N,v
+a|cc|bb 1|5|5
+[9,null,null]
+== select * from un
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|b 1|3
+[1,"x"]
+[2,"X"]
+[3,"y"]
+[4,"z"]
+[1,"X"]
+[3,"Y"]
+[9,"q"]
+[3,"y"]
+== select a from un where b='x'
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a 1
+[1]
+[2]
+[1]
+== select a,b from un order by b, a desc
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+20,un,b,main,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|b 1|3
+[9,"q"]
+[2,"X"]
+[1,"x"]
+[1,"X"]
+[3,"y"]
+[3,"Y"]
+[3,"y"]
+[4,"z"]
+== select a,b from un order by b desc limit 3
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|b 1|3
+[4,"z"]
+[3,"y"]
+[3,"Y"]
+== select a,b from un order by 2 limit 2 offset 1
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|b 1|3
+[1,"x"]
+[2,"X"]
+== select un.a, t.c from un join t on un.a=t.a
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,t,c,main,N
+20,un,a,main,N
+20,t,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|c 1|2
+[1,1.5]
+[2,2.0]
+[3,3.0]
+[4,4.0]
+[1,1.5]
+[3,3.0]
+[3,3.0]
+== select t.a, un.b from t left join un on un.a=t.a
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,t,a,main,N
+20,un,b,main,N
+20,un,a,main,N
+20,t,a,main,N
+20,t,,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|b 1|3
+[1,"x"]
+[1,"X"]
+[2,"X"]
+[3,"y"]
+[3,"Y"]
+[3,"y"]
+[4,"z"]
+== select a,b from un union select a, b from un
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+21,N,N,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|b 1|3
+[1,"X"]
+[2,"X"]
+[3,"y"]
+[4,"z"]
+[9,"q"]
+== select max(a), b from un
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+31,N,max,N,N
+20,un,a,main,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+max(a)|b 1|3
+[9,"q"]
+== select b from un group by b
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,b,main,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+b 3
+["q"]
+["x"]
+["y"]
+["z"]
+== select * from sq
+21,N,N,N,N
+20,t,a,main,sq
+31,N,max,N,sq
+20,u,c,main,sq
+20,u,a,main,sq
+20,t,a,main,sq
+20,sq,a,main,N
+20,sq,m,main,N
+21,N,N,N,sq
+20,t,,N,N
+21,N,N,N,N
+a|m 1|1
+[1,5]
+[2,null]
+[3,8]
+[4,null]
+== select a from sq where m>5
+21,N,N,N,N
+20,t,a,main,sq
+31,N,max,N,sq
+20,u,c,main,sq
+20,u,a,main,sq
+20,t,a,main,sq
+20,sq,a,main,N
+20,sq,m,main,N
+21,N,N,N,sq
+20,t,,N,N
+21,N,N,N,N
+a 1
+[3]
+== select * from wh
+21,N,N,N,N
+20,t,a,main,wh
+20,t,b,main,wh
+20,u,a,main,wh
+20,t,a,main,wh
+20,wh,a,main,N
+20,wh,b,main,N
+21,N,N,N,wh
+21,N,N,N,N
+a|b 1|3
+[1,"x"]
+[3,"y"]
+== select wh.a, un.b from wh, un where wh.a=un.a
+21,N,N,N,N
+20,t,a,main,wh
+20,t,b,main,wh
+20,u,a,main,wh
+20,t,a,main,wh
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,wh,a,main,N
+20,un,b,main,N
+20,wh,a,main,N
+20,un,a,main,N
+21,N,N,N,wh
+20,t,,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,N
+a|b 1|3
+[1,"x"]
+[3,"y"]
+[1,"X"]
+[3,"Y"]
+[3,"y"]
+== select (select cc from v where v.a=t.a) from t
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,cc,main,N
+20,v,a,main,N
+20,t,a,main,N
+20,t,,N,N
+21,N,N,N,N
+21,N,N,N,v
+(select cc from v where v.a=t.a) 2
+[2.5]
+[3.0]
+[4.0]
+[5.0]
+== select a from t where exists(select 1 from v where v.a=t.a and cc>3)
+21,N,N,N,N
+20,t,a,main,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,a,main,N
+20,t,a,main,N
+20,v,cc,main,N
+20,t,,N,N
+21,N,N,N,N
+21,N,N,N,v
+a 1
+[3]
+[4]
+== select a from t where a in (select a from un where b='y')
+21,N,N,N,N
+20,t,a,main,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+20,t,a,main,N
+20,t,,N,N
+21,N,N,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a 1
+[3]
+== select rowid from v
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,ROWID,main,N
+21,N,N,N,v
+20,t,,N,N
+rowid 5
+[null]
+[null]
+[null]
+[null]
+== select v.rowid, a from (select * from t) v
+21,N,N,N,N
+20,t,a,main,N
+20,t,b,main,N
+20,t,c,main,N
+20,t,d,main,N
+21,N,N,N,N
+20,t,,N,N
+rowid|a 5|1
+[null,1]
+[null,2]
+[null,3]
+[null,4]
+== select x."upper(b)" from v x
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,upper(b),main,N
+21,N,N,N,v
+upper(b) 3
+["X"]
+["X"]
+["Y"]
+["Z"]
+== select typeof(c), c from (select c from t union all select c from u)
+21,N,N,N,N
+20,u,c,main,N
+20,t,c,main,N
+31,N,typeof,N,N
+21,N,N,N,N
+21,N,N,N,N
+21,N,N,N,N
+typeof(c)|c 3|2
+["real",1.5]
+["real",2.0]
+["real",3.0]
+["real",4.0]
+["real",5.0]
+["real",6.0]
+["real",7.0]
+["real",8.0]
+== select a from (select * from (select * from (select a from t where a>1) where a<4) where a<>3)
+21,N,N,N,N
+20,t,a,main,N
+20,t,a,main,N
+21,N,N,N,N
+21,N,N,N,N
+21,N,N,N,N
+20,t,,N,N
+a 1
+[2]
+== with z as (select a,b from t) select z1.a, z2.b from z z1, z z2 where z1.a=z2.a+1
+21,N,N,N,N
+20,t,a,main,z
+20,t,b,main,z
+20,t,a,main,z
+20,t,b,main,z
+21,N,N,N,z
+21,N,N,N,z
+20,t,,N,N
+a|b 1|3
+[2,"x"]
+[3,"X"]
+[4,"y"]
+== with z as materialized (select a,b from t where a>1) select * from z where a=2
+21,N,N,N,N
+20,t,a,main,z
+20,t,b,main,z
+20,t,a,main,z
+21,N,N,N,z
+a|b 1|3
+[2,"X"]
+== with z as not materialized (select a,b from t) select * from z z1 join z z2 using(a)
+21,N,N,N,N
+20,t,a,main,z
+20,t,b,main,z
+20,t,a,main,z
+20,t,b,main,z
+21,N,N,N,z
+21,N,N,N,z
+a|b|b 1|3|3
+[1,"x","x"]
+[2,"X","X"]
+[3,"y","y"]
+[4,"z","z"]
+== select * from (select a, b from t) natural join (select a, c from u)
+21,N,N,N,N
+20,t,a,main,N
+20,t,b,main,N
+20,u,a,main,N
+20,u,c,main,N
+21,N,N,N,N
+21,N,N,N,N
+a|b|c 1|3|1
+[1,"x",5]
+[3,"y",6]
+[3,"y",8]
+== select * from (select 1 as one, a from t) where one=1
+21,N,N,N,N
+20,t,a,main,N
+21,N,N,N,N
+20,t,,N,N
+one|a 1|1
+[1,1]
+[1,2]
+[1,3]
+[1,4]
+== select sum(a) over (order by a) from (select a from t where a>1)
+21,N,N,N,N
+20,t,a,main,N
+20,t,a,main,N
+31,N,sum,N,N
+21,N,N,N,N
+21,N,N,N,N
+20,t,,N,N
+sum(a) over (order by a) 1
+[2]
+[5]
+[9]
+== select a, b from (select a, b, random() r from t) where r is not null
+21,N,N,N,N
+20,t,a,main,N
+20,t,b,main,N
+31,N,random,N,N
+21,N,N,N,N
+a|b 1|3
+[1,"x"]
+[2,"X"]
+[3,"y"]
+[4,"z"]
+== select x.b = u.b, u.b = x.b, x.b, u.b from (select b||'' as b from t) x, u
+21,N,N,N,N
+20,t,b,main,N
+20,u,b,main,N
+20,u,b,main,N
+20,u,b,main,N
+21,N,N,N,N
+x.b = u.b|u.b = x.b|b|b 1|1|3|3
+[0,0,"x","X"]
+[0,0,"x","Y"]
+[0,0,"x","q"]
+[0,0,"x","y"]
+[1,1,"X","X"]
+[0,0,"X","Y"]
+[0,0,"X","q"]
+[0,0,"X","y"]
+[0,0,"y","X"]
+[0,0,"y","Y"]
+[0,0,"y","q"]
+[1,1,"y","y"]
+[0,0,"z","X"]
+[0,0,"z","Y"]
+[0,0,"z","q"]
+[0,0,"z","y"]
+== select x.b from (select b||'' as b from t) x join t on x.b = t.b
+21,N,N,N,N
+20,t,b,main,N
+20,t,b,main,N
+21,N,N,N,N
+b 3
+["x"]
+["X"]
+["y"]
+["z"]
+== select x.b from (select b||'' as b from t) x join t on t.b = x.b
+21,N,N,N,N
+20,t,b,main,N
+20,t,b,main,N
+21,N,N,N,N
+b 3
+["x"]
+["x"]
+["X"]
+["X"]
+["y"]
+["z"]
+== select x.b from (select b collate nocase as b from u) x join t on x.b = t.b
+21,N,N,N,N
+20,u,b,main,N
+20,t,b,main,N
+21,N,N,N,N
+b 3
+["X"]
+["X"]
+["Y"]
+["y"]
+== select x.b from (select b collate nocase as b from u) x where x.b='y'
+21,N,N,N,N
+20,u,b,main,N
+21,N,N,N,N
+b 3
+["Y"]
+["y"]
+== select a from (select a, b from t order by b desc) order by b
+21,N,N,N,N
+20,t,a,main,N
+20,t,b,main,N
+20,t,b,main,N
+21,N,N,N,N
+a 1
+[1]
+[2]
+[3]
+[4]
+== select group_concat(a) from (select a from t order by c desc)
+21,N,N,N,N
+20,t,a,main,N
+20,t,c,main,N
+31,N,group_concat,N,N
+21,N,N,N,N
+group_concat(a) 3
+["4,3,2,1"]
+== select count(*), group_concat(a) from (select a from t order by d)
+21,N,N,N,N
+20,t,a,main,N
+20,t,d,main,N
+31,N,count,N,N
+31,N,group_concat,N,N
+21,N,N,N,N
+count(*)|group_concat(a) 1|3
+[4,"4,3,2,1"]
+== update t set d=(select cc from v where v.a=t.a) where a in (select a from vv) returning a,d
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,cc,main,N
+20,v,a,main,N
+20,t,a,main,N
+23,t,d,main,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,a,main,vv
+20,v,bb,main,vv
+20,v,cc,main,vv
+20,v,a,main,vv
+20,vv,a,main,N
+20,t,a,main,N
+21,N,N,N,N
+21,N,N,N,vv
+21,N,N,N,v
+20,t,,N,N
+21,N,N,N,N
+21,N,N,N,v
+20,t,a,main,N
+20,t,d,main,N
+a|d 1|2
+[2,3.0]
+[3,4.0]
+[4,5.0]
+== delete from u where a in (select a from un where a=9) returning a
+9,u,N,main,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,a,main,N
+20,u,a,main,N
+21,N,N,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+20,u,a,main,N
+a
+== insert into u select a, bb, cc from vv returning *
+18,u,N,main,N
+21,N,N,N,N
+20,t,a,main,v
+20,t,b,main,v
+20,t,c,main,v
+31,N,upper,N,v
+20,t,b,main,v
+20,v,a,main,vv
+20,v,bb,main,vv
+20,v,cc,main,vv
+20,v,a,main,vv
+20,vv,a,main,N
+20,vv,bb,main,N
+20,vv,cc,main,N
+21,N,N,N,vv
+21,N,N,N,v
+20,u,a,main,N
+20,u,b,main,N
+20,u,c,main,N
+a|b|c 1|3|1
+[2,"X",3]
+[3,"y",4]
+[4,"z",5]
+== select * from u
+21,N,N,N,N
+20,u,a,main,N
+20,u,b,main,N
+20,u,c,main,N
+a|b|c 1|3|1
+[1,"X",5]
+[3,"Y",6]
+[3,"y",8]
+[2,"X",3]
+[3,"y",4]
+[4,"z",5]
+[2,"X",3]
+[3,"y",4]
+[4,"z",5]
+== select a from un where a = 3 or b = 'q'
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,a,main,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a 1
+[3]
+[3]
+[3]
+[3]
+[3]
+== select un.a from un where un.a between 2 and 3 and un.b like 'y%'
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,a,main,N
+31,N,like,N,N
+20,un,b,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a 1
+[3]
+[3]
+[3]
+[3]
+[3]
+== select x.a from un x join un y on x.a=y.a where x.b='y' order by x.a limit 3
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+20,un,a,main,N
+20,un,a,main,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a 1
+[3]
+[3]
+[3]
+== select count(*) from un
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+31,N,count,N,N
+21,N,N,N,N
+21,N,N,N,N
+count(*) 1
+[13]
+== select count(*) from un where a>1
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+31,N,count,N,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+count(*) 1
+[11]
+== select a+1 as s from un order by s desc limit 2
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+s 1
+[5]
+[5]
+== select a from un order by a+1
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a 1
+[1]
+[1]
+[2]
+[2]
+[2]
+[3]
+[3]
+[3]
+[3]
+[3]
+[4]
+[4]
+[4]
+== select * from un x left join un y on x.a=y.a and y.b='y' order by x.a, x.b, y.a limit 9
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,b,main,N
+20,un,a,main,N
+20,un,b,main,N
+20,un,a,main,N
+20,un,a,main,N
+20,un,b,main,N
+20,un,a,main,N
+20,un,b,main,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|b|a|b 1|3|5|5
+[1,"x",null,null]
+[1,"X",null,null]
+[2,"X",null,null]
+[2,"X",null,null]
+[2,"X",null,null]
+[3,"y",3,"Y"]
+[3,"y",3,"y"]
+[3,"y",3,"y"]
+[3,"y",3,"y"]
+== select a, a from un order by a desc
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,un,a,main,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+a|a 1|1
+[4,4]
+[4,4]
+[4,4]
+[3,3]
+[3,3]
+[3,3]
+[3,3]
+[3,3]
+[2,2]
+[2,2]
+[2,2]
+[1,1]
+[1,1]
+== select (select b from un where un.a=t.a) from t
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,b,main,N
+20,un,a,main,N
+20,t,a,main,N
+20,t,,N,N
+21,N,N,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+(select b from un where un.a=t.a) 3
+["x"]
+["X"]
+["y"]
+["z"]
+== select a from un where a in (select a from u) order by a
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,u,a,main,N
+20,un,a,main,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,N
+a 1
+[1]
+[1]
+[2]
+[2]
+[2]
+[3]
+[3]
+[3]
+[3]
+[3]
+[4]
+[4]
+[4]
+== select a, (select count(*) from u where u.a=un.a) n from un order by n desc, a limit 4
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+31,N,count,N,N
+20,u,a,main,N
+20,un,a,main,N
+20,un,a,main,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,N
+a|n 1|1
+[3,4]
+[3,4]
+[3,4]
+[3,4]
+== select count(*) from main.t
+21,N,N,N,N
+31,N,count,N,N
+20,t,,main,N
+count(*) 1
+[4]
+== with z as (select a from u) select 1
+21,N,N,N,N
+1 1
+[1]
+== select * from (select a from u limit 2) x join (select b from u limit 2) y
+21,N,N,N,N
+20,u,a,main,N
+20,u,b,main,N
+21,N,N,N,N
+21,N,N,N,N
+a|b 1|3
+[1,"X"]
+[1,"X"]
+[3,"X"]
+[3,"X"]
+== select max(a) over (order by b) from u
+21,N,N,N,N
+31,N,max,N,N
+20,u,a,main,N
+20,u,b,main,N
+21,N,N,N,N
+max(a) over (order by b) 1
+[2]
+[2]
+[2]
+[3]
+[3]
+[3]
+[3]
+[4]
+[4]
+== with recursive c(n) as (select 1 union all select n+1 from c where n<3) select n from c
+21,N,N,N,N
+21,N,N,N,c
+33,N,N,N,c
+21,N,N,N,c
+21,N,N,N,c
+n 1
+[1]
+[2]
+[3]
+== select a from u union select b from u union all select c from u
+21,N,N,N,N
+20,u,c,main,N
+20,u,b,main,N
+20,u,a,main,N
+21,N,N,N,N
+21,N,N,N,N
+21,N,N,N,N
+21,N,N,N,N
+a 1
+[1]
+[2]
+[3]
+[4]
+["X"]
+["Y"]
+["y"]
+["z"]
+[5]
+[6]
+[8]
+[3]
+[4]
+[5]
+[3]
+[4]
+[5]
+== select exists(select 1 from un where a=9), exists(select 1 from un where a=10)
+21,N,N,N,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+20,u,a,main,un
+20,u,b,main,un
+20,t,a,main,un
+20,t,b,main,un
+20,un,a,main,N
+21,N,N,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,N
+21,N,N,N,un
+21,N,N,N,un
+21,N,N,N,un
+exists(select 1 from un where a=9)|exists(select 1 from un where a=10) 1|1
+[0,0]

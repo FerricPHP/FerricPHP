@@ -116,6 +116,7 @@ gaps! {
     authorizer_calls,
     authorizer_functions,
     authorizer_schema,
+    authorizer_order,
 
     // Several connections and processes.
     transactions_lock,

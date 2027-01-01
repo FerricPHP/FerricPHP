@@ -4478,7 +4478,7 @@ dependencies = [
 [[package]]
 name = "turso_ast"
 version = "0.9.0-pre.13"
-source = "git+https://github.com/FerricPHP/turso?rev=2b78b463a7883739f722d7066b196e30aa753f67#2b78b463a7883739f722d7066b196e30aa753f67"
+source = "git+https://github.com/FerricPHP/turso?rev=3e9fc1e32fab34f5742917750d7fb2b7628d8e39#3e9fc1e32fab34f5742917750d7fb2b7628d8e39"
 dependencies = [
  "bitflags",
  "compact_str",
@@ -4492,7 +4492,7 @@ dependencies = [
 [[package]]
 name = "turso_core"
 version = "0.9.0-pre.13"
-source = "git+https://github.com/FerricPHP/turso?rev=2b78b463a7883739f722d7066b196e30aa753f67#2b78b463a7883739f722d7066b196e30aa753f67"
+source = "git+https://github.com/FerricPHP/turso?rev=3e9fc1e32fab34f5742917750d7fb2b7628d8e39#3e9fc1e32fab34f5742917750d7fb2b7628d8e39"
 dependencies = [
  "aegis",
  "aes",
@@ -4563,7 +4563,7 @@ dependencies = [
 [[package]]
 name = "turso_ext"
 version = "0.9.0-pre.13"
-source = "git+https://github.com/FerricPHP/turso?rev=2b78b463a7883739f722d7066b196e30aa753f67#2b78b463a7883739f722d7066b196e30aa753f67"
+source = "git+https://github.com/FerricPHP/turso?rev=3e9fc1e32fab34f5742917750d7fb2b7628d8e39#3e9fc1e32fab34f5742917750d7fb2b7628d8e39"
 dependencies = [
  "chrono",
  "getrandom 0.4.3",
@@ -4573,7 +4573,7 @@ dependencies = [
 [[package]]
 name = "turso_macros"
 version = "0.9.0-pre.13"
-source = "git+https://github.com/FerricPHP/turso?rev=2b78b463a7883739f722d7066b196e30aa753f67#2b78b463a7883739f722d7066b196e30aa753f67"
+source = "git+https://github.com/FerricPHP/turso?rev=3e9fc1e32fab34f5742917750d7fb2b7628d8e39#3e9fc1e32fab34f5742917750d7fb2b7628d8e39"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4583,7 +4583,7 @@ dependencies = [
 [[package]]
 name = "turso_parser"
 version = "0.9.0-pre.13"
-source = "git+https://github.com/FerricPHP/turso?rev=2b78b463a7883739f722d7066b196e30aa753f67#2b78b463a7883739f722d7066b196e30aa753f67"
+source = "git+https://github.com/FerricPHP/turso?rev=3e9fc1e32fab34f5742917750d7fb2b7628d8e39#3e9fc1e32fab34f5742917750d7fb2b7628d8e39"
 dependencies = [
  "memchr",
  "turso_ast",
@@ -4593,7 +4593,7 @@ dependencies = [
 [[package]]
 name = "turso_sqlite"
 version = "0.9.0-pre.13"
-source = "git+https://github.com/FerricPHP/turso?rev=2b78b463a7883739f722d7066b196e30aa753f67#2b78b463a7883739f722d7066b196e30aa753f67"
+source = "git+https://github.com/FerricPHP/turso?rev=3e9fc1e32fab34f5742917750d7fb2b7628d8e39#3e9fc1e32fab34f5742917750d7fb2b7628d8e39"
 dependencies = [
  "turso_core",
  "turso_parser",

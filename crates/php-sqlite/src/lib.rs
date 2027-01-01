@@ -44,6 +44,7 @@ mod authorize;
 mod beside;
 pub mod blob;
 mod collations;
+mod coding;
 mod compat;
 pub mod constants;
 mod conv;
