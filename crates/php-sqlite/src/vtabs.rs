@@ -232,6 +232,9 @@ pub(crate) fn only_read(meta: &VTabMeta) -> String {
 fn changed(table: &QualifiedName, rules: &Rules) -> tc::Result<Option<VTabMeta>> {
     let db = table.namespace.as_ref().map(|n| n.as_str());
     let name = table.name.as_str();
+    if is_temp_schema(db, name) {
+        return Err(refused_schema("modified"));
+    }
     let meta = rules.vtab_meta(db, name);
     match &meta {
         Some(meta) if rules.has_index_of_sqlite(db, name) => {
@@ -239,6 +242,20 @@ fn changed(table: &QualifiedName, rules: &Rules) -> tc::Result<Option<VTabMeta>>
         }
         _ => Ok(meta),
     }
+}
+
+/// Whether `db.name` is the schema of the temporary database, which the engine
+/// would take for a table of its rows and write to.
+fn is_temp_schema(db: Option<&str>, name: &str) -> bool {
+    let is = |names: [&str; 2]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+    let temp = db.is_some_and(|d| d.eq_ignore_ascii_case("temp"));
+    (temp || db.is_none()) && is(["sqlite_temp_master", "sqlite_temp_schema"])
+        || temp && is(["sqlite_master", "sqlite_schema"])
+}
+
+/// `tabIsReadOnly()`'s and its like's error of [`is_temp_schema`].
+fn refused_schema(what: &str) -> tc::LimboError {
+    tc::LimboError::ParseError(format!("table sqlite_temp_master may not be {what}"))
 }
 
 /// Parses a `CREATE VIRTUAL TABLE [IF NOT EXISTS] [db.]name USING mod[(args)]`
@@ -1099,6 +1116,10 @@ pub(crate) fn eval_fts_bm25(args: &[Value]) -> Value {
 // AST Rewriting for FTS3 / FTS4 / FTS5 Queries & DML
 // ============================================================================
 
+/// The function in place of one of FTS5's with another number of arguments than
+/// it takes: fails when it is called.
+pub(crate) const WRONG_ARGS: &str = "__ferric_fts_wrong_args";
+
 /// Rewrites statements targeting FTS3/FTS4/FTS5 virtual tables to
 /// operate on their backing shadow B-tree tables and dialect FTS functions.
 pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
@@ -1196,7 +1217,19 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
             }
         }
         Stmt::AlterTable(alter) => {
+            let db = alter.name.namespace.as_ref().map(|n| n.as_str());
+            if is_temp_schema(db, alter.name.name.as_str()) {
+                return Err(refused_schema("altered"));
+            }
             changed(&alter.name, rules)?;
+        }
+        Stmt::CreateIndex {
+            idx_name, tbl_name, ..
+        } => {
+            let db = idx_name.namespace.as_ref().map(|n| n.as_str());
+            if is_temp_schema(db, tbl_name.as_str()) {
+                return Err(refused_schema("indexed"));
+            }
         }
         Stmt::Select(sel) => rewrite_select(sel, rules),
         Stmt::CreateTable { body, .. } => {
@@ -1659,6 +1692,17 @@ fn rewrite_vtab_expr(expr: &mut Expr, scope: &mut VTabScope, rules: &Rules) {
                     meta: meta.clone(),
                     use_backing_cols: use_backing,
                 };
+                // (`fts5SnippetFunction()`, `fts5HighlightFunction()`.)
+                let takes = match fname.as_str() {
+                    "snippet" => 6,
+                    "highlight" => 4,
+                    _ => args.len(),
+                };
+                if matches!(meta.engine, VTabEngine::Fts5) && args.len() != takes {
+                    *args = vec![str_lit(&fname)];
+                    *name = Name::exact(WRONG_ARGS.to_string());
+                    return;
+                }
                 match fname.as_str() {
                     "snippet" => {
                         let (start_m, end_m, ellipsis, col_idx, ntokens) = match meta.engine {

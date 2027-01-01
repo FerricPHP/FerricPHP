@@ -1,0 +1,57 @@
+INSERT INTO sqlite_temp_master VALUES('table','z','z',0,'') => 1 table sqlite_temp_master may not be modified
+INSERT INTO sqlite_temp_schema VALUES('table','z','z',0,'') => 1 table sqlite_temp_master may not be modified
+INSERT INTO temp.sqlite_master VALUES('table','z','z',0,'') => 1 table sqlite_temp_master may not be modified
+UPDATE sqlite_temp_master SET name='q' => 1 table sqlite_temp_master may not be modified
+DELETE FROM sqlite_temp_master => 1 table sqlite_temp_master may not be modified
+DELETE FROM sqlite_temp_schema => 1 table sqlite_temp_master may not be modified
+REPLACE INTO SQLITE_TEMP_MASTER VALUES(1,2,3,4,5) => 1 table sqlite_temp_master may not be modified
+INSERT INTO sqlite_master VALUES(1,2,3,4,5) => 1 table sqlite_master may not be modified
+DROP TABLE sqlite_temp_master => 1 table sqlite_temp_master may not be dropped
+ALTER TABLE sqlite_temp_master RENAME TO x => 1 table sqlite_temp_master may not be altered
+CREATE INDEX q ON sqlite_temp_master(name) => 1 table sqlite_temp_master may not be indexed
+2
+REINDEX t
+  reindex ["i3",null,"main",null]
+  reindex ["i2",null,"main",null]
+  reindex ["i1",null,"main",null]
+REINDEX main.t
+  reindex ["i3",null,"main",null]
+  reindex ["i2",null,"main",null]
+  reindex ["i1",null,"main",null]
+REINDEX i2
+  reindex ["i2",null,"main",null]
+REINDEX u
+  reindex ["sqlite_autoindex_u_2",null,"main",null]
+  reindex ["sqlite_autoindex_u_1",null,"main",null]
+REINDEX
+  reindex ["sqlite_autoindex_u_2",null,"main",null]
+  reindex ["sqlite_autoindex_u_1",null,"main",null]
+  reindex ["i3",null,"main",null]
+  reindex ["i2",null,"main",null]
+  reindex ["i1",null,"main",null]
+  reindex ["ti",null,"temp",null]
+REINDEX nocase
+REINDEX BINARY
+  reindex ["sqlite_autoindex_u_2",null,"main",null]
+  reindex ["sqlite_autoindex_u_1",null,"main",null]
+  reindex ["i3",null,"main",null]
+  reindex ["i2",null,"main",null]
+  reindex ["i1",null,"main",null]
+  reindex ["ti",null,"temp",null]
+REINDEX tt
+  reindex ["ti",null,"temp",null]
+REINDEX temp.ti
+  reindex ["ti",null,"temp",null]
+REINDEX none
+  unable to identify the object to be reindexed
+snippet(v) => prepare: wrong number of arguments to function snippet()
+snippet(v, 0) => prepare: wrong number of arguments to function snippet()
+snippet(v,0,'[',']','..') => prepare: wrong number of arguments to function snippet()
+snippet(v,0,'[',']','..',3) => ["one [two] three"]
+snippet(v,0,'[',']','..',3,4) => prepare: not an error
+highlight(v) => prepare: wrong number of arguments to function highlight()
+highlight(v,0) => prepare: wrong number of arguments to function highlight()
+highlight(v,0,'[',']') => ["one [two] three"]
+highlight(v,0,'[',']',1) => prepare: not an error
+bm25(v) < 1 => [1]
+null0

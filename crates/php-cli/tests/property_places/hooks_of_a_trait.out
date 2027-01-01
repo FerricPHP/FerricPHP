@@ -1,0 +1,21 @@
+TV          x=1 | ref: x=1 | vars: {"x":1,"v":"hook"} cast: {"x":1} json: {"x":1,"v":"hook"} | from: Can use "yield from" only with arrays and Traversables | --
+TB          x=1 b=1 | ref: x=1 b=1 | vars: {"x":1,"b":101} cast: {"x":1,"b":1} json: {"x":1,"b":101} | from: Can use "yield from" only with arrays and Traversables | --
+TBoth       x=1 b=1 | ref: x=1 b=1 | vars: {"x":1,"v":"hook","b":101} cast: {"x":1,"b":1} json: {"x":1,"v":"hook","b":101} | from: Can use "yield from" only with arrays and Traversables | --
+Own         o=own x=1 v=hook | ref: Cannot create reference to property Own::$o| vars: {"o":"own","x":1,"v":"hook"} cast: {"x":1} json: {"o":"own","x":1,"v":"hook"} | from: o=own x=1 v=hook  | --
+SubPlain    p=1 b=1 | ref: p=1 b=1 | vars: {"p":1,"v":"hook","b":101} cast: {"p":1,"b":1} json: {"p":1,"v":"hook","b":101} | from: Can use "yield from" only with arrays and Traversables | --
+SubOfTrait  x=1 b=1 y=2 | ref: x=1 b=1 y=2 | vars: {"x":1,"b":101,"y":2} cast: {"x":1,"b":1,"y":2} json: {"x":1,"b":101,"y":2} | from: Can use "yield from" only with arrays and Traversables | --
+SubOfTrait2 x=1 b=1 | ref: x=1 b=1 | vars: {"x":1,"v":"hook","b":101} cast: {"x":1,"b":1} json: {"x":1,"v":"hook","b":101} | from: Can use "yield from" only with arrays and Traversables | --
+SubHooked   o=own x=1 v=hook b=101 | ref: Cannot create reference to property SubHooked::$o| vars: {"o":"own","x":1,"v":"hook","b":101} cast: {"x":1,"b":1} json: {"o":"own","x":1,"v":"hook","b":101} | from: o=own x=1 v=hook b=101  | --
+SubH        h=h b=101 | ref: Cannot create reference to property SubH::$h| vars: {"h":"h","b":101} cast: {"b":1} json: {"h":"h","b":101} | from: h=h b=101  | --
+Impl        i=3 b=1 | ref: i=3 b=1 | vars: {"i":3,"b":101} cast: {"i":3,"b":1} json: {"i":3,"b":101} | from: Can use "yield from" only with arrays and Traversables | --
+SubAbs      a=4 b=101 | ref: a=4 Cannot create reference to property SubAbs::$b| vars: {"a":4,"b":101} cast: {"a":4,"b":1} json: {"a":4,"b":101} | from: a=4 b=101  | --
+SubEmpty    x=1 | ref: x=1 | vars: {"x":1,"v":"hook"} cast: {"x":1} json: {"x":1,"v":"hook"} | from: Can use "yield from" only with arrays and Traversables | --
+Dyn         b=1 d=5 | ref: b=1 d=5 | vars: {"v":"hook","b":101,"d":5} cast: {"b":1,"d":5} json: {"v":"hook","b":101,"d":5} | from: Can use "yield from" only with arrays and Traversables | --
+int(107)
+array(2) {
+  ["x"]=>
+  int(7)
+  ["b"]=>
+  int(7)
+}
+Cannot assign string to reference held by property W::$b of type int

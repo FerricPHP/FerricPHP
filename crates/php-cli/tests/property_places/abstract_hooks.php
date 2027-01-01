@@ -1,0 +1,2 @@
+<?php abstract class Abs { abstract public $a { get; } } class SubAbs extends Abs { public $a = 4; } $o = new SubAbs;
+foreach (['direct' => fn() => $o->a, 'vars' => fn() => get_object_vars($o), 'json' => fn() => json_encode($o), 'export' => fn() => var_export($o, true), 'foreach' => function () use ($o) { foreach ($o as $k => $v) return "$k=$v"; }, 'isset' => fn() => isset($o->a), 'refl' => fn() => (new ReflectionProperty($o, 'a'))->getValue($o), 'set' => fn() => $o->a = 5, 'ser' => fn() => serialize($o)] as $n => $f) { echo "$n: "; echo json_encode($f()), "\n"; }

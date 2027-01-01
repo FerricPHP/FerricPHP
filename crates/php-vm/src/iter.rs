@@ -352,16 +352,9 @@ impl Vm {
         // (`zend_hooked_object_get_iterator`): its properties are walked by
         // a `zend_object_iterator` holding an object handle of its own, the
         // hooks called as each property is fetched.
-        if object::class_of(&o).props.iter().any(|p| p.hooks.is_some()) {
+        if iterates_by_hooks(object::class_of(&o)) {
             let handle = object::HandleGuard::reserve();
-            let keys = self.visible_props(&o)?;
-            let it = HookedPropsIter {
-                obj: o,
-                keys,
-                pos: 0,
-                by_ref,
-                item: None,
-            };
+            let it = self.hooked_props_iter(o, by_ref)?;
             return Ok(ForeachIter::Native(
                 crate::vm::NativeIter(Box::new(it)),
                 false,
@@ -554,10 +547,33 @@ impl Vm {
                 }
             }
         }
+        // Hooks that came with a trait alone: the loop is over what is stored
+        // ([`iterates_by_hooks`]).
+        let hooked = |name: &ZStr| {
+            let pi = object::class_of(obj).prop_map.get(name);
+            pi.filter(|p| p.hooks.is_some()).cloned()
+        };
+        let stored = by_ref && !iterates_by_hooks(object::class_of(obj));
         let mut found = None;
         while *pos < keys.len() {
             let (k, name, private_of) = keys[*pos].clone();
             *pos += 1;
+            if let Some(pi) = Some(&name).filter(|_| stored).and_then(hooked) {
+                let slot = pi.slot as usize;
+                let value = object::data(obj).slots.borrow()[slot].clone().into_opt();
+                let Some(value) = value.filter(|_| !pi.is_virtual()) else {
+                    continue;
+                };
+                if value.is_reference() {
+                    return Ok(Some((k, value)));
+                }
+                let r = php_runtime::PhpRef::new(value);
+                self.add_slot_type_source(obj, slot, &r);
+                let old =
+                    object::data(obj).slots.borrow_mut()[slot].replace(Value::Reference(r.clone()));
+                drop(old);
+                return Ok(Some((k, Value::Reference(r))));
+            }
             // Skip properties removed since the reset.
             let exists = match &private_of {
                 Some(_) => true,
@@ -1096,18 +1112,54 @@ impl<T> UnpackIter<T> {
     }
 }
 
+/// Whether `cls` has `get_iterator` set to `zend_hooked_object_get_iterator`: it
+/// or an ancestor declares a property with hooks in its own body
+/// (`zend_compile_property_hooks()`, `zend_do_inheritance()`). Hooks that come
+/// with a trait don't set it: a loop then walks the values as they are stored.
+pub(crate) fn iterates_by_hooks(cls: &crate::class::Class) -> bool {
+    if !cls.props.iter().any(|p| p.hooks.is_some()) {
+        return false;
+    }
+    let mut next = Some(cls);
+    while let Some(c) = next {
+        let own = c
+            .decl
+            .as_ref()
+            .is_some_and(|d| d.props.iter().any(|p| p.hooks.is_some()));
+        if own {
+            return true;
+        }
+        next = c.parent.as_deref();
+    }
+    false
+}
+
 /// `zend_hooked_object_get_iterator`: the `zend_object_iterator` a
 /// `foreach` over an object of a class with property hooks goes through
 /// (the object's own handle lives in the `ForeachIter::Native` variant).
 /// `valid` fetches the next property ([`Vm::fetch_next_prop`], calling its
 /// hook) and keeps it for `current` / `key` until `next`.
-struct HookedPropsIter {
+pub(crate) struct HookedPropsIter {
     obj: Obj,
     keys: Vec<(Value, ZStr, Option<ZStr>)>,
     pos: usize,
     by_ref: bool,
     /// The (key, value) pair `valid` fetched, until `next`.
     item: Option<(Value, Value)>,
+}
+
+impl Vm {
+    /// `zend_hooked_object_get_iterator` of `o`.
+    pub(crate) fn hooked_props_iter(&mut self, o: Obj, by_ref: bool) -> VmResult<HookedPropsIter> {
+        let keys = self.visible_props(&o)?;
+        Ok(HookedPropsIter {
+            obj: o,
+            keys,
+            pos: 0,
+            by_ref,
+            item: None,
+        })
+    }
 }
 
 impl crate::ext::NativeIterator for HookedPropsIter {

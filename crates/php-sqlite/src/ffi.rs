@@ -1010,6 +1010,60 @@ fn drops_nothing(conn: &Arc<tc::Connection>, stmt: &turso_core::ast::Stmt) -> bo
     found.is_none() && dialect::find(conn, database.as_deref(), name).is_none()
 }
 
+/// The indexes that `REINDEX name` builds anew, each with its database, in
+/// `SQLite`'s order (`sqlite3Reindex()`, `reindexDatabases()`): those with a
+/// collation of that name, of a table or the one index of the name, or all. A
+/// table's newest index is the first.
+fn reindexed(
+    conn: &std::sync::Arc<tc::Connection>,
+    name: Option<&turso_core::ast::QualifiedName>,
+) -> Vec<(String, String)> {
+    let root = tc::NamespaceId::ROOT;
+    let (db, name) = match name {
+        Some(q) => (
+            q.namespace.as_ref().map(|n| n.as_str().to_string()),
+            Some(q.name.as_str()),
+        ),
+        None => (None, None),
+    };
+    let collation = name.filter(|n| {
+        db.is_none()
+            && ["binary", "nocase", "rtrim"]
+                .iter()
+                .any(|c| n.eq_ignore_ascii_case(c))
+    });
+    // (Of the databases that are asked for the name the first that has it.)
+    let mut found = Vec::new();
+    let _ = dialect::find_all(conn, db.as_deref(), |id, database| {
+        conn.with_schema(id, |schema| {
+            let mut indexes: Vec<_> = schema
+                .indexes(root)
+                .filter(|i| !i.ephemeral && i.root_page != 0)
+                .collect();
+            indexes.sort_by_key(|i| std::cmp::Reverse(i.root_page));
+            let wanted = |i: &tc::schema::Index| match (collation, name) {
+                (Some(c), _) => i
+                    .columns
+                    .iter()
+                    .any(|column| column.collation.to_string().eq_ignore_ascii_case(c)),
+                (None, Some(n)) => {
+                    i.table_name.eq_ignore_ascii_case(n) || i.name.as_str().eq_ignore_ascii_case(n)
+                }
+                (None, None) => true,
+            };
+            let these = indexes.into_iter().filter(|i| wanted(i));
+            found.extend(these.map(|i| (id, database.to_string(), i.name.as_str().to_string())));
+        });
+        (collation.is_none() && name.is_some() && !found.is_empty()).then_some(())
+    });
+    // (A name is looked for in `temp` first, all are gone through from `main` on.)
+    found.sort_by_key(|(id, ..)| *id);
+    found
+        .into_iter()
+        .map(|(_, db, index)| (db, index))
+        .collect()
+}
+
 /// The authorizer calls `SQLite` makes while compiling the statement
 /// at the start of `sql`: the statement's own action, column `SQLITE_READ`
 /// calls, and for schema changes, the write to the schema table. With `all`
@@ -1260,9 +1314,13 @@ fn authorizer_calls(
             ]
         }
         Stmt::Reindex { name } => {
-            let db = name.as_ref().map(|q| schema_db(q).0);
-            let name = name.map(|q| q.name.as_str().to_string());
-            vec![call(REINDEX, name, None, db.or_else(|| s("main")))]
+            let indexes = conn
+                .map(|c| reindexed(c, name.as_ref()))
+                .unwrap_or_default();
+            let calls = indexes.into_iter();
+            calls
+                .map(|(db, index)| call(REINDEX, Some(index), None, Some(db)))
+                .collect()
         }
         Stmt::Analyze { name } => {
             let db = name.as_ref().map(|q| schema_db(q).0);

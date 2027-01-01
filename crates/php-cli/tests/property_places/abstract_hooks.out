@@ -1,0 +1,9 @@
+direct: 4
+vars: {"a":4}
+json: "{\"a\":4}"
+export: "\\SubAbs::__set_state(array(\n   'a' => 4,\n))"
+foreach: "a=4"
+isset: true
+refl: 4
+set: 5
+ser: "O:6:\"SubAbs\":1:{s:1:\"a\";i:5;}"

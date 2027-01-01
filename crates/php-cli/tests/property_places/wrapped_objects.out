@@ -1,0 +1,51 @@
+[true,true,true,false] n
+[true,true,true,false] z
+[true,true,true,true] f
+[false,true,false,false] q
+[false,true,false,false] r
+[true,true,true,false] u
+[true,true,true,false] ref
+[false,true,true,false] dyn
+[true,true,true,false] dz
+[false,true,false,false] none
+[true,true,true,false] n
+[true,true,true,false] z
+[true,true,true,true] f
+[false,true,false,false] q
+[false,true,false,false] r
+[true,true,true,false] u
+[true,true,true,false] ref
+[false,true,true,false] dyn
+[true,true,true,false] dz
+[false,true,false,false] none
+[true,true,true][true,true,true,false] n
+[true,true,true][true,true,true,false] z
+[true,true,true][true,true,true,true] f
+[false,true,false][false,true,false,false] q
+[false,true,false][false,true,false,false] r
+[true,true,true][true,true,true,false] u
+[true,true,true][true,true,true,false] ref
+[false,true,true][false,true,true,false] dyn
+[true,true,true][true,true,true,false] dz
+[false,true,false][false,true,false,false] none
+[true,true,true][true,true,true,false] n
+[true,true,true][true,true,true,false] z
+[true,true,true][true,true,true,true] f
+[false,true,false][false,true,false,false] q
+[false,true,false][false,true,false,false] r
+[true,true,true][true,true,true,false] u
+[true,true,true][true,true,true,false] ref
+[false,true,true][false,true,true,false] dyn
+[true,true,true][true,true,true,false] dz
+[false,true,false][false,true,false,false] none
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+E(n)E(n)E(f)bool(true)
+bool(true)
+bool(true)

@@ -919,6 +919,9 @@ impl Dialect for PhpDialect {
         if name.eq_ignore_ascii_case("__ferric_fts_highlight") && arg_count >= 6 {
             return Ok(Some(Func::Dialect("__ferric_fts_highlight".to_string())));
         }
+        if name.eq_ignore_ascii_case(vtabs::WRONG_ARGS) && arg_count == 1 {
+            return Ok(Some(Func::Dialect(vtabs::WRONG_ARGS.to_string())));
+        }
         if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
             return Ok(Some(Func::Dialect("__ferric_fts_bm25".to_string())));
         }
@@ -1111,6 +1114,9 @@ impl Dialect for PhpDialect {
             ("__ferric_fts_snippet", args) => Ok(vtabs::eval_fts_snippet(args)),
             ("__ferric_fts_highlight", args) => Ok(vtabs::eval_fts_highlight(args)),
             ("__ferric_fts_bm25", args) => Ok(vtabs::eval_fts_bm25(args)),
+            (vtabs::WRONG_ARGS, [name]) => Err(LimboError::SqlError(format!(
+                "wrong number of arguments to function {name}()"
+            ))),
             ("match", _) => Err(LimboError::SqlError(
                 "unable to use function MATCH in the requested context".to_string(),
             )),

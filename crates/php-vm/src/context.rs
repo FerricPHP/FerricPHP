@@ -236,6 +236,17 @@ impl Vm {
                 if purpose == PropertyPurpose::Json && pi.visibility() != flags::PUBLIC {
                     continue;
                 }
+                // (An abstract or virtual one that the class has another
+                // property in place of.)
+                let replaced = |by: &std::rc::Rc<crate::class::PropInfo>| by.slot != pi.slot;
+                if pi.is_virtual()
+                    && object::class_of(o)
+                        .prop_map
+                        .get(&pi.name)
+                        .is_some_and(replaced)
+                {
+                    continue;
+                }
                 let value =
                     if let Some(getter) = pi.hooks.as_ref().and_then(|hooks| hooks.get.as_ref()) {
                         Some(self.call_hook(o, getter, &pi, Vec::new())?.deref())

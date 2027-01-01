@@ -297,4 +297,5 @@ gaps! {
     conditions_stop_early,
     where_terms_with_subqueries,
     pragmas_on_or_off,
+    what_sqlite_refuses,
 }

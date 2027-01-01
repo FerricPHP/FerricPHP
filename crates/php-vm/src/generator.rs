@@ -727,6 +727,13 @@ impl Vm {
                 }
                 with(g, |d| d.values = Some(Delegate::Iter(it, 0)));
             }
+            // (`ce->get_iterator`, which a class with property hooks has.)
+            Owned::Object(o) if crate::iter::iterates_by_hooks(object::class_of(&o)) => {
+                let it = self.hooked_props_iter(o, false)?;
+                let it = self.new_internal_iterator(Box::new(it))?;
+                self.call_method_name(&it, "rewind", Vec::new())?;
+                with(g, |d| d.values = Some(Delegate::Iter(it, 0)));
+            }
             _ => {
                 return Err(self.make_throw(
                     "Error",

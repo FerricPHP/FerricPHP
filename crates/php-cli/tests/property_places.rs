@@ -5,7 +5,12 @@
 //! (`static_names.php`), an element of an `ArrayObject` with
 //! `ARRAY_AS_PROPS` (`array_as_props.php`); and the one `function
 //! &offsetGet()` returns (`offset_get_by_reference.php`).
-//! `property_places/NAME.out` is the output of PHP master.
+//! And what `foreach`, `json_encode()` and their like find in an object: hooks
+//! that came with a trait (`hooks_of_a_trait.php`), a property in place of an
+//! abstract one (`abstract_hooks.php`), and the object an `ArrayObject` wraps
+//! (`wrapped_objects.php`).
+//! `property_places/NAME.out` is the output of PHP master, of the last three
+//! that of PHP 8.5.
 
 use std::path::Path;
 use std::process::Command;
@@ -53,5 +58,29 @@ fn an_offset_get_that_returns_a_reference() {
     as_php(
         "offset_get_by_reference.php",
         include_str!("property_places/offset_get_by_reference.out"),
+    );
+}
+
+#[test]
+fn hooks_that_came_with_a_trait() {
+    as_php(
+        "hooks_of_a_trait.php",
+        include_str!("property_places/hooks_of_a_trait.out"),
+    );
+}
+
+#[test]
+fn a_property_in_place_of_an_abstract_one() {
+    as_php(
+        "abstract_hooks.php",
+        include_str!("property_places/abstract_hooks.out"),
+    );
+}
+
+#[test]
+fn a_property_of_a_wrapped_object() {
+    as_php(
+        "wrapped_objects.php",
+        include_str!("property_places/wrapped_objects.out"),
     );
 }

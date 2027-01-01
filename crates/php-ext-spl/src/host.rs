@@ -694,6 +694,15 @@ impl ArrayContext for VmHost<'_> {
     }
 }
 
+/// [`SplHost::declares_property`].
+fn declares_property(obj: &Obj, name: &ZStr) -> bool {
+    use php_vm::func::flags;
+    let found = php_vm::object::class_of(obj).prop_map.get(name);
+    found.is_some_and(|p| {
+        p.visibility() == flags::PUBLIC && p.flags & flags::STATIC == 0 && !p.is_virtual()
+    })
+}
+
 impl SplHost for VmHost<'_> {
     fn spl_state(&mut self, obj: &Obj) -> Option<Rc<SplObject>> {
         spl_state_of(obj)
@@ -949,6 +958,10 @@ impl SplHost for VmHost<'_> {
 
     fn std_property_count(&mut self, obj: &Obj) -> usize {
         std_property_count(obj)
+    }
+
+    fn declares_property(&self, obj: &Obj, name: &ZStr) -> bool {
+        declares_property(obj, name)
     }
 
     fn std_has_property(&mut self, obj: &Obj, name: &ZStr) -> bool {
@@ -1301,6 +1314,10 @@ impl SplHost for BridgedHost {
     fn std_property_count(&mut self, obj: &Obj) -> usize {
         std_property_count(obj)
     }
+    fn declares_property(&self, obj: &Obj, name: &ZStr) -> bool {
+        declares_property(obj, name)
+    }
+
     fn std_has_property(&mut self, obj: &Obj, name: &ZStr) -> bool {
         lent(|h| h.std_has_property(obj, name)).unwrap_or(false)
     }

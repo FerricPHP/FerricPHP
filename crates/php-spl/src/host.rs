@@ -245,6 +245,13 @@ pub trait SplHost: ArrayContext {
         self.std_properties(obj).get_str(name.as_bytes()).is_some()
     }
 
+    /// Whether the class of `obj` declares a public property `name` that is
+    /// stored: the property table has it as an `IS_INDIRECT` entry, set or not.
+    fn declares_property(&self, obj: &Obj, name: &ZStr) -> bool {
+        let _ = (obj, name);
+        false
+    }
+
     /// Replaces the object's property table (used when an `ArrayObject`
     /// wraps an object and writes to it). Keys are mangled names.
     fn set_std_properties(&mut self, obj: &Obj, props: ZArray) -> RtResult<()>;

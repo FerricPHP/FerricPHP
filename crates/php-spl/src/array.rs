@@ -698,6 +698,16 @@ fn has_dimension_ex(
         let Some(key) = hash_key(host, &offset.deref(), is_obj)? else {
             return Err(illegal_offset(this, &offset.deref(), DimKind::Is));
         };
+        // (A declared property of a wrapped object is an `IS_INDIRECT` entry,
+        // which C asks the type of: it is never null, and never true.)
+        let indirect = match (&tgt, key.kind()) {
+            (Target::Props(o), KeyRef::Str(name)) => host.declares_property(o, name),
+            _ => false,
+        };
+        let own_get = check_inherited && host.has_user_method(this, "offsetGet");
+        if indirect && !(check_empty == 1 && own_get) {
+            return Ok(check_empty != 1);
+        }
         let Some(tmp) = table(host, &tgt)?.get(&key).cloned() else {
             return Ok(false);
         };
