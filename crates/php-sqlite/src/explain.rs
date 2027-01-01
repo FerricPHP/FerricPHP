@@ -325,7 +325,40 @@ pub(crate) fn normalize_eqp(mut rows: Vec<Vec<tc::Value>>) -> Vec<Vec<tc::Value>
             }
         }
     }
+    for row in &mut rows {
+        let Some(tc::Value::Text(text)) = row.get(3) else {
+            continue;
+        };
+        if let Some(own) = eqp_text(text.as_str()) {
+            row[3] = tc::Value::build_text(own);
+        }
+    }
     rows
+}
+
+/// What `SQLite` says for a line of the engine, if that is something else: a table with another
+/// name has only that one (`%S` of `sqlite3_str_vappendf()`), and whatever sorts is a temporary
+/// b-tree.
+fn eqp_text(text: &str) -> Option<String> {
+    for sorts in ["USE SORTER FOR ", "USE HASH TABLE FOR "] {
+        if let Some(what) = text.strip_prefix(sorts) {
+            return Some(format!("USE TEMP B-TREE FOR {what}"));
+        }
+    }
+    let (reads, rest) = text.split_once(' ')?;
+    if !matches!(reads, "SCAN" | "SEARCH") {
+        return None;
+    }
+    if rest.contains(">=?") || rest.contains("<=?") {
+        // (explainIndexRange() has one sign for both.)
+        let text = text.replace(">=?", ">?").replace("<=?", "<?");
+        return Some(eqp_text(&text).unwrap_or(text));
+    }
+    let (table, how) = rest
+        .find(" USING ")
+        .map_or((rest, ""), |at| rest.split_at(at));
+    let (_, own) = table.split_once(" AS ")?;
+    Some(format!("{reads} {own}{how}"))
 }
 
 #[cfg(test)]
@@ -398,6 +431,29 @@ mod tests {
         assert_eq!(rows[14].p5, 1);
         assert_eq!(rows[15].opcode, "Goto");
         assert_eq!(rows[15].p2, 1);
+    }
+
+    #[test]
+    fn a_line_of_a_query_plan_is_in_the_words_of_sqlite() {
+        for (engine, own) in [
+            ("SCAN t AS x", Some("SCAN x")),
+            (
+                "SEARCH t AS x USING INDEX i (a=?)",
+                Some("SEARCH x USING INDEX i (a=?)"),
+            ),
+            ("SCAN t USING INDEX i", None),
+            (
+                "SEARCH t USING INDEX i (a>=? AND a<?)",
+                Some("SEARCH t USING INDEX i (a>? AND a<?)"),
+            ),
+            (
+                "USE SORTER FOR GROUP BY",
+                Some("USE TEMP B-TREE FOR GROUP BY"),
+            ),
+            ("MATERIALIZE x", None),
+        ] {
+            assert_eq!(eqp_text(engine).as_deref(), own, "{engine}");
+        }
     }
 
     #[test]

@@ -327,9 +327,7 @@ gaps! {
     in_operator_reads_index,
     rowid_of_several_tables,
     order_of_schema_objects,
-    #[ignore = "VACUUM differs in 2 cases: task 14 of SQLITE_PLAN.md"]
     damaged_schemas,
-    #[ignore = "91 of 3,532 lines differ: task 14 of SQLITE_PLAN.md"]
     damaged_files,
     fts_searches,
     fts_statements,
@@ -338,6 +336,7 @@ gaps! {
     fts_word_lists,
     like_reads_index,
     order_of_random_queries,
+    order_of_rows_and_windows,
     order_of_subqueries,
     merged_subqueries,
     fts_in_triggers,

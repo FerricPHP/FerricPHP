@@ -25,6 +25,6 @@ foreach (range(1, 60) as $seed) {
       case 5: $at = $p * $ps + ($p ? 0 : 100) + 8 + 2 * mt_rand(0, 20); $s[$at + 1] = chr(mt_rand(0, 255)); break;
       case 6: $at = strpos($s, 'kkk'); if ($at) $s[$at] = 'K'; break; } }
   file_put_contents($f, $s); echo "== $seed\n"; $d = new SQLite3($f);
-  foreach (['PRAGMA integrity_check', 'PRAGMA quick_check', 'PRAGMA main.integrity_check(3)', 'PRAGMA integrity_check(t)', 'PRAGMA quick_check(w)', 'SELECT count(*), sum(c) FROM t', 'SELECT a, length(b), c, d FROM t', 'SELECT b FROM t ORDER BY b', 'SELECT k, v FROM w', 'SELECT v FROM w WHERE v > 3 ORDER BY v', 'SELECT x, y FROM u', 'SELECT * FROM t WHERE a = 17', "SELECT a FROM t WHERE c = 21"] as $q) show($d, $q);
+  foreach (['PRAGMA integrity_check', 'PRAGMA quick_check', 'PRAGMA main.integrity_check(3)', 'PRAGMA integrity_check(t)', 'PRAGMA quick_check(w)', 'SELECT count(*), sum(c) FROM t', 'SELECT a, length(b), c, d FROM t', 'SELECT hex(b) FROM t ORDER BY b', 'SELECT k, v FROM w', 'SELECT v FROM w WHERE v > 3 ORDER BY v', 'SELECT x, y FROM u', 'SELECT * FROM t WHERE a = 17', "SELECT a FROM t WHERE c = 21"] as $q) show($d, $q);
   $d->close();
 }

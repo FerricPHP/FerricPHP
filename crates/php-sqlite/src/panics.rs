@@ -86,15 +86,20 @@ const DAMAGE: [&str; 55] = [
 
 /// Whether a damage that [`is_damage`] knows is in the record of a row.
 pub(crate) fn is_row_damage(message: &str) -> bool {
-    const OF_ROW: [&str; 8] = [
+    // (What OP_Column finds itself. That an overflow page is damaged is found elsewhere.)
+    const OF_ROW: [&str; 12] = [
         "column ",
-        "record ",
+        "record header size",
+        "record body offsets",
         "Record ",
         "an index entry does not end",
         "Data section too small",
         "Invalid serial type",
         "Reserved serial type",
         "Payload too small",
+        "Invalid varint",
+        "Invalid Blob value",
+        "Invalid Text value",
     ];
     OF_ROW.iter().any(|begin| message.starts_with(begin))
 }

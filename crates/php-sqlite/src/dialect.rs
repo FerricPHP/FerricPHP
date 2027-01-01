@@ -951,7 +951,14 @@ impl Dialect for PhpDialect {
     }
 
     fn parse_internal(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
-        let mut read = rewrite::parse_stored(sql)?;
+        let mut read = rewrite::parse_stored(sql).map_err(|error| {
+            // (For "malformed database schema": such a statement has no other who says it.)
+            let text = error.to_string();
+            match crate::messages::of_sqlite(&text, sql, None) {
+                Some(own) => LimboError::ParseError(own),
+                None => error,
+            }
+        })?;
         views::read_stored(read.0.as_mut(), sql);
         if let Some(Cmd::Stmt(stmt)) = &mut read.0 {
             crate::rtree::stored(stmt);

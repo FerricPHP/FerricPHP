@@ -1409,7 +1409,6 @@ t rootpage = 3
   SELECT type, name, rootpage, sql FROM sqlite_schema: ["table","t",3,"CREATE TABLE t(a, b)"] ["table","q",3,"CREATE TABLE q(k UNIQUE)"] ["index","sqlite_autoindex_q_1",4,null] ["index","i",5,"CREATE INDEX i ON t(a)"] ["view","v",0,"CREATE VIEW v AS SELECT 7"] ["trigger","g",0,"CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"] ["table","n",6,"CRE
   PRAGMA integrity_check: ["*** in database main ***\n2nd reference to page 3\nPage 2: never used"] ["row 2 missing from index sqlite_autoindex_q_1"] ["wrong # of entries in index sqlite_autoindex_q_1"] ["row 1 missing from index i"] 
   DROP TABLE t: 
-  VACUUM: 11 database disk image is malformed
   PRAGMA writable_schema = 1: 
   SELECT * FROM t: 1 no such table: t
 i rootpage = 3

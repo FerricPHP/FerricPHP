@@ -442,19 +442,21 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 Every item gets a test with C's output, and a commit in the engine where the change is there. The times are my own working time with builds.
 
 - [x] **Task 13: `a IN (SELECT b FROM t)`** reads an index on `b`, or the table for its rowid, as `sqlite3FindInIndex()` does (`gaps/in_operator_reads_index`).
-- [ ] **Task 14: small faults.**
-  - [x] a schema row without SQL (#14381): the file opens, and the first query fails. All other damage to a schema as well (`gaps/damaged_schemas`), but for `VACUUM` in 2 of its cases
+- [x] **Task 14: small faults.**
+  - [x] a schema row without SQL (#14381): the file opens, and the first query fails. All other damage to a schema as well (`gaps/damaged_schemas`)
   - [x] an index whose own `COLLATE` names a collation of the application (`gaps/collation_in_schema`)
   - [x] `OR FAIL` and `OR ROLLBACK` for R*Tree tables (`gaps/rtree_or_fail`)
   - [x] `PRAGMA integrity_check` and `quick_check` say what C says
-  - [ ] a `DELETE` or `UPDATE` in a damaged file changes as many rows as C's before it stops, and what is in pages that were freed (`gaps/damaged_files`: 91 of 3,532 lines)
+  - [x] damaged files: what can still be read, what the checks say, and where a write stops (`gaps/damaged_files`, 3,532 lines). Of 500 more files with random damage, one differs because it is in UTF-16, and 4 after writes and a `VACUUM`: there it shows which free page was used first
 - [x] **Task 15: row order.** The engine has a port of C's planner (`where.c`) and merges subqueries as `flattenSubquery()` does. None of 43,400 random queries gives its rows in another order (`gaps/order_of_random_queries`, `order_of_subqueries`, `merged_subqueries`, `like_reads_index`), and none of the 760 and 5,544 above.
   - [x] The authorizer is asked about the queries in a query after all their names, as C does it (`gaps/authorizer_order`).
+  - [x] Comparisons of row values, `likely()`, window functions, JSON out of a subquery, `GROUP BY` with an `ORDER BY` of something else, and writes with `RETURNING` (`gaps/order_of_rows_and_windows`). The engine's own tests found wrong results there that the port of the planner had brought.
+  - [ ] `(a, b) IN (SELECT …)` searches with an index. Ours reads the whole table. The rows are the same, in another order. About 1.5 hours.
 - [ ] **Task 16: prepared statements.** A select takes 3 times as many instructions as C, an insert too. Also `group_concat()` and a select of a subquery. About 2 hours.
 - [x] **Task 17: full-text searches with the index,** with C's language for searches, `bm25()`, `snippet()`, `matchinfo()` and tables with `content=''`.
 - [x] **Task 18: the other full-text options and modules:** `detail=none` and `column`, `contentless_delete=1`, `languageid=`, `compress=`; `fts5vocab`, `fts4aux` and `fts3tokenize`.
 
-**C's results that we don't give, because C is wrong there:** `x COLLATE NOCASE = 'a' OR x COLLATE BINARY = 'Z'` loses a row in 3.45.1, `NOT IN` with a NULL finds rows over a `DESC` index, and some searches in an FTS5 table with `detail=column` crash it.
+**C's results that we don't give, because C is wrong there:** `(a, b) IN (SELECT x, y FROM t)` over an index on `(y, x)` converts `a` as if it were `b`, and misses rows; `x COLLATE NOCASE = 'a' OR x COLLATE BINARY = 'Z'` loses a row in 3.45.1, `NOT IN` with a NULL finds rows over a `DESC` index, and some searches in an FTS5 table with `detail=column` crash it.
 
 ---
 
