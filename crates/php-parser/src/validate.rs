@@ -14,7 +14,7 @@ use crate::ast::{
     ArgKind, ArgList, ArrayItem, ArraySyntax, BinaryOp, CastKind, ClassDecl, ClassKind,
     ClassMemberKind, ClassRef, Diagnostic, DiagnosticLevel, Expr, ExprKind, InterpPart,
     InterpSyntax, MemberName, Modifiers, Name, NameKind, NewClass, Param, Program, Stmt, StmtKind,
-    TraitAdaptation, Type, TypeKind, VarName,
+    TraitAdaptation, Type, TypeKind, UseItem, VarName,
 };
 use crate::error::ParseError;
 use rustc_hash::FxHashSet as HashSet;
@@ -464,6 +464,20 @@ impl Validator {
             _ => self.stmt(s)?,
         }
         if self.has_bracketed_namespaces && !self.in_namespace {
+            // (The statement is compiled first: `zend_compile_use` warns.)
+            if let StmtKind::Use { uses, .. } = &s.kind {
+                let plain = |u: &&UseItem| u.alias.is_none() && !u.name.name.contains(&b'\\');
+                for u in uses.iter().filter(plain) {
+                    self.warn(
+                        DiagnosticLevel::Warning,
+                        format!(
+                            "The use statement with non-compound name '{}' has no effect",
+                            php_runtime::message::text(&u.name.name)
+                        ),
+                        u.span.line,
+                    );
+                }
+            }
             return err("No code may exist outside of namespace {}", s.span.line);
         }
         Ok(())

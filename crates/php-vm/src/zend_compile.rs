@@ -2345,16 +2345,16 @@ impl ZendCompile {
                         ))))
                     }
                     php_parser::ast::ClassRef::Expr(x) => {
+                        // `$obj::class`: the object's class's name at run
+                        // time (a constant is a compile error).
+                        if matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
+                            return Err(cerr("Illegal class name", x.span.line));
+                        }
                         if self.const_expr {
                             return Err(cerr(
                                 "(expression)::class cannot be used in constant expressions",
                                 e.span.line,
                             ));
-                        }
-                        // `$obj::class`: the object's class's name at run
-                        // time (a constant is a compile error).
-                        if matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
-                            return Err(cerr("Illegal class name", x.span.line));
                         }
                         let n = self.compile_expr(x)?;
                         if let Znode::Const(v) = &n {
@@ -6048,7 +6048,8 @@ impl ZendCompile {
             // container that is not a compiled variable.
             return self.compile_assign_obj_nested(object, name, value, name_line);
         } else if !is_simple_cv(&n.name) {
-            return Err(unsup());
+            // (`$_GET->a = 1`: fetched as any other container.)
+            return self.compile_assign_obj_nested(object, name, value, name_line);
         } else {
             Znode::Cv(self.lookup_cv(&n.name))
         };

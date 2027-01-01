@@ -87,6 +87,10 @@ impl DeclMeta {
                 Ok(())
             }
             ExprKind::ClassName(class) => match &**class {
+                // (`zend_try_compile_const_expr_resolve_class_name`.)
+                ClassRef::Expr(x) if matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)) => {
+                    self.err("Illegal class name", line)
+                }
                 ClassRef::Expr(_) => self.err(
                     "(expression)::class cannot be used in constant expressions",
                     line,
@@ -194,10 +198,13 @@ impl DeclMeta {
                     if matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
                         return self.err("Illegal function name", line);
                     }
-                    return self.err(
-                        "Cannot use dynamic function name in constant expression",
-                        line,
-                    );
+                    // (`"strlen"(...)`: a string literal is a name.)
+                    if !matches!(x.kind, ExprKind::String(_)) {
+                        return self.err(
+                            "Cannot use dynamic function name in constant expression",
+                            line,
+                        );
+                    }
                 }
                 self.check_const_args(args, allow_dynamic, line)
             }

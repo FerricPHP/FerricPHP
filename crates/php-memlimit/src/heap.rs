@@ -3019,6 +3019,7 @@ mod tests {
         // SAFETY: this thread owns both heaps, here and below; `System` serves
         // the chunks of both.
         let block = unsafe { requests.alloc_large(&System, 3) };
+        // SAFETY: as above.
         assert_eq!(unsafe { lasting.adopt(&requests) }, 3 * PAGE_SIZE);
         assert_eq!((requests.live_blocks(), lasting.live_blocks()), (0, 3));
         // The other thread took the old heap for its owner.
