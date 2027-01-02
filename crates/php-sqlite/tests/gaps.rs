@@ -339,6 +339,7 @@ gaps! {
     order_of_rows_and_windows,
     distinct_aggregate_order,
     row_in_subquery_index,
+    left_joins_without_effect,
     sql_of_others,
     analyze_in_transaction,
     in_among_other_columns,

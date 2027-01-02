@@ -265,7 +265,7 @@ Remo's PHP half is there (see above). The engine half is ours to write.
 - [x] **The small functions:** `raw_text::is_ascii`, `Value::exec_like_ascii` and `Value::exec_glob_ascii`. Then take `f87a4c3d9` and `3b3527db8`, with Remo as the author.
 - [x] **Copying:** port `xferOptimization()` from `insert.c` for `INSERT INTO a SELECT * FROM b`, and use the same copy of whole trees for `VACUUM`. Add `Connection::set_vacuum_keeps_rowids`, then take the code of `977daab0f`. That covers items 5 to 8.
 - [x] Take the `ignore` from the four tests that wait for this.
-- [ ] **Speed:** the message of `3daba5050` lists the ideas. Do them one at a time, one commit each, and keep only those that fewer instructions show to be worth it. That is item 9.
+- [x] **Speed:** the ideas in the message of `3daba5050` are in the engine now; the last one leaves out a `LEFT JOIN` that nothing depends on (`gaps/left_joins_without_effect`), whose functions C doesn't call either. Instructions against C on 2 January 2027: reading many rows, `DISTINCT` and `GROUP BY` 0.6 to 0.9 times, joins, `LIKE` and `ORDER BY` 1.1 to 1.7, `UNION` and recursive queries 1.9 to 2.2, prepared statements of one row 2.1 to 2.7, `a IN (SELECT …)` with many values 3.3. None of these has a single cause.
 - [x] Read the code that copies trees page by page against tasks 2 and 4: it mustn't bring back 8-byte numbers or pass over a damaged page.
 
 The four operations these branches are about, for the comparison in phase F:
