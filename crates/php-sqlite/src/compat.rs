@@ -493,6 +493,7 @@ pub(crate) trait Settings {
     fn encoding(&self) -> DbEncoding {
         DbEncoding::Utf8
     }
+    /// For a main database without pages.
     fn set_encoding(&self, _enc: DbEncoding) {}
     /// Whether `name` is an attached database.
     fn is_attached(&self, _name: &str) -> bool {
@@ -1028,14 +1029,11 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
             format!("SELECT '{}' AS encoding", conn.encoding().as_str())
         }
         // Once the database has a page, `SQLite` ignores the pragma, whatever
-        // it says. Before, it takes UTF-16 too, which we refuse: the file would
-        // be written in UTF-8. What is behind `set_encoding` pretends to support
-        // UTF-16, but isn't fully functional yet (see `DbEncoding`).
+        // it says.
         ("encoding", Some(v)) if main => {
             if !conn.has_pages() {
                 match DbEncoding::parse(&v) {
-                    Some(enc @ DbEncoding::Utf8) => conn.set_encoding(enc),
-                    Some(enc) => return Some(Instead::Error(enc.unsupported())),
+                    Some(enc) => conn.set_encoding(enc),
                     None => return Some(Instead::Error(format!("unsupported encoding: {v}"))),
                 }
             }

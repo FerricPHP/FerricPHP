@@ -27,7 +27,7 @@
 | 11 | A newer Turso | done: 0.9.0-pre.13 | 1 |
 | 12 | FTS tables made by us can't be read by C | done, but for the kinds named in phase D | 9, 10 |
 | 13 | FTS tables made by C can't be written to | done, but for the same kinds | 9, 10 |
-| 14 | UTF-16 databases | refused, by name, since 362510247 | 11 |
+| 14 | UTF-16 databases | built: read and written as C does | 11 |
 | 15 | `PRAGMA auto_vacuum` isn't kept (not in #235) | done | 6 |
 
 ## Decided
@@ -356,6 +356,8 @@ Today a search goes through all rows of `<name>_content` and looks at the words.
 ## Phase E: UTF-16
 
 ### Task 11: read and write UTF-16 databases
+
+**Done on 2 January.** C and ours changed 100 files in turns, 10 steps each, in UTF-16le, UTF-16be and UTF-8: every file stays sound and has what a file has that C alone wrote. 3 of 3,720 random queries on UTF-16 databases give their rows in another order, with `unlikely()` or joined sorted subqueries. `gaps/utf16_database`, `utf16_values` (3,739 lines) and `utf16_files` are equal to C. A UTF-8 database takes 0.2 to 0.5% more instructions.
 
 **Files:** `modules/turso/core/raw_text.rs` and its callers (`types.rs`, `btree.rs`, `vdbe/sorter.rs`, `translate/collate.rs`), `core/database.rs`; in `crates/php-sqlite`, `compat.rs`, `rawtext.rs` and `disk.rs`. Test: `gaps/utf16_database`, which is there and ignored, and a new `gaps/utf16_shared_with_c`.
 

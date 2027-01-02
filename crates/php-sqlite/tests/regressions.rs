@@ -204,54 +204,6 @@ echo $d->query('PRAGMA integrity_check')->fetchColumn(), "\n";
     );
 }
 
-/// Unlike C: the engine reads and writes only UTF-8, so a database in UTF-16 is
-/// refused at once and by name, whichever way it is reached, and is not changed.
-#[test]
-fn utf16_is_refused() {
-    let files = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../php-sqlite/tests/compat/files.php"
-    );
-    let script = r#"<?php
-function t(string $what, callable $f): void {
-    try { echo $what, ': ', json_encode($f()), "\n"; }
-    catch (Exception $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
-}
-foreach (['UTF-16', 'UTF-16le', 'utf16be'] as $enc) {
-    $d = new PDO('sqlite::memory:');
-    t("new $enc", fn() => $d->exec("PRAGMA encoding = '$enc'"));
-    t('stays', fn() => $d->query('PRAGMA encoding')->fetchColumn());
-}
-$s = new SQLite3(':memory:'); $s->enableExceptions(true);
-t('SQLite3 new', fn() => $s->exec("PRAGMA encoding = 'UTF-16le'"));
-$d->exec('CREATE TABLE t(a)');
-t('ignored once there is a table', fn() => $d->exec("PRAGMA encoding = 'UTF-16le'"));
-t('stays', fn() => $d->query('PRAGMA encoding')->fetchColumn());
-$f = "$argv[1]/c.db";
-file_put_contents($f, gzuncompress(base64_decode((require 'FILES')['utf16'])));
-$old = md5_file($f);
-t('PDO', fn() => new PDO("sqlite:$f"));
-t('PDO read-only', fn() => new PDO("sqlite:$f", null, null, [Pdo\Sqlite::ATTR_OPEN_FLAGS => Pdo\Sqlite::OPEN_READONLY]));
-t('SQLite3', fn() => new SQLite3($f));
-t('SQLite3 read-only', fn() => new SQLite3($f, SQLITE3_OPEN_READONLY));
-t('attach', fn() => $d->exec("ATTACH '$f' AS x"));
-// The file is empty when it is opened, and gets its UTF-16 from somebody else then.
-$g = "$argv[1]/g.db";
-foreach ([false, true] as $read) {
-    @unlink($g);
-    $late = new PDO("sqlite:$g");
-    if ($read) $late->query('SELECT * FROM sqlite_schema')->fetchAll();
-    copy($f, $g);
-    t('filled later, read', fn() => $late->query('SELECT a FROM t')->fetchAll());
-    t('filled later, written', fn() => $late->exec('CREATE TABLE u(a)'));
-    $late = null;
-}
-var_dump(md5_file($f) === $old, md5_file($g) === $old);
-"#;
-    let out = run_php(&script.replace("FILES", files), "utf16_refused");
-    assert_eq!(out, include_str!("gaps/utf16_is_refused.expected"));
-}
-
 #[test]
 fn without_rowid_composite_pk_and_errors() {
     let out = run_php(

@@ -1595,6 +1595,16 @@ fn arg_value(v: &tc::Value) -> ArgValue {
     }
 }
 
+/// `sql` with U+FFFD for U+FFFE and U+FFFF, which no text of a database in UTF-16 can have.
+fn without_noncharacters(sql: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let is_one = |c: &[u8]| matches!(c, [0xEF, 0xBF, 0xBE | 0xBF]);
+    let mut sql = std::borrow::Cow::Borrowed(sql);
+    while let Some(at) = sql.windows(3).position(is_one) {
+        sql.to_mut()[at + 2] = 0xBD;
+    }
+    sql
+}
+
 /// `bytes` as an engine `TEXT` value, preserving arbitrary non-UTF-8 bytes
 /// losslessly via [`crate::rawtext`].
 pub(crate) fn text_value(bytes: &[u8]) -> tc::Value {
@@ -2166,11 +2176,26 @@ impl compat::Settings for Connection {
     }
 
     fn encoding(&self) -> crate::rawtext::DbEncoding {
-        self.rules.encoding()
+        use tc::raw_text::Encoding;
+        let encoding = self.engine().map_or(Encoding::Utf8, |c| c.text_encoding());
+        match encoding {
+            Encoding::Utf8 => crate::rawtext::DbEncoding::Utf8,
+            Encoding::Utf16Le => crate::rawtext::DbEncoding::Utf16le,
+            Encoding::Utf16Be => crate::rawtext::DbEncoding::Utf16be,
+        }
     }
 
     fn set_encoding(&self, enc: crate::rawtext::DbEncoding) {
-        self.rules.set_encoding(enc);
+        use tc::raw_text::Encoding;
+        let encoding = match enc {
+            crate::rawtext::DbEncoding::Utf8 => Encoding::Utf8,
+            crate::rawtext::DbEncoding::Utf16le => Encoding::Utf16Le,
+            crate::rawtext::DbEncoding::Utf16be => Encoding::Utf16Be,
+        };
+        if let Some(engine) = self.engine() {
+            // (It can only fail where the database is encrypted.)
+            let _ = engine.set_text_encoding(encoding);
+        }
     }
 
     fn is_attached(&self, name: &str) -> bool {
@@ -2779,14 +2804,8 @@ fn open_database(
     // An engine that others have knows the file as it was before this look at
     // it: if it has changed since, the first statement has it read again.
     let had = known.map(|s| s.generation());
-    let read = match state.as_ref().map(|s| s.share(&mut hold, !target.readonly)) {
-        // The engine would be shown an empty database, and open it.
-        Some(Err(why @ Refusal::Encoding(_))) => {
-            let (code, message) = refused(why);
-            return Err(OpenError { code, message });
-        }
-        read => matches!(read, Some(Ok(()))),
-    };
+    let read = state.as_ref().map(|s| s.share(&mut hold, !target.readonly));
+    let read = matches!(read, Some(Ok(())));
     let seen = state.as_ref().filter(|_| read);
     let seen = seen.map(|s| had.unwrap_or_else(|| s.generation()));
     let made = {
@@ -3209,9 +3228,6 @@ fn refused(why: Refusal) -> (i32, Vec<u8>) {
         Refusal::Other | Refusal::Damaged => SQLITE_CORRUPT,
         Refusal::NotADatabase => SQLITE_NOTADB,
         Refusal::CannotOpen => SQLITE_CANTOPEN,
-        Refusal::Encoding(encoding) => {
-            return (SQLITE_ERROR, encoding.unsupported().into_bytes());
-        }
         Refusal::Engine(e) => {
             let (code, message) = error_state(*e);
             return (code, message.unwrap_or_else(|| errstr(code)));
@@ -6347,6 +6363,14 @@ impl Connection {
     /// Prepares the first statement of `sql`, returning it (`None` when the
     /// text holds no statement) and the number of bytes it used.
     fn prepare_engine(&self, sql: &[u8]) -> Result<(Option<tc::Statement>, usize), i32> {
+        let without;
+        let sql = match self.engine() {
+            Some(conn) if conn.text_encoding() != tc::raw_text::Encoding::Utf8 => {
+                without = without_noncharacters(sql);
+                &without[..]
+            }
+            _ => sql,
+        };
         let made = self.following(|| self.prepare_known(sql))?;
         let columns_of = |pragma| pragma_with_mode(sql, pragma).and_then(|p| p.mode);
         if let Some(table) = columns_of("table_info").or_else(|| columns_of("table_xinfo")) {
@@ -9458,7 +9482,13 @@ impl RawStatement {
 
     /// `sqlite3_bind_text(..., SQLITE_TRANSIENT)`.
     pub fn bind_text(&self, idx: i64, v: &[u8]) -> i32 {
-        self.bind(idx, text_value(v))
+        let value = text_value(v);
+        if let (false, tc::Value::Text(text)) = (v.is_ascii(), &value) {
+            let encoding = self.conn.engine().map(|conn| conn.text_encoding());
+            let text = tc::raw_text::in_encoding(text.as_str(), encoding.unwrap_or_default());
+            return self.bind(idx, tc::Value::build_text(text.into_owned()));
+        }
+        self.bind(idx, value)
     }
 
     /// `sqlite3_bind_blob(..., SQLITE_TRANSIENT)`.

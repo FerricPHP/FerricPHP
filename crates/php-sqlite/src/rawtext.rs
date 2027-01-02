@@ -28,13 +28,6 @@ const RAW_MAX: char = '\u{F00FF}';
 const ESCAPE_CHAR: char = '\u{F0100}';
 
 /// Database text encoding (`PRAGMA encoding`).
-///
-/// THIS PRETENDS TO SUPPORT UTF-16, BUT ISN'T FULLY FUNCTIONAL YET: the engine
-/// reads and writes only UTF-8, so the two UTF-16 values change what
-/// `PRAGMA encoding` and `hex()` say, and not what is in the file. Until the
-/// engine has UTF-16, nothing may set them: `PRAGMA encoding = 'UTF-16…'` is an
-/// error (`compat.rs`), and so is opening a file in UTF-16 (the engine's
-/// `UnsupportedEncoding`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum DbEncoding {
     #[default]
@@ -50,12 +43,6 @@ impl DbEncoding {
             Self::Utf16le => "UTF-16le",
             Self::Utf16be => "UTF-16be",
         }
-    }
-
-    /// What a database in this encoding is refused with, in the engine's words.
-    pub fn unsupported(self) -> String {
-        let name = self.as_str();
-        format!("Unsupported text encoding: {name}. Only UTF-8 is supported.")
     }
 
     pub fn parse(v: &str) -> Option<Self> {
@@ -505,28 +492,6 @@ pub(crate) fn upper_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Computes SQLite `hex(text)` according to the database's `PRAGMA encoding`
-/// and raw-byte PUA escapes. The UTF-16 half pretends: see [`DbEncoding`].
-pub(crate) fn hex_of_text(s: &str, enc: DbEncoding) -> String {
-    match enc {
-        DbEncoding::Utf8 => upper_hex(&decode_str(s)),
-        DbEncoding::Utf16le => {
-            let mut bytes = Vec::with_capacity(s.len() * 2);
-            for u in s.encode_utf16() {
-                bytes.extend_from_slice(&u.to_le_bytes());
-            }
-            upper_hex(&bytes)
-        }
-        DbEncoding::Utf16be => {
-            let mut bytes = Vec::with_capacity(s.len() * 2);
-            for u in s.encode_utf16() {
-                bytes.extend_from_slice(&u.to_be_bytes());
-            }
-            upper_hex(&bytes)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,16 +570,5 @@ mod tests {
         ] {
             assert_eq!(char_len(&encode_bytes(raw)), len, "{raw:x?}");
         }
-    }
-
-    #[test]
-    fn hex_with_encodings() {
-        assert_eq!(
-            hex_of_text(&encode_bytes(b"caf\xe9"), DbEncoding::Utf8),
-            "636166E9"
-        );
-        assert_eq!(hex_of_text("é", DbEncoding::Utf8), "C3A9");
-        assert_eq!(hex_of_text("é", DbEncoding::Utf16le), "E900");
-        assert_eq!(hex_of_text("é", DbEncoding::Utf16be), "00E9");
     }
 }

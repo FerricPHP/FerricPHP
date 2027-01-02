@@ -26,6 +26,7 @@ use turso_core::dialect::{
 };
 use turso_core::function::{ExtFunc, ExternalFunc};
 use turso_core::native_ext::{FunctionArity, ScalarCall, ScalarFunction};
+use turso_core::raw_text;
 use turso_core::schema::{BTreeTable, Column, Schema, Table, View};
 use turso_core::{Catalog, Func, LimboError, NamespaceId, ScalarFunc};
 
@@ -132,9 +133,6 @@ pub(crate) struct Rules {
     /// Whether that was set, on or off: then `like()` with two and three arguments is a function
     /// of the connection, and comes before one of the application that takes any number.
     has_own_like: Cell<bool>,
-    /// `PRAGMA encoding`. This pretends to support UTF-16, but isn't fully
-    /// functional yet: see [`rawtext::DbEncoding`].
-    encoding: Cell<rawtext::DbEncoding>,
     /// Whether this connection counts in [`OTHER_LIKE`].
     other_like: Cell<bool>,
     /// `SQLITE_DBCONFIG_DEFENSIVE`: the tables behind a virtual table can't be written to.
@@ -528,14 +526,6 @@ impl Rules {
         self.case_sensitive_like.set(on);
         self.has_own_like.set(true);
         self.count_like();
-    }
-
-    pub fn encoding(&self) -> rawtext::DbEncoding {
-        self.encoding.get()
-    }
-
-    pub fn set_encoding(&self, enc: rawtext::DbEncoding) {
-        self.encoding.set(enc);
     }
 
     /// What the engine may take LIKE and GLOB for.
@@ -1088,30 +1078,10 @@ impl Dialect for PhpDialect {
             }
             return self.0.call_scalar(context, func, args);
         }
-        // Handle `hex()`, `length()`, and `octet_length()` with raw-byte PUA
-        // escapes and `PRAGMA encoding = 'UTF-16le' | 'UTF-16be'`.
-        if args.len() == 1 {
-            if let tc::Value::Text(t) = args[0].get_value() {
-                let s = t.as_str();
-                match func {
-                    ScalarFunc::Hex => {
-                        let enc = rules(context.connection)
-                            .map_or(rawtext::DbEncoding::Utf8, |r| r.encoding());
-                        if enc != rawtext::DbEncoding::Utf8
-                            || rawtext::has_sentinel_bytes(s.as_bytes())
-                        {
-                            return Ok(tc::Value::build_text(rawtext::hex_of_text(s, enc)));
-                        }
-                    }
-                    ScalarFunc::Length if rawtext::has_sentinel_bytes(s.as_bytes()) => {
-                        return Ok(tc::Value::from_i64(rawtext::char_len(s)));
-                    }
-                    ScalarFunc::OctetLength if rawtext::has_sentinel_bytes(s.as_bytes()) => {
-                        return Ok(tc::Value::from_i64(
-                            i64::try_from(rawtext::decode_str(s).len()).unwrap_or(i64::MAX),
-                        ));
-                    }
-                    _ => {}
+        if let ([arg], ScalarFunc::Length) = (args, func) {
+            if let tc::Value::Text(text) = arg.get_value() {
+                if rawtext::has_sentinel_bytes(text.as_str().as_bytes()) {
+                    return Ok(tc::Value::from_i64(rawtext::char_len(text.as_str())));
                 }
             }
         }
@@ -1130,20 +1100,21 @@ impl Dialect for PhpDialect {
                 | ScalarFunc::Concat
                 | ScalarFunc::ConcatWs
         );
+        let is_utf16 = context.connection.text_encoding() != raw_text::Encoding::Utf8;
+        let is_raw_blob = |b: &[u8]| {
+            is_utf16 || std::str::from_utf8(b).is_err() || rawtext::has_sentinel_bytes(b)
+        };
         let converted: Option<Vec<tc::Register>> = if coerces_blob
-            && args.iter().any(|r| {
-                matches!(r.get_value(), tc::Value::Blob(b) if std::str::from_utf8(b).is_err() || rawtext::has_sentinel_bytes(b))
-            }) {
+            && args
+                .iter()
+                .any(|r| matches!(r.get_value(), tc::Value::Blob(b) if is_raw_blob(b)))
+        {
             Some(
                 args.iter()
                     .map(|r| match r.get_value() {
-                        tc::Value::Blob(b)
-                            if std::str::from_utf8(b).is_err() || rawtext::has_sentinel_bytes(b) =>
-                        {
-                            tc::Register::Value(tc::Value::build_text(
-                                rawtext::encode_bytes(b).into_owned(),
-                            ))
-                        }
+                        tc::Value::Blob(b) if is_raw_blob(b) => tc::Register::Value(
+                            tc::Value::build_text(raw_text::of_blob(b).into_owned()),
+                        ),
                         other => tc::Register::Value(other.clone()),
                     })
                     .collect(),
@@ -1185,12 +1156,12 @@ fn of_kind(kind: Kind, args: &[tc::Register]) -> Option<tc::Value> {
     use tc::Value;
     Some(match (kind, args) {
         (Kind::CastText, [v]) => match v.get_value() {
-            Value::Blob(b) => Value::build_text(rawtext::encode_bytes(b).into_owned()),
+            Value::Blob(b) => Value::build_text(raw_text::of_blob(b).into_owned()),
             known @ (Value::Null | Value::Text(_)) => known.clone(),
             other => Value::build_text(other.to_string()),
         },
         (Kind::BlobToText, [v]) => match v.get_value() {
-            Value::Blob(b) => Value::build_text(rawtext::encode_bytes(b).into_owned()),
+            Value::Blob(b) => Value::build_text(raw_text::of_blob(b).into_owned()),
             other => other.clone(),
         },
         (Kind::TextToBlob, [v]) => match v.get_value() {
@@ -1222,7 +1193,7 @@ fn concat(a: &tc::Value, b: &tc::Value) -> tc::Value {
     for (v, end) in [a, b].into_iter().zip(&mut ends) {
         match v {
             Value::Text(t) => out.push_str(t.as_str()),
-            Value::Blob(bytes) => out.push_str(&rawtext::encode_bytes(bytes)),
+            Value::Blob(bytes) => out.push_str(&raw_text::of_blob(bytes)),
             other => {
                 let _ = write!(out, "{other}");
             }

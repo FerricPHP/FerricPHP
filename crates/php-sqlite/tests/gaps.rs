@@ -188,9 +188,9 @@ gaps! {
     collation_alter,
     collation_compound,
     order_of_joins,
-    // The engine has no UTF-16, and we refuse it: see `utf16_is_refused` in regressions.rs.
-    #[ignore = "UTF-16 is refused until the engine reads and writes it"]
     utf16_database,
+    utf16_values,
+    utf16_files,
     long_conditions,
     foreign_key_in_other_order,
     foreign_key_mismatch,
@@ -337,6 +337,7 @@ gaps! {
     like_reads_index,
     order_of_random_queries,
     order_of_rows_and_windows,
+    replaced_large_keys,
     order_of_subqueries,
     merged_subqueries,
     fts_in_triggers,
