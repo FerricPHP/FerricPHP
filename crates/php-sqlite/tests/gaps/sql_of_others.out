@@ -1,0 +1,122 @@
+select distinct on (a) a,b from t order by a: near "on": syntax error
+select distinct on a from t: near "on": syntax error
+select * from t, lateral (select t.a): near "select": syntax error
+select * from t join lateral (select 1) on true: near "select": syntax error
+explain query plan format=json select 1: near "format": syntax error
+explain (format json) select 1: near "(": syntax error
+begin concurrent: near "concurrent": syntax error
+rollback: cannot rollback - no transaction is active
+create type x as (a int): near "type": syntax error
+create type x base text: near "type": syntax error
+create sequence s: near "sequence": syntax error
+create materialized view m as select 1: near "materialized": syntax error
+insert into t values(default,1): near "default": syntax error
+insert into t(a) values(default): near "default": syntax error
+update t set a=default: near "default": syntax error
+create domain d as int: near "domain": syntax error
+select array[1,2]: no such column: array
+select a[1] from t: ok
+select '{1}'::text: unrecognized token: ":"
+select 1::int: unrecognized token: ":"
+select * from t for update: near "update": syntax error
+select interval '1 day': no such column: interval
+select date '2020-01-01': no such column: date
+create index x using fts on t(a): near "using": syntax error
+create index x on t using fts (a): near "using": syntax error
+create table g(a int[]): ok
+create table g2(a, primary key(a) include(b)): near "include": syntax error
+copy t from 'x': near "copy": syntax error
+select * from t tablesample system(1): near "system": syntax error
+optimize index x: near "optimize": syntax error
+alter table t alter column a to b: near "alter": syntax error
+alter table t alter column a type int: near "alter": syntax error
+select a from t limit all: near "all": syntax error
+select a from t offset 1: near "1": syntax error
+select a from t fetch first 1 row only: near "first": syntax error
+values row(1): near "row": syntax error
+select row(1,2): no such function: row
+select x'1' 'a': unrecognized token: "x'1'"
+select 1 similar to 2: near "to": syntax error
+select 1 ilike 2: near "2": syntax error
+select a from t where a = any(array[1]): near "[1]": syntax error
+select a from t where a = all(select 1): near "all": syntax error
+select b'1': no such column: b
+select $$a$$: ok
+select $a$b$a$: ok
+select e'a': no such column: e
+select u&'a': no such column: u
+merge into t using t on 1 when matched then delete: near "merge": syntax error
+truncate t: near "truncate": syntax error
+create schema s: near "schema": syntax error
+set x=1: near "set": syntax error
+show x: near "show": syntax error
+select extract(year from 1): near "from": syntax error
+select position('a' in 'b'): no such table: b
+select substring('abc' from 1 for 2): near "from": syntax error
+select trim(both 'a' from 'aba'): near "'a'": syntax error
+select cast(1 as int[]): ok
+create trigger r after truncate on t begin select 1; end: near "truncate": syntax error
+grant all on t to u: near "grant": syntax error
+select 1 is distinct from 2: ok
+select 1 isnull: ok
+select 1 not null: ok
+select a from only t: no such table: only
+delete from t using t x: near "using": syntax error
+select count(*) filter (where 1) from t: ok
+select string_agg(a, ',') from t: ok
+select percentile_cont(0.5) within group (order by a) from t: near "(": syntax error
+select group_concat(a order by b desc) from t: ok
+with x as materialized (select 1) select * from x: ok
+with x as (select 1) insert into t select 1,2: ok
+create table if not exists t as values(1): ok
+create table z(a) strict, without rowid: missing datatype for z.a
+create table z2(a,b,c, foreign key(a) references t match full): ok
+begin read only: near "read": syntax error
+begin read write: near "read": syntax error
+drop sequence s: near "sequence": syntax error
+select distinct "on" from t: ok
+select a within from t: ok
+select a within group by a: no such column: a
+pragma x(a,b): near ",": syntax error
+vacuum analyze: unknown database analyze
+analyze t(a): near "(": syntax error
+explain analyze select 1: near "select": syntax error
+select * from t as x(a,b): near "(": syntax error
+select * from (values(1)) x(a): near "(": syntax error
+select * from generate_series(1,2) with ordinality: near "ordinality": syntax error
+select * from t natural full join t: ok
+alter table t drop constraint x: near "constraint": syntax error
+alter table t add constraint x check(1): near "constraint": syntax error
+alter table t set strict: near "set": syntax error
+create unique index q on t(a) nulls not distinct: near "nulls": syntax error
+release: incomplete input
+end: cannot commit - no transaction is active
+select a from t order by a using <: near "using": syntax error
+select a from t window w as (): ok
+select 1 where: incomplete input
+select -> 1: near "->": syntax error
+select 1 ->> 2: ok
+select 1 @> 2: unrecognized token: "@"
+select 1 <-> 2: near "->": syntax error
+select 1 ^ 2: unrecognized token: "^"
+select 1 # 2: unrecognized token: "#"
+select 1 !! 2: unrecognized token: "!"
+select !1: unrecognized token: "!"
+select @@x: unrecognized token: "@"
+select @x: ok
+select :a::b: ok
+select #1: near "#1": syntax error
+select ?1?: near "?": syntax error
+create function f() as 1: near "function": syntax error
+do begin end: near "do": syntax error
+prepare x as select 1: near "prepare": syntax error
+deallocate x: near "deallocate": syntax error
+listen x: near "listen": syntax error
+attach ':memory:' x: near "x": syntax error
+detach database x: no such database: x
+create temp trigger x instead of delete on t begin select 1; end: cannot create INSTEAD OF trigger on table: t
+select a from t intersect all select 1: near "all": syntax error
+select a from t except all select 1: near "all": syntax error
+select 1 union distinct select 2: near "distinct": syntax error
+select a,count(*) from t group by a order by a,a: ok
+select a,b from t group by b,a order by a desc,a,b desc,a: ok

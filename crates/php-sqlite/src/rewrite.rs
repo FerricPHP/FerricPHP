@@ -15,11 +15,11 @@ use crate::{collations, compat, joins, texts};
 use turso_core as tc;
 use turso_core::ast::error::Error;
 use turso_core::ast::{
-    As, Cmd, ColumnConstraint, CompoundOperator, CompoundSelect, CreateTableBody,
-    CreateVirtualTable, Distinctness, Expr, FrameBound, FromClause, FunctionTail, InsertBody,
-    JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator, QualifiedName, ResultColumn,
-    SchemaExprCall, Select, SelectBody, SelectDistinctness, SelectTable, Set, Stmt,
-    TableConstraint, TriggerCmd, UnaryOperator, Upsert, UpsertDo, Window, With,
+    AlterTableBody, As, Cmd, ColumnConstraint, CompoundOperator, CompoundSelect, CreateTableBody,
+    CreateVirtualTable, Distinctness, EqpFormat, Expr, FrameBound, FromClause, FunctionTail,
+    InsertBody, JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator, QualifiedName,
+    ResultColumn, SchemaExprCall, Select, SelectBody, SelectDistinctness, SelectTable, Set, Stmt,
+    TableConstraint, TransactionType, TriggerCmd, UnaryOperator, Upsert, UpsertDo, Window, With,
 };
 use turso_core::{walk_expr, walk_expr_mut, LimboError, WalkControl};
 use turso_parser::parser::Parser;
@@ -584,6 +584,56 @@ fn syntax_error_at(sql: &str, word: &str) -> LimboError {
     error(format!("near \"{text}\": syntax error"))
 }
 
+/// The word at which `SQLite` stops in a statement that only the engine has.
+fn word_of_extension(cmd: &Cmd) -> Option<&'static str> {
+    let stmt = match cmd {
+        Cmd::ExplainQueryPlan { format, .. } if *format != EqpFormat::default() => {
+            return Some("format");
+        }
+        Cmd::Stmt(stmt) | Cmd::Explain(stmt) | Cmd::ExplainQueryPlan { stmt, .. } => stmt,
+    };
+    match stmt {
+        Stmt::Begin {
+            typ: Some(TransactionType::Concurrent),
+            ..
+        } => Some("concurrent"),
+        Stmt::Begin {
+            access_mode: Some(_),
+            ..
+        } => Some("read"),
+        Stmt::CreateSequence { .. }
+        | Stmt::DropSequence { .. }
+        | Stmt::AlterSequenceOwnedBy { .. } => Some("sequence"),
+        Stmt::CreateMaterializedView { .. } => Some("materialized"),
+        Stmt::Optimize { .. } => Some("optimize"),
+        Stmt::CreateIndex { using: Some(_), .. } => Some("using"),
+        Stmt::CreateIndex { with_clause, .. } if !with_clause.is_empty() => Some("with"),
+        _ => None,
+    }
+}
+
+/// `near "...": syntax error` at what the engine has in a query and `SQLite` hasn't:
+/// `DISTINCT ON`, `LATERAL (SELECT ...)` and `WITHIN GROUP (ORDER BY ...)`.
+fn extension_in_query(sql: &str) -> Option<LimboError> {
+    let bytes = sql.as_bytes();
+    let all = tokens(bytes);
+    let is = |at: usize, word: &str| all.get(at).is_some_and(|t| t.is(bytes, word));
+    let at = (0..all.len()).find_map(|at| {
+        let begins_query = || ["select", "values", "with"].iter().any(|w| is(at + 2, w));
+        if is(at, "distinct") && is(at + 1, "on") {
+            Some(at + 1)
+        } else if (is(at, "lateral") && is(at + 1, "(") && begins_query())
+            || (is(at, "within") && is(at + 1, "group") && is(at + 2, "("))
+        {
+            Some(at + 2)
+        } else {
+            None
+        }
+    })?;
+    let text = String::from_utf8_lossy(all[at].bytes(bytes));
+    Some(error(format!("near \"{text}\": syntax error")))
+}
+
 /// The word that starts the second half of a compound, taken as another name.
 fn compound_word(name: Option<&As>) -> bool {
     matches!(name, Some(As::Elided(n)) if !n.quoted()
@@ -603,8 +653,23 @@ fn known_module(table: &mut CreateVirtualTable) {
 /// engine reads otherwise.
 #[allow(clippy::too_many_lines)] // one arm per statement kind
 fn adapt(cmd: &mut Cmd, sql: &str, look: Look, rules: Option<&Rules>) -> tc::Result<()> {
+    if let Some(word) = word_of_extension(cmd) {
+        return Err(syntax_error_at(sql, word));
+    }
+    if let Some(error) = look.extension().then(|| extension_in_query(sql)).flatten() {
+        return Err(error);
+    }
     let stmt = statement(cmd);
     match stmt {
+        Stmt::AlterTable(alter)
+            if matches!(
+                alter.body,
+                AlterTableBody::AlterColumn { .. } | AlterTableBody::ChangeColumn { .. }
+            ) =>
+        {
+            let (_, rest) = sql.split_at(sql.len().min(5) + sql.len() - sql.trim_start().len());
+            return Err(syntax_error_at(rest, "alter"));
+        }
         Stmt::CreateTable { tbl_name, body, .. } => {
             names_in_quotes(body);
             if let Some(rules) = rules {
@@ -2277,6 +2342,37 @@ mod tests {
                 "near \"default\": syntax error",
             ),
             ("update t set a = DEFAULT", "near \"DEFAULT\": syntax error"),
+            (
+                "select distinct on (a) a from t",
+                "near \"on\": syntax error",
+            ),
+            (
+                "select * from t, lateral (Select t.a)",
+                "near \"Select\": syntax error",
+            ),
+            (
+                "select percentile_cont(0.5) within group (order by a) from t",
+                "near \"(\": syntax error",
+            ),
+            (
+                "explain query plan format=json select 1",
+                "near \"format\": syntax error",
+            ),
+            ("begin concurrent", "near \"concurrent\": syntax error"),
+            ("create sequence s", "near \"sequence\": syntax error"),
+            (
+                "create materialized view v as select 1",
+                "near \"materialized\": syntax error",
+            ),
+            ("optimize index x", "near \"optimize\": syntax error"),
+            (
+                "create index x on t using fts (a)",
+                "near \"using\": syntax error",
+            ),
+            (
+                "alter table t Alter column a to b",
+                "near \"Alter\": syntax error",
+            ),
             ("select 1 union", "incomplete input"),
             ("select 1 from t union;", "near \";\": syntax error"),
             (

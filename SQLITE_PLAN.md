@@ -474,6 +474,10 @@ Every item gets a test with C's output, and a commit in the engine where the cha
 
 **C's results that we don't give, because C is wrong there:** `(a, b) IN (SELECT x, y FROM t)` over an index on `(y, x)` converts `a` as if it were `b`, and misses rows; `x COLLATE NOCASE = 'a' OR x COLLATE BINARY = 'Z'` loses a row in 3.45.1, `NOT IN` with a NULL finds rows over a `DESC` index, and some searches in an FTS5 table with `detail=column` crash it.
 
+**What still differs:** a number such as `1_000` is taken, which SQLite takes from 3.46 on; the numbers and the shape of `EXPLAIN QUERY PLAN`; a full-text search with `languageid` and an `IN` of several values.
+
+**Tests on 2 January 2027:** the engine 1,938 and 2,787, its conformance files 24,581 tests to their end, 275 files with C's output, and php-src's 347 for SQLite: none fails. The conformance files found six more faults, which are repaired (`gaps/analyze_in_transaction`, `gaps/sql_of_others`).
+
 ---
 
 ## Not in this plan

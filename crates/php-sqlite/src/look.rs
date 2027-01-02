@@ -4,8 +4,18 @@
 //! statements have nothing in them that needs one.
 
 /// What is looked for, without regard to case and to quotes.
-const SOUGHT: [&[u8]; 8] = [
-    b"collate", b"pragma_", b"match", b"regexp", b"--", b"/*", b"\x01", b";",
+const SOUGHT: [&[u8]; 11] = [
+    b"collate",
+    b"pragma_",
+    b"match",
+    b"regexp",
+    b"--",
+    b"/*",
+    b"\x01",
+    b";",
+    b"distinct",
+    b"lateral",
+    b"within",
 ];
 const COLLATE: u64 = last_of(0);
 const PRAGMA: u64 = last_of(1);
@@ -13,6 +23,7 @@ const OPERATOR: u64 = last_of(2) | last_of(3);
 const COMMENT: u64 = last_of(4) | last_of(5);
 const MARK: u64 = last_of(6);
 const SEMICOLON: u64 = last_of(7);
+const EXTENSION: u64 = last_of(8) | last_of(9) | last_of(10);
 
 /// The bit for the last byte of the word `n` of [`SOUGHT`]: each byte of all of
 /// them has one, in their order.
@@ -89,6 +100,11 @@ impl Look {
     /// Whether a function named `pragma_..` may be.
     pub fn pragma(self) -> bool {
         self.0 & PRAGMA != 0
+    }
+
+    /// Whether a word may be that begins what the engine has in a query and `SQLite` hasn't.
+    pub fn extension(self) -> bool {
+        self.0 & EXTENSION != 0
     }
 
     /// Whether one of our own marks may be.

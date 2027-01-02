@@ -1,0 +1,13 @@
+before: 5 15 25
+in the transaction: 205 215 225, another connection: 5 15 25
+after ROLLBACK: 5 15 25, another connection: 5 15 25, a new one: 5 15 25
+in the transaction: 205 215 225, another connection: 5 15 25
+after COMMIT: 205 215 225, another connection: 205 215 225, a new one: 205 215 225
+ORDER BY id) FROM n ORDER BY id LIMIT 2: 1/first 2/second
+ORDER BY id) FROM n LIMIT 2: 1/first 2/second
+ORDER BY id) FROM n: 1/first 2/second second argument to nth_value must be a positive integer
+ORDER BY id DESC) FROM n LIMIT 1: 4/x
+ORDER BY id) FROM n ORDER BY id DESC LIMIT 1: second argument to nth_value must be a positive integer
+PARTITION BY n>0 ORDER BY id) FROM n ORDER BY n>0 DESC, id LIMIT 1: second argument to nth_value must be a positive integer
+PARTITION BY n=0 ORDER BY id DESC) FROM n ORDER BY n=0 LIMIT 3: 4/x 2/second 1/x
+ORDER BY id) FROM n ORDER BY id, v LIMIT 2: second argument to nth_value must be a positive integer

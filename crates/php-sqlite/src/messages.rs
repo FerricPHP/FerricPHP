@@ -173,7 +173,22 @@ pub(crate) fn of_sqlite(
             return Some(format!("unrecognized token: \"{text}\""));
         }
     }
+    if after("expected = sign '!'").is_some() {
+        return Some("unrecognized token: \"!\"".to_string());
+    }
     if let Some(text) = between("near \"", "\": syntax error") {
+        // (`ALTER TABLE t ALTER COLUMN ...` is of the engine.)
+        let second = all.iter().skip(2).take(4).find(|t| t.is(bytes, "alter"));
+        if let Some(second) = second.filter(|_| first("alter")) {
+            let text = String::from_utf8_lossy(second.bytes(bytes));
+            return Some(format!("near \"{text}\": syntax error"));
+        }
+        // (So is `DISTINCT ON`.)
+        let after_distinct = all.iter().skip_while(|t| !t.is(bytes, "distinct")).nth(1);
+        if let Some(on) = after_distinct.filter(|t| t.is(bytes, "on")) {
+            let on = String::from_utf8_lossy(on.bytes(bytes));
+            return Some(format!("near \"{on}\": syntax error"));
+        }
         let illegal = matches!(text, "#" | "\\" | "{" | "}" | "^" | "!" | ":" | "@" | "$");
         return illegal.then(|| format!("unrecognized token: \"{text}\""));
     }
