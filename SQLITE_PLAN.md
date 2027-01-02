@@ -153,7 +153,7 @@ turso_sqlite = { path = "modules/turso/sqlite/frontend" }
 **Done when** `php`, `php-cgi`, `php-fpm` and `php-server` build on the new engine.
 
 - [x] Set the six revisions in `Cargo.toml`, the five versions in `crates/php-sqlite/Cargo.toml`, and the version in the comments of `Cargo.toml`, `TODO.md`, `FEATURE_GAP.md` and `CVEs.md`, and commit, with the engine at `d9ad82a14`. This plan is in the same commit.
-- [ ] The owner publishes the engine branch. Until then only this machine can build `master`.
+- [x] The engine branch is published (2 January 2027).
 
 **When to stop and ask:** if a group takes more than an hour, or if the work passes 3 hours. Nothing is lost then: the old branch is still there, and `Cargo.toml` still names it.
 
@@ -432,8 +432,8 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 **Finish**
 
 - [x] One run of `./run-all-tests.sh` (2 January 2027, 48 minutes, `02-JAN-2027.full-test-run.log`): 22,535 of php-src's tests pass and 9,384 Rust tests; running time 0.86 times C's, WordPress and MediaWiki 1.00 times. 30 examples in documentation didn't compile, because a cleanup timer deleted their libraries during the run; by themselves all 30 pass. One FPM test ran out of time (not SQLite; another one each run).
-- [ ] The owner publishes the engine. Set the six revisions in `Cargo.toml` and commit.
-- [ ] Tick the items in #235, and only those whose tests passed.
+- [x] The engine is published (`e52a83f968`), and the six revisions in `Cargo.toml` name it.
+- [x] Tick the items in #235, and only those whose tests passed: all of sections 3 and 4, and the move to a newer Turso.
 
 **When to stop and ask:** if a file of the build before the upgrade is damaged by the new engine and the cause isn't found within an hour.
 
