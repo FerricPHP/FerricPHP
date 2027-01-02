@@ -431,7 +431,7 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 
 **Finish**
 
-- [ ] One run of `./run-all-tests.sh` (35 to 50 minutes). Started on 1 January at 21:25.
+- [x] One run of `./run-all-tests.sh` (2 January 2027, 48 minutes, `02-JAN-2027.full-test-run.log`): 22,535 of php-src's tests pass and 9,384 Rust tests; running time 0.86 times C's, WordPress and MediaWiki 1.00 times. 30 examples in documentation didn't compile, because a cleanup timer deleted their libraries during the run; by themselves all 30 pass. One FPM test ran out of time (not SQLite; another one each run).
 - [ ] The owner publishes the engine. Set the six revisions in `Cargo.toml` and commit.
 - [ ] Tick the items in #235, and only those whose tests passed.
 
