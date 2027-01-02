@@ -1039,18 +1039,10 @@ impl Dialect for PhpDialect {
             return Ok(Some(own(&format!("{}{}", fts::OUTSIDE, name))));
         }
         let of_ours = match arg_count {
-            1 => [
-                "sqlite_compileoption_used",
-                "sqlite_compileoption_get",
-                "__ferric_cast_text",
-                "__ferric_blob_to_text",
-                "__ferric_text_to_blob",
-            ]
-            .into_iter()
-            .find(|n| name.eq_ignore_ascii_case(n)),
-            2 => ["match", "__ferric_concat"]
+            1 => ["sqlite_compileoption_used", "sqlite_compileoption_get"]
                 .into_iter()
                 .find(|n| name.eq_ignore_ascii_case(n)),
+            2 => name.eq_ignore_ascii_case("match").then_some("match"),
             3 => ["match", "__ferric_canon"]
                 .into_iter()
                 .find(|n| name.eq_ignore_ascii_case(n)),
@@ -1139,76 +1131,7 @@ impl Dialect for PhpDialect {
 
 /// A scalar function of this crate, by its name: [`call`] runs it.
 #[derive(Debug, Clone)]
-struct Own(Arc<str>, Kind);
-
-/// Those that are called for each row of ordinary queries.
-#[derive(Clone, Copy, Debug)]
-enum Kind {
-    CastText,
-    BlobToText,
-    TextToBlob,
-    Concat,
-    Other,
-}
-
-/// What the functions of these kinds make of their arguments.
-fn of_kind(kind: Kind, args: &[tc::Register]) -> Option<tc::Value> {
-    use tc::Value;
-    Some(match (kind, args) {
-        (Kind::CastText, [v]) => match v.get_value() {
-            Value::Blob(b) => Value::build_text(raw_text::of_blob(b).into_owned()),
-            known @ (Value::Null | Value::Text(_)) => known.clone(),
-            other => Value::build_text(other.to_string()),
-        },
-        (Kind::BlobToText, [v]) => match v.get_value() {
-            Value::Blob(b) => Value::build_text(raw_text::of_blob(b).into_owned()),
-            other => other.clone(),
-        },
-        (Kind::TextToBlob, [v]) => match v.get_value() {
-            Value::Text(t) if rawtext::has_sentinel_bytes(t.as_str().as_bytes()) => {
-                Value::Blob(rawtext::decode_str(t.as_str()).into_owned())
-            }
-            other => other.clone(),
-        },
-        (Kind::Concat, [a, b]) => concat(a.get_value(), b.get_value()),
-        _ => return None,
-    })
-}
-
-/// `a || b`
-fn concat(a: &tc::Value, b: &tc::Value) -> tc::Value {
-    use std::fmt::Write;
-    use tc::Value;
-    if matches!(a, Value::Null) || matches!(b, Value::Null) {
-        return Value::Null;
-    }
-    let known = |v: &Value| match v {
-        Value::Text(t) => t.as_str().len(),
-        Value::Blob(b) => b.len(),
-        _ => 20,
-    };
-    let mut out = String::with_capacity(known(a) + known(b));
-    let mut is_raw = false;
-    let mut ends = [0; 2];
-    for (v, end) in [a, b].into_iter().zip(&mut ends) {
-        match v {
-            Value::Text(t) => out.push_str(t.as_str()),
-            Value::Blob(bytes) => out.push_str(&raw_text::of_blob(bytes)),
-            other => {
-                let _ = write!(out, "{other}");
-            }
-        }
-        *end = out.len();
-        is_raw |= !matches!(v, Value::Numeric(_));
-    }
-    // Bytes that are no character on either side may be one together.
-    if is_raw && rawtext::has_sentinel_bytes(out.as_bytes()) {
-        let (a, b) = out.split_at(ends[0]);
-        let both = [rawtext::decode_str(a), rawtext::decode_str(b)].concat();
-        return Value::build_text(rawtext::encode_bytes(&both).into_owned());
-    }
-    Value::build_text(out)
-}
+struct Own(Arc<str>);
 
 impl ScalarFunction for Own {
     type Call = Self;
@@ -1222,11 +1145,8 @@ impl ScalarFunction for Own {
         context: &ScalarFuncContext<'_>,
         args: &[tc::Register],
     ) -> Option<tc::Result<tc::Value>> {
-        let known = of_kind(self.1, args).map(Ok);
-        known.or_else(|| {
-            let args: Vec<tc::Value> = args.iter().map(|r| r.get_value().clone()).collect();
-            Some(call(context.connection, &self.0, &args))
-        })
+        let args: Vec<tc::Value> = args.iter().map(|r| r.get_value().clone()).collect();
+        Some(call(context.connection, &self.0, &args))
     }
 }
 
@@ -1249,13 +1169,6 @@ impl ScalarCall for Own {
 
 /// The function `name` of this crate as the engine calls it.
 pub(crate) fn own(name: &str) -> Func {
-    let kind = match name {
-        "__ferric_cast_text" => Kind::CastText,
-        "__ferric_blob_to_text" => Kind::BlobToText,
-        "__ferric_text_to_blob" => Kind::TextToBlob,
-        "__ferric_concat" => Kind::Concat,
-        _ => Kind::Other,
-    };
     Func::External(Arc::new(ExternalFunc {
         name: name.to_string(),
         func: ExtFunc::NativeScalar {
@@ -1263,7 +1176,7 @@ pub(crate) fn own(name: &str) -> Func {
             // (Those of R*Tree tables write, so none may run twice for a row.)
             deterministic: !name.contains("rtree"),
             return_type: None,
-            function: Arc::new(Own(Arc::from(name), kind)),
+            function: Arc::new(Own(Arc::from(name))),
         },
     }))
 }

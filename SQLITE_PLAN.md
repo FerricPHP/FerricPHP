@@ -427,7 +427,7 @@ The engine's own tests, without its fuzz tests: 16 of 2,783 integration tests an
 - [x] The 760 queries of task 8 and 120 more, on 50,000 rows: 15.7 s in all, before 412 s, C 9.8 s. By instructions, two kinds of query are more than 10% slower than before: `SELECT DISTINCT b,a FROM t WHERE a>1000` (41%) and a join of `t` with itself by its `INTEGER PRIMARY KEY` (31%). Both read the index that C reads, which the order of C's rows needs.
 - [x] Upstream's open reports on damaged files, beginning with [#14577](https://github.com/tursodatabase/turso/issues/14577): the examples of #14577, #14387, #14509, #14117, #11291, #14548, #12728 and #11661 give what C gives (`gaps/reports_upstream`). Two faults were ours and are repaired: a page count in the header that isn't valid was believed, and `PRAGMA index_list` called a `UNIQUE` with another collation the index of the `PRIMARY KEY`.
 
-**Found here:** still over twice C's time are a select of a subquery, and `group_concat()` (task 16). The two other faults are repaired (tasks 13 and 14).
+**Found here:** still over twice C's instructions are a prepared select of one row, a prepared insert, a select of a subquery and `group_concat()` (task 16). The two other faults are repaired (tasks 13 and 14).
 
 **Finish**
 
@@ -453,8 +453,22 @@ Every item gets a test with C's output, and a commit in the engine where the cha
 - [x] **Task 15: row order.** The engine has a port of C's planner (`where.c`) and merges subqueries as `flattenSubquery()` does. None of 43,400 random queries gives its rows in another order (`gaps/order_of_random_queries`, `order_of_subqueries`, `merged_subqueries`, `like_reads_index`), and none of the 760 and 5,544 above.
   - [x] The authorizer is asked about the queries in a query after all their names, as C does it (`gaps/authorizer_order`).
   - [x] Comparisons of row values, `likely()`, window functions, JSON out of a subquery, `GROUP BY` with an `ORDER BY` of something else, and writes with `RETURNING` (`gaps/order_of_rows_and_windows`). The engine's own tests found wrong results there that the port of the planner had brought.
-  - [ ] `(a, b) IN (SELECT …)` searches with an index. Ours reads the whole table. The rows are the same, in another order. About 1.5 hours.
-- [ ] **Task 16: prepared statements.** A select takes 3 times as many instructions as C, an insert too. Also `group_concat()` and a select of a subquery. About 2 hours.
+  - [x] `(a, b) IN (SELECT …)` and `(VALUES …)` search with an index that has one of the columns or several (`gaps/row_in_subquery_index`), and `c = 1 AND a IN (SELECT …)` with an index on `(c, a)`. An aggregate function with `DISTINCT` reads the index that C reads (`gaps/distinct_aggregate_order`).
+- [x] **Task 16: speed.** Instructions for each query, 2 January 2027:
+
+  | Query | C | before | now |
+  |---|---|---|---|
+  | as text, by the primary key | 21,506 | 17,782 | 17,834 |
+  | as text, by an index | 25,716 | 98,080 | 20,284 |
+  | as text, a join | 76,084 | 51,587 | 51,209 |
+  | as text, an aggregate | 65,861 | 192,134 | 55,149 |
+  | as text, insert / update / delete | 27,782 / 21,024 / 16,981 | 48,187 / 26,826 / 25,808 | 48,335 / 26,900 / 25,943 |
+  | prepared, one row | 20,100 | 48,000 | 47,300 |
+  | prepared, insert | 8,100 | 19,900 | 20,000 |
+
+  - [x] A query that differs from an earlier one only in its values uses that one's program again, also with an index, an aggregate or a `NULL`.
+  - [x] An index on several columns is searched for with all of them where one is compared by `IN`: `c = 1 AND a IN (SELECT …)` took 64 ms on 200,000 rows and takes 0.09 ms (C 0.02 ms).
+  - Prepared statements still take about 2.4 times C's instructions. They have no single place left that takes much: a row goes through more layers than in C.
 - [x] **Task 17: full-text searches with the index,** with C's language for searches, `bm25()`, `snippet()`, `matchinfo()` and tables with `content=''`.
 - [x] **Task 18: the other full-text options and modules:** `detail=none` and `column`, `contentless_delete=1`, `languageid=`, `compress=`; `fts5vocab`, `fts4aux` and `fts3tokenize`.
 

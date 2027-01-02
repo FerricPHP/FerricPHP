@@ -720,7 +720,6 @@ fn adapt(cmd: &mut Cmd, sql: &str, look: Look, rules: Option<&Rules>) -> tc::Res
     }
     crate::vtabs::rewrite_vtab_stmt(stmt, rules)?;
     crate::rtree_sql::statement(stmt, rules)?;
-    rewrite_raw_text_exprs(stmt);
     let words = if look.collate() || look.operator() {
         Words::of(sql.as_bytes())
     } else {
@@ -987,93 +986,6 @@ pub(crate) fn foreign_columns(sql: &str) -> Vec<Vec<String>> {
         .collect();
     all.reverse();
     all
-}
-
-/// Rewrites `CAST(x AS TEXT)`, `CAST(x AS BLOB)`, `a || b`, and `group_concat(x)`
-/// in queries/DML so arbitrary non-UTF-8 bytes in BLOBs or TEXT are preserved
-/// losslessly via [`crate::rawtext`] while keeping `CAST` affinity and ON CONFLICT
-/// index expressions intact.
-fn rewrite_raw_text_exprs(stmt: &mut Stmt) {
-    if !matches!(
-        stmt,
-        Stmt::Select(_)
-            | Stmt::Insert { .. }
-            | Stmt::Update(_)
-            | Stmt::Delete { .. }
-            | Stmt::CreateTable {
-                body: CreateTableBody::AsSelect(_),
-                ..
-            }
-    ) {
-        return;
-    }
-    // Preserve ON CONFLICT index-target expressions verbatim so expression indexes still match.
-    let mut indexes = Vec::new();
-    if let Stmt::Insert {
-        body: InsertBody::Select(_, upsert),
-        ..
-    } = stmt
-    {
-        let mut next = upsert.as_deref_mut();
-        while let Some(u) = next {
-            indexes.push(u.index.take());
-            next = u.next.as_deref_mut();
-        }
-    }
-    struct RawTextRewriter;
-    impl Visit for RawTextRewriter {
-        fn expr(&mut self, e: &mut Expr) {
-            match e {
-                Expr::Cast {
-                    expr,
-                    type_name: Some(ty),
-                } if !ty.is_array() => {
-                    let up = ty.name.to_ascii_uppercase();
-                    if !up.contains("INT") {
-                        if up.contains("CHAR") || up.contains("CLOB") || up.contains("TEXT") {
-                            let inner =
-                                std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
-                            *expr = Box::new(function_call("__ferric_blob_to_text", vec![inner]));
-                        } else if up.contains("BLOB") {
-                            let inner =
-                                std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
-                            *expr = Box::new(function_call("__ferric_text_to_blob", vec![inner]));
-                        }
-                    }
-                }
-                Expr::Binary(lhs, Operator::Concat, rhs) => {
-                    let a = std::mem::replace(lhs, Box::new(Expr::Literal(Literal::Null)));
-                    let b = std::mem::replace(rhs, Box::new(Expr::Literal(Literal::Null)));
-                    *e = function_call("__ferric_concat", vec![a, b]);
-                }
-                Expr::FunctionCall { name, args, .. }
-                    if name.as_str().eq_ignore_ascii_case("group_concat")
-                        || name.as_str().eq_ignore_ascii_case("string_agg") =>
-                {
-                    for arg in args.iter_mut() {
-                        let inner = std::mem::replace(arg, Box::new(Expr::Literal(Literal::Null)));
-                        *arg = Box::new(function_call("__ferric_blob_to_text", vec![inner]));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    visit(stmt, &mut RawTextRewriter);
-    if !indexes.is_empty() {
-        if let Stmt::Insert {
-            body: InsertBody::Select(_, upsert),
-            ..
-        } = stmt
-        {
-            let mut next = upsert.as_deref_mut();
-            for index in indexes {
-                let Some(u) = next else { break };
-                u.index = index;
-                next = u.next.as_deref_mut();
-            }
-        }
-    }
 }
 
 fn is_builtin_collation(name: &str) -> bool {

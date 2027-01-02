@@ -19,15 +19,14 @@ use turso_core as tc;
 use turso_core::schema::Schema;
 use turso_core::PreparedProgram;
 
-/// How many programs a connection keeps, and the longest text of one: a page has
-/// few statements that it runs again and again, and those with their values in
-/// the text don't come back.
-const MOST: usize = 16;
+/// How many programs a connection keeps, and the longest text of one: a page of an
+/// application has some dozens of statements that it runs again and again.
+const MOST: usize = 64;
 pub(crate) const LONGEST: usize = 2048;
 
 /// The most instructions of the programs that stay for the next connection, each
 /// about 60 bytes and what it points to.
-const MOST_INSNS: usize = 2000;
+const MOST_INSNS: usize = 8000;
 
 /// What a connection leaves to the next one of its thread.
 #[derive(Default)]

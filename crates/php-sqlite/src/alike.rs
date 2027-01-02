@@ -227,13 +227,18 @@ fn section(word: &[u8]) -> Option<bool> {
 }
 
 /// Whether `with_parameters` is the program `written` but for the instructions
-/// that load `values`, which load a parameter there.
+/// that load `values`, which load a parameter there, and those that are only for
+/// values that the engine doesn't know: it tests them for NULL, which none of
+/// them is, and converts them to the type of the column they are searched in.
 pub(crate) fn is_same(
     written: &PreparedProgram,
     with_parameters: &PreparedProgram,
     values: &[tc::Value],
 ) -> bool {
-    let (a, b) = (&written.insns, &with_parameters.insns);
+    if with_parameters.parameters.count() != values.len() {
+        return false;
+    }
+    let (a, b) = (&written.insns[..], &with_parameters.insns[..]);
     let value = |index: std::num::NonZero<usize>| values.get(index.get() - 1);
     let loads = |one: &Insn, other: &Insn| match (one, other) {
         (Insn::Integer { value: v, dest: to }, Insn::Variable { index, dest }) => {
@@ -247,11 +252,67 @@ pub(crate) fn is_same(
         }
         _ => false,
     };
-    a.len() == b.len()
-        && with_parameters.parameters.count() == values.len()
-        && a.iter()
-            .zip(b)
-            .all(|(a, b)| loads(a, b) || format!("{a:?}") == format!("{b:?}"))
+    // The place of each instruction of `b` in `a`. One that `a` doesn't have gets
+    // that of the next one.
+    let mut places = Vec::with_capacity(b.len());
+    let mut loaded: Vec<usize> = Vec::new();
+    let mut at = 0;
+    for insn in b {
+        places.push(at);
+        let is_known = |register: usize| loaded.contains(&register);
+        match insn {
+            Insn::Variable { dest, .. } => loaded.push(*dest),
+            Insn::IsNull { reg, .. }
+                if is_known(*reg)
+                    && !matches!(a.get(at), Some(Insn::IsNull { reg: own, .. }) if own == reg) =>
+            {
+                continue;
+            }
+            Insn::Affinity {
+                start_reg, count, ..
+            } if (*start_reg..*start_reg + count.get()).all(is_known)
+                && !matches!(a.get(at), Some(Insn::Affinity { start_reg: own, .. }) if own == start_reg) =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if at != a.len() {
+        return false;
+    }
+    let is_same = |(insn, place): (&Insn, usize)| {
+        let Some(own) = a.get(place) else {
+            return false;
+        };
+        loads(own, insn) || format!("{own:?}") == in_places(&format!("{insn:?}"), &places)
+    };
+    let kept = places.iter().enumerate();
+    let kept = kept.filter(|(i, place)| places.get(i + 1) != Some(*place));
+    let mut kept = kept.map(|(i, place)| (&b[i], *place));
+    kept.all(is_same)
+}
+
+/// The text of an instruction with the places in `places` of those that it can
+/// jump to.
+fn in_places(insn: &str, places: &[usize]) -> String {
+    const TARGET: &str = "Offset(";
+    let mut text = String::with_capacity(insn.len());
+    let mut rest = insn;
+    while let Some(at) = rest.find(TARGET) {
+        let (before, after) = rest.split_at(at + TARGET.len());
+        text.push_str(before);
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let place = after[..digits].parse().ok();
+        match place.and_then(|place: usize| places.get(place)) {
+            Some(place) => text.push_str(&place.to_string()),
+            None => text.push_str(&after[..digits]),
+        }
+        rest = &after[digits..];
+    }
+    text.push_str(rest);
+    text
 }
 
 #[cfg(test)]
@@ -262,6 +323,27 @@ mod tests {
         let alike = read(sql.as_bytes(), 2048)?;
         let values: Vec<_> = alike.values.iter().map(ToString::to_string).collect();
         Some(format!("{} | {}", alike.text(), values.join(" ")))
+    }
+
+    #[test]
+    fn targets_are_where_the_instructions_are() {
+        let places = [0, 1, 2, 2, 2, 3];
+        for (insn, own) in [
+            (
+                "Next { cursor_id: 1, pc_if_next: Offset(5) }",
+                "Next { cursor_id: 1, pc_if_next: Offset(3) }",
+            ),
+            (
+                "Jump { a: Offset(3), b: Offset(0) }",
+                "Jump { a: Offset(2), b: Offset(0) }",
+            ),
+            (
+                "Integer { value: 5, dest: 5 }",
+                "Integer { value: 5, dest: 5 }",
+            ),
+        ] {
+            assert_eq!(in_places(insn, &places), own);
+        }
     }
 
     #[test]

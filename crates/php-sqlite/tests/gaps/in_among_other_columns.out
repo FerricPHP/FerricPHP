@@ -1,0 +1,1104 @@
+abc ON t(a, b, c)  a=2 AND b IN (3,1,5): d38000b9 d38000b9 36402cc8 d38000b9 36402cc8 d18d88a9 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b=2: ca119c3d ca119c3d ca119c3d ca119c3d b7a612e4 9cab9057 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b>2: e8ca34cc e8ca34cc 8b550d9b e8ca34cc 06cff639 0ebebcbf 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 4c7a54a6 4c7a54a6 8bd48988 4c7a54a6 7584e8f6 c5670ddf 4effb179
+abc ON t(a, b, c)  a=1 AND b IN (3,1,5) AND c=2: [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b=3 AND c<3: e3dd9a25 e3dd9a25 e3dd9a25 e3dd9a25 682dac20 669061e5 4effb179
+abc ON t(a, b, c)  b IN (3,1,5) AND c=1: 31aaa62c 31aaa62c db9f8e64 31aaa62c 93c72f47 31aaa62c 4effb179
+abc ON t(a, b, c)  b IN (3,1,5) AND c=1 AND a>2: 924cd38e 924cd38e c93dd4c6 924cd38e 93c72f47 924cd38e 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b IN (3,1,5): 577123df 577123df b543726c 577123df 3287440f f5ffb8bf 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b IN (1,2) AND c=3: [ 94/3/1/3 148/5/1/3] [ 94/3/1/3 148/5/1/3] [ 94/3/1/3 148/5/1/3] [ 94/3/1/3 148/5/1/3] [ 148/5/1/3 94/3/1/3] [ 94/3/1/3 148/5/1/3] 4effb179
+abc ON t(a, b, c)  c IN (3,1,5) AND a=1: 00ee561a 00ee561a d92e46ba 00ee561a 0738aa8d 5a5bb82d 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b IS NULL: 596f89cd 596f89cd 596f89cd 596f89cd 593891f7 b083dbc9 4effb179
+abc ON t(a, b, c)  a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b=2 AND d='a': [ 43/3/2/0 92/3/2/2 32/5/2/4] [ 43/3/2/0 92/3/2/2 32/5/2/4] [ 43/3/2/0 92/3/2/2 32/5/2/4] [ 43/3/2/0 92/3/2/2 32/5/2/4] [ 32/5/2/4 92/3/2/2 43/3/2/0] [ 43/3/2/0 92/3/2/2 32/5/2/4] 4effb179
+abc ON t(a, b, c)  a=2 AND b IN (3,1,5) OR c=0: 4f1af922 4f1af922 33907659 4f1af922 6392c6f6 4b5129f0 4effb179
+abc ON t(a, b, c)  a IN (3,1,5) AND b=(SELECT max(x) FROM u): ca119c3d ca119c3d ca119c3d ca119c3d b7a612e4 9cab9057 4effb179
+abc ON t(a, b, c)  a NOT IN (3,1,5) AND b=2: f45006f4 f45006f4 f45006f4 f45006f4 35fc4a67 6b83531f 4effb179
+abc ON t(a, b, c)  a=2 AND b IN (SELECT x FROM u): [ 144/2/1/2 111/2/2/1 116/2/3/1] [ 144/2/1/2 111/2/2/1 116/2/3/1] [ 116/2/3/1 111/2/2/1 144/2/1/2] [ 144/2/1/2 111/2/2/1 116/2/3/1] [ 116/2/3/1 111/2/2/1 144/2/1/2] [ 111/2/2/1 116/2/3/1 144/2/1/2] ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b=2: 5c730073 5c730073 5c730073 5c730073 112bc7b6 5c3b382a ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b>2: bd2d8476 bd2d8476 c071453b bd2d8476 0e1fc910 c8dbe639 ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: b0cceae0 b0cceae0 1d8c5487 b0cceae0 d32f749f cc5dc7fd ea778663
+abc ON t(a, b, c)  a=1 AND b IN (SELECT x FROM u) AND c=2: [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] [ 36/1/1/2] ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b=3 AND c<3: [ 137/1/3/1 116/2/3/1 11/3/3/1] [ 137/1/3/1 116/2/3/1 11/3/3/1] [ 137/1/3/1 116/2/3/1 11/3/3/1] [ 137/1/3/1 116/2/3/1 11/3/3/1] [ 11/3/3/1 116/2/3/1 137/1/3/1] [ 137/1/3/1 116/2/3/1 11/3/3/1] ea778663
+abc ON t(a, b, c)  b IN (SELECT x FROM u) AND c=1: 4274a448 4274a448 edff6c03 4274a448 bdadae49 4274a448 ea778663
+abc ON t(a, b, c)  b IN (SELECT x FROM u) AND c=1 AND a>2: 503c47d3 503c47d3 bf0f01e4 503c47d3 bdadae49 503c47d3 ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): f3538073 f3538073 99581322 f3538073 3e1bfc1d f0ce9c9f ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: [ 94/3/1/3] [ 94/3/1/3] [ 94/3/1/3] [ 94/3/1/3] [ 94/3/1/3] [ 94/3/1/3] ea778663
+abc ON t(a, b, c)  c IN (SELECT x FROM u) AND a=1: ca4e4597 ca4e4597 df3d9dd2 ca4e4597 4d03f13f 81082717 ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b IS NULL: 3410a354 3410a354 3410a354 3410a354 c7517acf e029a4e0 ea778663
+abc ON t(a, b, c)  a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b=2 AND d='a': [ 43/3/2/0 92/3/2/2] [ 43/3/2/0 92/3/2/2] [ 43/3/2/0 92/3/2/2] [ 43/3/2/0 92/3/2/2] [ 92/3/2/2 43/3/2/0] [ 43/3/2/0 92/3/2/2] ea778663
+abc ON t(a, b, c)  a=2 AND b IN (SELECT x FROM u) OR c=0: 2a78af22 2a78af22 c9f39508 2a78af22 6392c6f6 9e893e83 ea778663
+abc ON t(a, b, c)  a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 5c730073 5c730073 5c730073 5c730073 112bc7b6 5c3b382a ea778663
+abc ON t(a, b, c)  a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] ea778663
+abc ON t(a, b, c)  a=2 AND b IN (SELECT y FROM u WHERE x>1): [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b=2: [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b>2: e06fca43 e06fca43 34332cb4 e06fca43 a77b58c8 d10886a7 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: [ 144/2/1/2 19/2/4/4] [ 144/2/1/2 19/2/4/4] [ 19/2/4/4 144/2/1/2] [ 144/2/1/2 19/2/4/4] [ 19/2/4/4 144/2/1/2] [ 144/2/1/2 19/2/4/4] 6970015b
+abc ON t(a, b, c)  a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] 6970015b
+abc ON t(a, b, c)  b IN (SELECT y FROM u WHERE x>1) AND c=1: 7ac8f35b 7ac8f35b 7ac8f35b 7ac8f35b c0914889 7ac8f35b 6970015b
+abc ON t(a, b, c)  b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  c IN (SELECT y FROM u WHERE x>1) AND a=1: [ 59/1/N/2 36/1/1/2 71/1/6/2] [ 59/1/N/2 36/1/1/2 71/1/6/2] [ 71/1/6/2 36/1/1/2 59/1/N/2] [ 59/1/N/2 36/1/1/2 71/1/6/2] [ 71/1/6/2 36/1/1/2 59/1/N/2] [ 59/1/N/2 36/1/1/2 71/1/6/2] 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] 6970015b
+abc ON t(a, b, c)  a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 13b79a21 13b79a21 d860f12b 13b79a21 6392c6f6 08e649cd 6970015b
+abc ON t(a, b, c)  a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  a=2 AND b IN ('2',4.0,NULL): [ 111/2/2/1 19/2/4/4] [ 111/2/2/1 19/2/4/4] [ 19/2/4/4 111/2/2/1] [ 111/2/2/1 19/2/4/4] [ 19/2/4/4 111/2/2/1] [ 111/2/2/1 19/2/4/4] d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b=2: bbb39604 bbb39604 bbb39604 bbb39604 5e671125 bbb39604 d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b>2: b677e925 b677e925 858217b5 b677e925 ddb17d15 13ad9257 d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: eacb8441 eacb8441 b213eb76 eacb8441 ce8ffbf6 e7d163ac d0052cc8
+abc ON t(a, b, c)  a=1 AND b IN ('2',4.0,NULL) AND c=2: [] [] [] [] [] [] d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b=3 AND c<3: [ 116/2/3/1 50/4/3/1] [ 116/2/3/1 50/4/3/1] [ 116/2/3/1 50/4/3/1] [ 116/2/3/1 50/4/3/1] [ 50/4/3/1 116/2/3/1] [ 116/2/3/1 50/4/3/1] d0052cc8
+abc ON t(a, b, c)  b IN ('2',4.0,NULL) AND c=1: e32af8c5 e32af8c5 60691a7d e32af8c5 a0cdfbfe e32af8c5 d0052cc8
+abc ON t(a, b, c)  b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 41/4/2/1 108/6/4/1] [ 41/4/2/1 108/6/4/1] [ 108/6/4/1 41/4/2/1] [ 41/4/2/1 108/6/4/1] [ 108/6/4/1 41/4/2/1] [ 41/4/2/1 108/6/4/1] d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 18769422 18769422 b5280b8d 18769422 a6c532fd ad398888 d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [] [] [] [] [] [] d0052cc8
+abc ON t(a, b, c)  c IN ('2',4.0,NULL) AND a=1: 3cb639c3 3cb639c3 b4f11d31 3cb639c3 08a72152 126a9a3b d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b IS NULL: [ 107/2/N/2 14/4/N/3] [ 107/2/N/2 14/4/N/3] [ 107/2/N/2 14/4/N/3] [ 107/2/N/2 14/4/N/3] [ 14/4/N/3 107/2/N/2] [ 107/2/N/2 14/4/N/3] d0052cc8
+abc ON t(a, b, c)  a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] d0052cc8
+abc ON t(a, b, c)  a=2 AND b IN ('2',4.0,NULL) OR c=0: 807f8f6e 807f8f6e 4e45d206 807f8f6e 6392c6f6 d3622f6c d0052cc8
+abc ON t(a, b, c)  a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): bbb39604 bbb39604 bbb39604 bbb39604 5e671125 bbb39604 d0052cc8
+abc ON t(a, b, c)  a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] d0052cc8
+abc ON t(a, b, c)  a=2 AND b IN (2): [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a IN (2) AND b=2: [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a IN (2) AND b>2: e06fca43 e06fca43 34332cb4 e06fca43 a77b58c8 d10886a7 6970015b
+abc ON t(a, b, c)  a IN (2) AND b BETWEEN 1 AND 4 AND c>1: [ 144/2/1/2 19/2/4/4] [ 144/2/1/2 19/2/4/4] [ 19/2/4/4 144/2/1/2] [ 144/2/1/2 19/2/4/4] [ 19/2/4/4 144/2/1/2] [ 144/2/1/2 19/2/4/4] 6970015b
+abc ON t(a, b, c)  a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  a IN (2) AND b=3 AND c<3: [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] [ 116/2/3/1] 6970015b
+abc ON t(a, b, c)  b IN (2) AND c=1: 7ac8f35b 7ac8f35b 7ac8f35b 7ac8f35b c0914889 7ac8f35b 6970015b
+abc ON t(a, b, c)  b IN (2) AND c=1 AND a>2: [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] [ 41/4/2/1] 6970015b
+abc ON t(a, b, c)  a IN (2) AND b IN (2): [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a IN (2) AND b IN (1,2) AND c=3: [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  c IN (2) AND a=1: [ 59/1/N/2 36/1/1/2 71/1/6/2] [ 59/1/N/2 36/1/1/2 71/1/6/2] [ 71/1/6/2 36/1/1/2 59/1/N/2] [ 59/1/N/2 36/1/1/2 71/1/6/2] [ 71/1/6/2 36/1/1/2 59/1/N/2] [ 59/1/N/2 36/1/1/2 71/1/6/2] 6970015b
+abc ON t(a, b, c)  a IN (2) AND b IS NULL: [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] [ 107/2/N/2] 6970015b
+abc ON t(a, b, c)  a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  a IN (2) AND b=2 AND d='a': [] [] [] [] [] [] 6970015b
+abc ON t(a, b, c)  a=2 AND b IN (2) OR c=0: 13b79a21 13b79a21 d860f12b 13b79a21 6392c6f6 08e649cd 6970015b
+abc ON t(a, b, c)  a IN (2) AND b=(SELECT max(x) FROM u): [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] [ 111/2/2/1] 6970015b
+abc ON t(a, b, c)  a NOT IN (2) AND b=2: 794620ce 794620ce 794620ce 794620ce 7ce491af cce26ad2 6970015b
+abc ON t(a, b, c)  SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+abc ON t(a, b, c)  SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/8 2/6
+abc ON t(a, b, c)  SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+abc ON t(a, b, c)  SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/4 4/4/N
+abc ON t(a, b, c)  UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 5 03c004032ea52f7f47501afe5cd45f6f
+abc ON t(a, b, c)  UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 10 8590fa11da7c3acf981dbca377e6b6d3
+abc ON t(a, b, c)  DELETE FROM t WHERE a IN (1,4) AND b>3: 19 e02c01d27ba8f2b9e55921508a0197b5
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (3,1,5): 5e279c5e 5e279c5e 3d6ba06b 5e279c5e d423662e 45e6fbdc 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b=2: b8d4e504 b8d4e504 b8d4e504 b8d4e504 e1c75464 f80b3035 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b>2: 8022328e 8022328e cf1f733d 8022328e 40b7351d 70ccb5f0 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 9693ab96 9693ab96 353aa64c 9693ab96 ce411bf0 d10c0d47 6d8f1110
+abc ON t(a, b, c) ANALYZE a=1 AND b IN (3,1,5) AND c=2: 46acd595 46acd595 ff1ed62b 46acd595 ff1ed62b 46acd595 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b=3 AND c<3: 80b23144 80b23144 80b23144 80b23144 5619346a 38fe693c 6d8f1110
+abc ON t(a, b, c) ANALYZE b IN (3,1,5) AND c=1: d4f1d3d9 d4f1d3d9 2cc5bdfa d4f1d3d9 6ba270fa d4f1d3d9 6d8f1110
+abc ON t(a, b, c) ANALYZE b IN (3,1,5) AND c=1 AND a>2: a630ee7e a630ee7e d1cf3da6 a630ee7e 0d9fc5eb a630ee7e 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b IN (3,1,5): 4b5c7ff2 4b5c7ff2 7ac4e060 4b5c7ff2 4499522a fbff532d 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b IN (1,2) AND c=3: [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] 6d8f1110
+abc ON t(a, b, c) ANALYZE c IN (3,1,5) AND a=1: b7fb14df b7fb14df bf1a940a b7fb14df bf1a940a acf08972 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b IS NULL: 0f8c1063 0f8c1063 0f8c1063 0f8c1063 21d690f7 6d24d7cc 6d8f1110
+abc ON t(a, b, c) ANALYZE a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b=2 AND d='a': [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] [ 120/3/2/3] 6d8f1110
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (3,1,5) OR c=0: 9fb5ef96 9fb5ef96 ebb908e8 9fb5ef96 1e3f9cc4 1ccb765e 6d8f1110
+abc ON t(a, b, c) ANALYZE a IN (3,1,5) AND b=(SELECT max(x) FROM u): b8d4e504 b8d4e504 b8d4e504 b8d4e504 e1c75464 f80b3035 6d8f1110
+abc ON t(a, b, c) ANALYZE a NOT IN (3,1,5) AND b=2: 79f37fb3 79f37fb3 79f37fb3 79f37fb3 37c47551 b8e3bf6f 6d8f1110
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (SELECT x FROM u): e4b25b82 e4b25b82 9e9d0150 e4b25b82 694a1058 1be97cc7 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b=2: a841b763 a841b763 a841b763 a841b763 931c3a31 5edc28d1 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b>2: c1164545 c1164545 f0007b12 c1164545 4b7ac6fa 374681d5 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: 78a6ffcc 78a6ffcc da525a84 78a6ffcc bddba09e 322d2b10 3d1bee47
+abc ON t(a, b, c) ANALYZE a=1 AND b IN (SELECT x FROM u) AND c=2: [ 101/1/1/2 55/1/3/2] [ 101/1/1/2 55/1/3/2] [ 55/1/3/2 101/1/1/2] [ 101/1/1/2 55/1/3/2] [ 55/1/3/2 101/1/1/2] [ 101/1/1/2 55/1/3/2] 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b=3 AND c<3: b2102d36 b2102d36 b2102d36 b2102d36 fa8587f8 70a2241a 3d1bee47
+abc ON t(a, b, c) ANALYZE b IN (SELECT x FROM u) AND c=1: b9a87281 b9a87281 2d3dce93 b9a87281 2e799780 b9a87281 3d1bee47
+abc ON t(a, b, c) ANALYZE b IN (SELECT x FROM u) AND c=1 AND a>2: 090aca3e 090aca3e fffac90e 090aca3e 2e799780 090aca3e 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): 19c363ce 19c363ce 066a0075 19c363ce 3fc4ac35 3b26d0b8 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: 9b631e04 9b631e04 41762c06 9b631e04 1faf8ece 9b631e04 3d1bee47
+abc ON t(a, b, c) ANALYZE c IN (SELECT x FROM u) AND a=1: 14d024c7 14d024c7 af57e81a 14d024c7 f65ade4b 2a63f49d 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b IS NULL: 53287d0b 53287d0b 53287d0b 53287d0b 092665eb 9325e5ff 3d1bee47
+abc ON t(a, b, c) ANALYZE a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b=2 AND d='a': [ 68/2/2/4 120/3/2/3] [ 68/2/2/4 120/3/2/3] [ 68/2/2/4 120/3/2/3] [ 68/2/2/4 120/3/2/3] [ 120/3/2/3 68/2/2/4] [ 120/3/2/3 68/2/2/4] 3d1bee47
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (SELECT x FROM u) OR c=0: 944c2da4 944c2da4 287da076 944c2da4 1e3f9cc4 c616791b 3d1bee47
+abc ON t(a, b, c) ANALYZE a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): a841b763 a841b763 a841b763 a841b763 931c3a31 5edc28d1 3d1bee47
+abc ON t(a, b, c) ANALYZE a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] 3d1bee47
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1): 44af5bb9 44af5bb9 409acd3e 44af5bb9 409acd3e 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2: 44af5bb9 44af5bb9 44af5bb9 44af5bb9 409acd3e 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b>2: d4951f64 d4951f64 ecfbb0b1 d4951f64 806d20c0 2d26a57e ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: 5ef21f1c 5ef21f1c 4cd19b7b 5ef21f1c 4cd19b7b f0b4d18f ac325c6d
+abc ON t(a, b, c) ANALYZE a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] ac325c6d
+abc ON t(a, b, c) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 81/4/2/1 116/3/2/1 12/2/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] ac325c6d
+abc ON t(a, b, c) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 116/3/2/1 81/4/2/1] [ 116/3/2/1 81/4/2/1] [ 116/3/2/1 81/4/2/1] [ 116/3/2/1 81/4/2/1] [ 81/4/2/1 116/3/2/1] [ 116/3/2/1 81/4/2/1] ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): 44af5bb9 44af5bb9 409acd3e 44af5bb9 409acd3e 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 84/2/2/3 5/2/1/3 128/2/1/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 84/2/2/3 128/2/1/3 5/2/1/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] ac325c6d
+abc ON t(a, b, c) ANALYZE c IN (SELECT y FROM u WHERE x>1) AND a=1: f99adc84 f99adc84 ba382d8d f99adc84 ba382d8d f99adc84 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] ac325c6d
+abc ON t(a, b, c) ANALYZE a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] ac325c6d
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: b784163d b784163d 647a754e b784163d 1e3f9cc4 7505a03d ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): 44af5bb9 44af5bb9 44af5bb9 44af5bb9 409acd3e 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] ac325c6d
+abc ON t(a, b, c) ANALYZE a=2 AND b IN ('2',4.0,NULL): c382a74c c382a74c 6c527580 c382a74c 7395bf02 e657df6d 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b=2: f6ac1834 f6ac1834 f6ac1834 f6ac1834 303e1adf 518cbd60 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b>2: 7235bf63 7235bf63 4e58af6f 7235bf63 1504d148 1c06a68c 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: e75d9510 e75d9510 69a02300 e75d9510 227a7193 cd764a6f 53d6cb20
+abc ON t(a, b, c) ANALYZE a=1 AND b IN ('2',4.0,NULL) AND c=2: [] [] [] [] [] [] 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b=3 AND c<3: [ 142/2/3/0 133/4/3/1 60/4/3/2] [ 142/2/3/0 133/4/3/1 60/4/3/2] [ 142/2/3/0 133/4/3/1 60/4/3/2] [ 142/2/3/0 133/4/3/1 60/4/3/2] [ 60/4/3/2 133/4/3/1 142/2/3/0] [ 142/2/3/0 133/4/3/1 60/4/3/2] 53d6cb20
+abc ON t(a, b, c) ANALYZE b IN ('2',4.0,NULL) AND c=1: 16deb0a7 16deb0a7 d1c3fd3c 16deb0a7 bb0cbc54 16deb0a7 53d6cb20
+abc ON t(a, b, c) ANALYZE b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 116/3/2/1 81/4/2/1 150/4/4/1] [ 116/3/2/1 81/4/2/1 150/4/4/1] [ 150/4/4/1 116/3/2/1 81/4/2/1] [ 116/3/2/1 81/4/2/1 150/4/4/1] [ 150/4/4/1 81/4/2/1 116/3/2/1] [ 116/3/2/1 81/4/2/1 150/4/4/1] 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): adc52e58 adc52e58 5efa6443 adc52e58 967848fa 44dd715e 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 84/2/2/3 5/2/1/3 128/2/1/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 84/2/2/3 128/2/1/3 5/2/1/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] 53d6cb20
+abc ON t(a, b, c) ANALYZE c IN ('2',4.0,NULL) AND a=1: 00a3ef5f 00a3ef5f ea69bade 00a3ef5f ba382d8d 1bf2a375 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b IS NULL: [ 105/2/N/3 122/4/N/0 72/4/N/3] [ 105/2/N/3 122/4/N/0 72/4/N/3] [ 105/2/N/3 122/4/N/0 72/4/N/3] [ 105/2/N/3 122/4/N/0 72/4/N/3] [ 72/4/N/3 122/4/N/0 105/2/N/3] [ 122/4/N/0 105/2/N/3 72/4/N/3] 53d6cb20
+abc ON t(a, b, c) ANALYZE a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] 53d6cb20
+abc ON t(a, b, c) ANALYZE a=2 AND b IN ('2',4.0,NULL) OR c=0: 563e3764 563e3764 acab1fb2 563e3764 1e3f9cc4 e566870a 53d6cb20
+abc ON t(a, b, c) ANALYZE a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): f6ac1834 f6ac1834 f6ac1834 f6ac1834 303e1adf 518cbd60 53d6cb20
+abc ON t(a, b, c) ANALYZE a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] 53d6cb20
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (2): 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b=2: 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b>2: d4951f64 d4951f64 ecfbb0b1 d4951f64 806d20c0 2d26a57e ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b BETWEEN 1 AND 4 AND c>1: 5ef21f1c 5ef21f1c 4cd19b7b 5ef21f1c 4cd19b7b f0b4d18f ac325c6d
+abc ON t(a, b, c) ANALYZE a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b=3 AND c<3: [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] [ 142/2/3/0] ac325c6d
+abc ON t(a, b, c) ANALYZE b IN (2) AND c=1: [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] [ 81/4/2/1 116/3/2/1 12/2/2/1] [ 12/2/2/1 116/3/2/1 81/4/2/1] ac325c6d
+abc ON t(a, b, c) ANALYZE b IN (2) AND c=1 AND a>2: [ 116/3/2/1 81/4/2/1] [ 116/3/2/1 81/4/2/1] [ 116/3/2/1 81/4/2/1] [ 116/3/2/1 81/4/2/1] [ 81/4/2/1 116/3/2/1] [ 116/3/2/1 81/4/2/1] ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b IN (2): 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b IN (1,2) AND c=3: [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 84/2/2/3 128/2/1/3 5/2/1/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] [ 84/2/2/3 128/2/1/3 5/2/1/3] [ 5/2/1/3 128/2/1/3 84/2/2/3] ac325c6d
+abc ON t(a, b, c) ANALYZE c IN (2) AND a=1: f99adc84 f99adc84 ba382d8d f99adc84 ba382d8d f99adc84 ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b IS NULL: [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] [ 105/2/N/3] ac325c6d
+abc ON t(a, b, c) ANALYZE a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b=2 AND d='a': [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] [ 68/2/2/4] ac325c6d
+abc ON t(a, b, c) ANALYZE a=2 AND b IN (2) OR c=0: b784163d b784163d 647a754e b784163d 1e3f9cc4 7505a03d ac325c6d
+abc ON t(a, b, c) ANALYZE a IN (2) AND b=(SELECT max(x) FROM u): 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 44af5bb9 ac325c6d
+abc ON t(a, b, c) ANALYZE a NOT IN (2) AND b=2: 8ff9200c 8ff9200c 8ff9200c 8ff9200c a3230a75 65914e5f ac325c6d
+abc ON t(a, b, c) ANALYZE SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+abc ON t(a, b, c) ANALYZE SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/10 2/8
+abc ON t(a, b, c) ANALYZE SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+abc ON t(a, b, c) ANALYZE SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/N 4/4/1
+abc ON t(a, b, c) ANALYZE UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 4 8fcd0aaa66e1b9f7d72def7268a5eb19
+abc ON t(a, b, c) ANALYZE UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 5 7582a8653786391b33e2e4eabcdf6768
+abc ON t(a, b, c) ANALYZE DELETE FROM t WHERE a IN (1,4) AND b>3: 19 f72263ecbc61693e6412d3a3bb80dab7
+abc ON t(a, b DESC, c)  a=2 AND b IN (3,1,5): 49f30bdd 49f30bdd 49f30bdd ad22a2ad b762411f 3507b945 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b=2: ba260724 ba260724 ba260724 ba260724 baf787e8 ba260724 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b>2: 98a2b5f9 98a2b5f9 6a1ef280 945deed5 b1a70432 8d7abbad 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 102111ca 102111ca fc2ffa85 b51812c8 6ee4ddc5 6af7fca8 7bd42d44
+abc ON t(a, b DESC, c)  a=1 AND b IN (3,1,5) AND c=2: [] [] [] [] [] [] 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b=3 AND c<3: 32a85b1c 32a85b1c 32a85b1c 32a85b1c ae38935e 32a85b1c 7bd42d44
+abc ON t(a, b DESC, c)  b IN (3,1,5) AND c=1: e1c99422 e1c99422 52457803 c24591f8 10c685e4 e1c99422 7bd42d44
+abc ON t(a, b DESC, c)  b IN (3,1,5) AND c=1 AND a>2: 92a2c456 92a2c456 c79b3f2e a0ccf9f2 10c685e4 92a2c456 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b IN (3,1,5): cbc5f472 cbc5f472 58a5f860 e3a785ea 20cd9f9d 3351c725 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b IN (1,2) AND c=3: d862127b d862127b 5dfed1ab d862127b ea94b02a d862127b 7bd42d44
+abc ON t(a, b DESC, c)  c IN (3,1,5) AND a=1: b50e83a3 b50e83a3 b50e83a3 30b0fd80 59617924 7b3341dc 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b IS NULL: [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 138/1/N/4 100/1/N/4 41/1/N/3] [ 41/1/N/3 100/1/N/4 138/1/N/4] 7bd42d44
+abc ON t(a, b DESC, c)  a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b=2 AND d='a': [] [] [] [] [] [] 7bd42d44
+abc ON t(a, b DESC, c)  a=2 AND b IN (3,1,5) OR c=0: f7034d8a f7034d8a d65192e8 55acc43f e22c3b32 10712f8c 7bd42d44
+abc ON t(a, b DESC, c)  a IN (3,1,5) AND b=(SELECT max(x) FROM u): ba260724 ba260724 ba260724 ba260724 baf787e8 ba260724 7bd42d44
+abc ON t(a, b DESC, c)  a NOT IN (3,1,5) AND b=2: f55efc47 f55efc47 f55efc47 f55efc47 c2c06b3a 6de21ca1 7bd42d44
+abc ON t(a, b DESC, c)  a=2 AND b IN (SELECT x FROM u): cdd3e5c9 cdd3e5c9 cdd3e5c9 5ea02f98 595a6ef7 49c41729 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b=2: 42471cba 42471cba 42471cba 42471cba 5965bec2 42471cba 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b>2: ac98d469 ac98d469 f5559d9e b309ec24 4cb354b1 057aca5e 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: d54c6834 d54c6834 551426b9 3b563d8a 2dff24d9 87dddc5a 8f7ec607
+abc ON t(a, b DESC, c)  a=1 AND b IN (SELECT x FROM u) AND c=2: [] [] [] [] [] [] 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b=3 AND c<3: 212db035 212db035 212db035 212db035 f998a6f4 212db035 8f7ec607
+abc ON t(a, b DESC, c)  b IN (SELECT x FROM u) AND c=1: f379d21d f379d21d 1bf17ee2 b839748c 9f56b246 f379d21d 8f7ec607
+abc ON t(a, b DESC, c)  b IN (SELECT x FROM u) AND c=1 AND a>2: de90f2a9 de90f2a9 d002362c 77baa66c 9f56b246 de90f2a9 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): 01c5a648 01c5a648 21526228 f85577d8 6434c56a f606cb3f 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: [ 102/1/1/3 137/1/1/3 140/2/2/3] [ 102/1/1/3 137/1/1/3 140/2/2/3] [ 140/2/2/3 102/1/1/3 137/1/1/3] [ 102/1/1/3 137/1/1/3 140/2/2/3] [ 140/2/2/3 137/1/1/3 102/1/1/3] [ 102/1/1/3 137/1/1/3 140/2/2/3] 8f7ec607
+abc ON t(a, b DESC, c)  c IN (SELECT x FROM u) AND a=1: 2dc0c53b 2dc0c53b 2dc0c53b 0c4e899b 59617924 0033bbae 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b IS NULL: [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 41/1/N/3 100/1/N/4 138/1/N/4] [ 138/1/N/4 100/1/N/4 41/1/N/3] [ 41/1/N/3 100/1/N/4 138/1/N/4] 8f7ec607
+abc ON t(a, b DESC, c)  a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b=2 AND d='a': [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] 8f7ec607
+abc ON t(a, b DESC, c)  a=2 AND b IN (SELECT x FROM u) OR c=0: 270783aa 270783aa 44897e68 25708996 e22c3b32 c4d574bc 8f7ec607
+abc ON t(a, b DESC, c)  a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 42471cba 42471cba 42471cba 42471cba 5965bec2 42471cba 8f7ec607
+abc ON t(a, b DESC, c)  a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] 8f7ec607
+abc ON t(a, b DESC, c)  a=2 AND b IN (SELECT y FROM u WHERE x>1): 42471cba 42471cba 42471cba 5965bec2 42471cba 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b=2: 42471cba 42471cba 42471cba 42471cba 5965bec2 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b>2: 287955f1 287955f1 287955f1 0bcc1f5b c1c6f33e 1b010ac0 a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: 223a392a 223a392a 223a392a 6b76de89 9752aa6e b658fa1c a5be42cb
+abc ON t(a, b DESC, c)  a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] a5be42cb
+abc ON t(a, b DESC, c)  b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 19/6/2/1 83/4/2/1 82/2/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] a5be42cb
+abc ON t(a, b DESC, c)  b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 83/4/2/1 19/6/2/1] [ 83/4/2/1 19/6/2/1] [ 83/4/2/1 19/6/2/1] [ 83/4/2/1 19/6/2/1] [ 19/6/2/1 83/4/2/1] [ 83/4/2/1 19/6/2/1] a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): 42471cba 42471cba 42471cba 42471cba 5965bec2 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] a5be42cb
+abc ON t(a, b DESC, c)  c IN (SELECT y FROM u WHERE x>1) AND a=1: [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [] [] [] [] [] [] a5be42cb
+abc ON t(a, b DESC, c)  a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] a5be42cb
+abc ON t(a, b DESC, c)  a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 478200e8 478200e8 ee6e78fb 88f0e48e e22c3b32 13e6ac9a a5be42cb
+abc ON t(a, b DESC, c)  a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): 42471cba 42471cba 42471cba 42471cba 5965bec2 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] a5be42cb
+abc ON t(a, b DESC, c)  a=2 AND b IN ('2',4.0,NULL): 8afff64d 8afff64d 8afff64d 355beb3f d7926fdc 4b0b5195 bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b=2: 6972226b 6972226b 6972226b 6972226b fd65505a a6cd56a1 bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b>2: 1b38606e 1b38606e e6b6dd46 4d8ab89a 32155b9c e98a97b3 bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: 317c9431 317c9431 a3b1870d 6a6f2b4d 538fbfa0 f13aeb6d bf7090d4
+abc ON t(a, b DESC, c)  a=1 AND b IN ('2',4.0,NULL) AND c=2: [] [] [] [] [] [] bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b=3 AND c<3: [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] bf7090d4
+abc ON t(a, b DESC, c)  b IN ('2',4.0,NULL) AND c=1: 10f5e625 10f5e625 d4c15021 33341385 8b9c7d05 10f5e625 bf7090d4
+abc ON t(a, b DESC, c)  b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 83/4/2/1 147/6/4/1 19/6/2/1] [ 83/4/2/1 147/6/4/1 19/6/2/1] [ 147/6/4/1 83/4/2/1 19/6/2/1] [ 83/4/2/1 19/6/2/1 147/6/4/1] [ 147/6/4/1 19/6/2/1 83/4/2/1] [ 83/4/2/1 147/6/4/1 19/6/2/1] bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 9239d6c6 9239d6c6 fb585c6b 260b6932 ff900eff 21b6be43 bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 140/2/2/3 144/4/2/3] [ 140/2/2/3 144/4/2/3] [ 140/2/2/3 144/4/2/3] [ 140/2/2/3 144/4/2/3] [ 144/4/2/3 140/2/2/3] [ 140/2/2/3 144/4/2/3] bf7090d4
+abc ON t(a, b DESC, c)  c IN ('2',4.0,NULL) AND a=1: 9ed76945 9ed76945 9ed76945 a71610e1 9ed76945 e5eecbf8 bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b IS NULL: [ 11/4/N/N 117/4/N/0] [ 11/4/N/N 117/4/N/0] [ 11/4/N/N 117/4/N/0] [ 11/4/N/N 117/4/N/0] [ 117/4/N/0 11/4/N/N] [ 11/4/N/N 117/4/N/0] bf7090d4
+abc ON t(a, b DESC, c)  a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 103/2/2/0 144/4/2/3 109/4/2/4] [ 103/2/2/0 144/4/2/3 109/4/2/4] [ 103/2/2/0 144/4/2/3 109/4/2/4] [ 103/2/2/0 144/4/2/3 109/4/2/4] [ 109/4/2/4 144/4/2/3 103/2/2/0] [ 103/2/2/0 144/4/2/3 109/4/2/4] bf7090d4
+abc ON t(a, b DESC, c)  a=2 AND b IN ('2',4.0,NULL) OR c=0: e4397aa7 e4397aa7 49c18ec9 fbefef4c e22c3b32 a9242869 bf7090d4
+abc ON t(a, b DESC, c)  a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): 6972226b 6972226b 6972226b 6972226b fd65505a a6cd56a1 bf7090d4
+abc ON t(a, b DESC, c)  a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] bf7090d4
+abc ON t(a, b DESC, c)  a=2 AND b IN (2): 42471cba 42471cba 42471cba 42471cba 42471cba 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b=2: 42471cba 42471cba 42471cba 42471cba 42471cba 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b>2: 287955f1 287955f1 287955f1 0c9d41cb 3194672a 1b010ac0 a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b BETWEEN 1 AND 4 AND c>1: 223a392a 223a392a 223a392a 0c8e2294 4f46cfc8 b658fa1c a5be42cb
+abc ON t(a, b DESC, c)  a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b=3 AND c<3: [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] [ 12/2/3/1] a5be42cb
+abc ON t(a, b DESC, c)  b IN (2) AND c=1: [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] [ 19/6/2/1 83/4/2/1 82/2/2/1] [ 82/2/2/1 83/4/2/1 19/6/2/1] a5be42cb
+abc ON t(a, b DESC, c)  b IN (2) AND c=1 AND a>2: [ 83/4/2/1 19/6/2/1] [ 83/4/2/1 19/6/2/1] [ 83/4/2/1 19/6/2/1] [ 83/4/2/1 19/6/2/1] [ 19/6/2/1 83/4/2/1] [ 83/4/2/1 19/6/2/1] a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b IN (2): 42471cba 42471cba 42471cba 42471cba 42471cba 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b IN (1,2) AND c=3: [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] [ 140/2/2/3] a5be42cb
+abc ON t(a, b DESC, c)  c IN (2) AND a=1: [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] [ 99/1/0/2] a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b IS NULL: [] [] [] [] [] [] a5be42cb
+abc ON t(a, b DESC, c)  a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b=2 AND d='a': [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] a5be42cb
+abc ON t(a, b DESC, c)  a=2 AND b IN (2) OR c=0: 478200e8 478200e8 ee6e78fb 88f0e48e e22c3b32 13e6ac9a a5be42cb
+abc ON t(a, b DESC, c)  a IN (2) AND b=(SELECT max(x) FROM u): 42471cba 42471cba 42471cba 42471cba 42471cba 42471cba a5be42cb
+abc ON t(a, b DESC, c)  a NOT IN (2) AND b=2: 0cf9f680 0cf9f680 0cf9f680 0cf9f680 6f784f91 49f452d5 a5be42cb
+abc ON t(a, b DESC, c)  SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+abc ON t(a, b DESC, c)  SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/10 2/5
+abc ON t(a, b DESC, c)  SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+abc ON t(a, b DESC, c)  SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/1 4/4/0
+abc ON t(a, b DESC, c)  UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 3 616bd259824c80870ed9b36b5cfc70e1
+abc ON t(a, b DESC, c)  UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 5 e6808c776f2e70dbeacb1f902b6ae442
+abc ON t(a, b DESC, c)  DELETE FROM t WHERE a IN (1,4) AND b>3: 17 933c40ee9fe4bbed44a843647300f9c3
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (3,1,5): 650eaa24 650eaa24 650eaa24 79dce8f7 a17e0f30 e814bfac 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b=2: 44c49173 44c49173 44c49173 44c49173 ae64fdd4 fa8aaa42 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b>2: c0b7dcea c0b7dcea 681dfe7a c9deea34 1ed87817 9c037f68 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 53757b61 53757b61 3e581873 eda31cd4 0e376641 0a3f5c99 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b IN (3,1,5) AND c=2: ccba95a5 ccba95a5 ccba95a5 4e1934dc ccba95a5 ccba95a5 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b=3 AND c<3: 1d412848 1d412848 1d412848 1d412848 9b00e9e2 6c784741 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE b IN (3,1,5) AND c=1: 70ef47e1 70ef47e1 8f1e4edb ac76a8cd a619b551 70ef47e1 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE b IN (3,1,5) AND c=1 AND a>2: 2677d3ba 2677d3ba 50da6c30 21241603 a619b551 2677d3ba 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b IN (3,1,5): f377ff04 f377ff04 326b018b 5cb0bb21 ea0cfa65 6942a253 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b IN (1,2) AND c=3: [ 1/5/2/3] [ 1/5/2/3] [ 1/5/2/3] [ 1/5/2/3] [ 1/5/2/3] [ 1/5/2/3] 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE c IN (3,1,5) AND a=1: 1234c8df 1234c8df 1234c8df 1603104c 1234c8df 1e64d343 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b IS NULL: [ 8/1/N/2] [ 8/1/N/2] [ 8/1/N/2] [ 8/1/N/2] [ 8/1/N/2] [ 8/1/N/2] 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b=2 AND d='a': 48ccc883 48ccc883 48ccc883 48ccc883 d4bea143 48ccc883 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (3,1,5) OR c=0: 92f2112f 92f2112f ec97b233 4c31c0c7 dc7c67dd 339ccacf 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a IN (3,1,5) AND b=(SELECT max(x) FROM u): 44c49173 44c49173 44c49173 44c49173 ae64fdd4 fa8aaa42 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a NOT IN (3,1,5) AND b=2: 7fc99c3e 7fc99c3e 7fc99c3e 7fc99c3e 22d94cf0 c2d488e9 6df65fe7
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (SELECT x FROM u): ad6403af ad6403af ad6403af 1c3df193 664439db 0175da93 d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b=2: 1a09a791 1a09a791 1a09a791 1a09a791 a7459578 cfcfd221 d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b>2: d56df315 d56df315 4f2807fb 87d8bf91 005d3c00 43c6f403 d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: 94cfb596 94cfb596 14c88437 10f86bcd e4e522dc aff48a75 d192217c
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b IN (SELECT x FROM u) AND c=2: 24907a00 24907a00 24907a00 b4eccd7b 24907a00 24907a00 d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b=3 AND c<3: 5f71643e 5f71643e 5f71643e 5f71643e 1defb973 40af83ab d192217c
+abc ON t(a, b DESC, c) ANALYZE b IN (SELECT x FROM u) AND c=1: f7a25cb9 f7a25cb9 e04eb885 e3222073 7b487cff f7a25cb9 d192217c
+abc ON t(a, b DESC, c) ANALYZE b IN (SELECT x FROM u) AND c=1 AND a>2: 7c7e7452 7c7e7452 abbd1315 66603ff6 7b487cff 7c7e7452 d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): 8d9c59a4 8d9c59a4 f9435651 49f5ef15 eef4c625 b406acd6 d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: [] [] [] [] [] [] d192217c
+abc ON t(a, b DESC, c) ANALYZE c IN (SELECT x FROM u) AND a=1: 579f68c9 579f68c9 579f68c9 d54e1eda fd7ed64f 708cfd44 d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b IS NULL: [ 8/1/N/2 29/2/N/N 149/2/N/0] [ 8/1/N/2 29/2/N/N 149/2/N/0] [ 8/1/N/2 29/2/N/N 149/2/N/0] [ 8/1/N/2 29/2/N/N 149/2/N/0] [ 149/2/N/0 29/2/N/N 8/1/N/2] [ 29/2/N/N 149/2/N/0 8/1/N/2] d192217c
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b=2 AND d='a': [ 30/1/2/N 43/1/2/N 71/3/2/N] [ 30/1/2/N 43/1/2/N 71/3/2/N] [ 30/1/2/N 43/1/2/N 71/3/2/N] [ 30/1/2/N 43/1/2/N 71/3/2/N] [ 71/3/2/N 43/1/2/N 30/1/2/N] [ 30/1/2/N 43/1/2/N 71/3/2/N] d192217c
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (SELECT x FROM u) OR c=0: 57b1a11d 57b1a11d d658965e b60d47e3 dc7c67dd 594fa98c d192217c
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 1a09a791 1a09a791 1a09a791 1a09a791 a7459578 cfcfd221 d192217c
+abc ON t(a, b DESC, c) ANALYZE a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] d192217c
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1): c6a67430 c6a67430 c6a67430 ff42ff87 c6a67430 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2: c6a67430 c6a67430 c6a67430 c6a67430 ff42ff87 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b>2: f13992b4 f13992b4 f13992b4 d97b34ae 84f80f6a 11098d95 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: 9d4b92ed 9d4b92ed 9d4b92ed 72e22724 40cbdc5d 5cc62776 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 90/2/3/2 58/2/3/1 35/2/3/1] [ 35/2/3/1 58/2/3/1 90/2/3/2] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 108/5/2/1 111/4/2/1 26/2/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 111/4/2/1 108/5/2/1] [ 111/4/2/1 108/5/2/1] [ 111/4/2/1 108/5/2/1] [ 111/4/2/1 108/5/2/1] [ 108/5/2/1 111/4/2/1] [ 111/4/2/1 108/5/2/1] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): c6a67430 c6a67430 c6a67430 c6a67430 ff42ff87 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [] [] [] [] [] [] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE c IN (SELECT y FROM u WHERE x>1) AND a=1: 7b78e912 7b78e912 7b78e912 b4e7c6b2 ccba95a5 7b78e912 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] [ 149/2/N/0 29/2/N/N] [ 29/2/N/N 149/2/N/0] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [] [] [] [] [] [] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 5347928a 5347928a c39b995e c3d2fdb7 dc7c67dd 1e5cef15 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): c6a67430 c6a67430 c6a67430 c6a67430 ff42ff87 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN ('2',4.0,NULL): b68b37cd b68b37cd b68b37cd 4940d875 b68b37cd 01a60523 a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b=2: f8a42d3c f8a42d3c f8a42d3c f8a42d3c 2726b704 581d24c3 a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b>2: 53edf610 53edf610 ee7a3f7e 7cbd6f60 83b8530e 3a3b6d8c a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: d49cce3d d49cce3d 055fe037 ef638d30 0e7c9b2e 8ed14f2a a26653fe
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b IN ('2',4.0,NULL) AND c=2: [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b=3 AND c<3: a899a90b a899a90b a899a90b a899a90b 5bba46b2 0daf3c0b a26653fe
+abc ON t(a, b DESC, c) ANALYZE b IN ('2',4.0,NULL) AND c=1: f92b4554 f92b4554 fbfc5f62 c8d78fb6 003bd113 f92b4554 a26653fe
+abc ON t(a, b DESC, c) ANALYZE b IN ('2',4.0,NULL) AND c=1 AND a>2: 51e58dfb 51e58dfb e0abfda5 ab08db89 3ff51f31 51e58dfb a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): a5831ffc a5831ffc a5831ffc 62e5313c 2726b704 85101dc4 a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 14/4/2/3 53/4/2/3 126/4/2/3] [ 14/4/2/3 53/4/2/3 126/4/2/3] [ 14/4/2/3 53/4/2/3 126/4/2/3] [ 14/4/2/3 53/4/2/3 126/4/2/3] [ 126/4/2/3 53/4/2/3 14/4/2/3] [ 14/4/2/3 53/4/2/3 126/4/2/3] a26653fe
+abc ON t(a, b DESC, c) ANALYZE c IN ('2',4.0,NULL) AND a=1: 0df0148a 0df0148a 0df0148a 4c9591a5 ccba95a5 b3ebef79 a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b IS NULL: 6f3ef5e3 6f3ef5e3 6f3ef5e3 6f3ef5e3 b989add8 6f3ef5e3 a26653fe
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 53/4/2/3] [ 53/4/2/3] [ 53/4/2/3] [ 53/4/2/3] [ 53/4/2/3] [ 53/4/2/3] a26653fe
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN ('2',4.0,NULL) OR c=0: 129b966d 129b966d ab291737 91ff2e32 dc7c67dd 446a7831 a26653fe
+abc ON t(a, b DESC, c) ANALYZE a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): f8a42d3c f8a42d3c f8a42d3c f8a42d3c 2726b704 581d24c3 a26653fe
+abc ON t(a, b DESC, c) ANALYZE a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] a26653fe
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (2): c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b=2: c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b>2: f13992b4 f13992b4 f13992b4 1779aa70 1d01136e 11098d95 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b BETWEEN 1 AND 4 AND c>1: 9d4b92ed 9d4b92ed 9d4b92ed e5e48bf0 9d4b92ed 5cc62776 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b IN (2) AND c=2: [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] [ 102/1/2/2] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b=3 AND c<3: [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] [ 35/2/3/1 58/2/3/1 90/2/3/2] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE b IN (2) AND c=1: [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] [ 108/5/2/1 111/4/2/1 26/2/2/1] [ 26/2/2/1 111/4/2/1 108/5/2/1] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE b IN (2) AND c=1 AND a>2: [ 111/4/2/1 108/5/2/1] [ 111/4/2/1 108/5/2/1] [ 111/4/2/1 108/5/2/1] [ 111/4/2/1 108/5/2/1] [ 108/5/2/1 111/4/2/1] [ 111/4/2/1 108/5/2/1] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b IN (2): c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b IN (1,2) AND c=3: [] [] [] [] [] [] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE c IN (2) AND a=1: 7b78e912 7b78e912 7b78e912 b4e7c6b2 ccba95a5 7b78e912 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b IS NULL: [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] [ 29/2/N/N 149/2/N/0] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b=2 AND d='a': [] [] [] [] [] [] ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a=2 AND b IN (2) OR c=0: 5347928a 5347928a c39b995e c3d2fdb7 dc7c67dd 1e5cef15 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a IN (2) AND b=(SELECT max(x) FROM u): c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 c6a67430 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE a NOT IN (2) AND b=2: 59e95e47 59e95e47 59e95e47 59e95e47 ef1fe0a5 28006948 ce7ab257
+abc ON t(a, b DESC, c) ANALYZE SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+abc ON t(a, b DESC, c) ANALYZE SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/5 2/8
+abc ON t(a, b DESC, c) ANALYZE SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+abc ON t(a, b DESC, c) ANALYZE SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/3 4/3/1
+abc ON t(a, b DESC, c) ANALYZE UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 10 e7945bbf98543195dd68601fa60f0b02
+abc ON t(a, b DESC, c) ANALYZE UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 9 83afb9d2d1058f2b571dcfa8c3f74db5
+abc ON t(a, b DESC, c) ANALYZE DELETE FROM t WHERE a IN (1,4) AND b>3: 17 a32a667e3650ac71d0fb66659f5f07db
+cab ON t(c DESC, a, b)  a=2 AND b IN (3,1,5): 8ca20d4c 8ca20d4c 73966e7b 9976c9f2 79c488a4 c081307e c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b=2: d50771ed 5892f076 d50771ed 5892f076 8b0ffeb9 168451c5 c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b>2: 9c7e80d2 0f40bfca b07aa7f2 018e0f1f 6b360a5c 6de682b2 c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: cfc99a6f dc2ec00d e1908ac7 a618ca56 8a0a0e58 ceae57b9 c798f2e2
+cab ON t(c DESC, a, b)  a=1 AND b IN (3,1,5) AND c=2: [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b=3 AND c<3: 22524c98 d799d6a6 22524c98 d799d6a6 89803a68 992eec8f c798f2e2
+cab ON t(c DESC, a, b)  b IN (3,1,5) AND c=1: cca34f0f cca34f0f 2f878700 cca34f0f 8408036d cca34f0f c798f2e2
+cab ON t(c DESC, a, b)  b IN (3,1,5) AND c=1 AND a>2: [ 53/4/3/1 115/6/1/1] [ 53/4/3/1 115/6/1/1] [ 53/4/3/1 115/6/1/1] [ 53/4/3/1 115/6/1/1] [ 115/6/1/1 53/4/3/1] [ 53/4/3/1 115/6/1/1] c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b IN (3,1,5): 1f12d8e8 bc93e37e 786d0457 9bc94a0a 498272f4 4bb68599 c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b IN (1,2) AND c=3: b171be80 b171be80 ea104b10 b171be80 6c8dc3bc b171be80 c798f2e2
+cab ON t(c DESC, a, b)  c IN (3,1,5) AND a=1: 46167943 46167943 8be1b786 88497f5f 144a7649 e9bbd8ff c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b IS NULL: 8ac31e1b fee1b3c9 8ac31e1b fee1b3c9 c7b049e4 39f9f257 c798f2e2
+cab ON t(c DESC, a, b)  a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b=2 AND d='a': [ 26/5/2/4] [ 26/5/2/4] [ 26/5/2/4] [ 26/5/2/4] [ 26/5/2/4] [ 26/5/2/4] c798f2e2
+cab ON t(c DESC, a, b)  a=2 AND b IN (3,1,5) OR c=0: 557be2d8 eb9308fe dc6e3139 a4a01be2 9971d833 7e5a199b c798f2e2
+cab ON t(c DESC, a, b)  a IN (3,1,5) AND b=(SELECT max(x) FROM u): d50771ed 5892f076 d50771ed 5892f076 8b0ffeb9 168451c5 c798f2e2
+cab ON t(c DESC, a, b)  a NOT IN (3,1,5) AND b=2: 3402226a 89367127 3402226a 89367127 6c0920ab dd626fb0 c798f2e2
+cab ON t(c DESC, a, b)  a=2 AND b IN (SELECT x FROM u): 7cf4ca1c 7cf4ca1c 9ad95a95 268966b9 85b9f830 d80e0b35 c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b=2: 04184631 aa26989e 04184631 aa26989e f84ef906 4831cea5 c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b>2: e19579f7 a373bd5b 3bf4b135 014535f0 1f290a86 7918d859 c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: 8b3cabf5 b074a7a9 c4ec2d73 83d3ae6b 5dac38f8 ada25a87 c794c83f
+cab ON t(c DESC, a, b)  a=1 AND b IN (SELECT x FROM u) AND c=2: [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] [ 19/1/1/2] c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b=3 AND c<3: c0a02c76 e77a5c75 c0a02c76 e77a5c75 89615993 f902585b c794c83f
+cab ON t(c DESC, a, b)  b IN (SELECT x FROM u) AND c=1: 80b5bbec 80b5bbec e34800ab 80b5bbec 51d5a8e8 80b5bbec c794c83f
+cab ON t(c DESC, a, b)  b IN (SELECT x FROM u) AND c=1 AND a>2: b5ee694f b5ee694f fab991a4 b5ee694f d283ea73 b5ee694f c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): f17a4f23 18025592 b522372b d3504132 1068d2d1 cc2fee89 c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: [ 41/3/2/3] [ 41/3/2/3] [ 41/3/2/3] [ 41/3/2/3] [ 41/3/2/3] [ 41/3/2/3] c794c83f
+cab ON t(c DESC, a, b)  c IN (SELECT x FROM u) AND a=1: f815e999 f815e999 3563fa8f 7b8631ee 144a7649 212356af c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b IS NULL: 8d2559c2 87928f8a 8d2559c2 87928f8a c3a550ca 8b86f533 c794c83f
+cab ON t(c DESC, a, b)  a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b=2 AND d='a': [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] c794c83f
+cab ON t(c DESC, a, b)  a=2 AND b IN (SELECT x FROM u) OR c=0: da03d76f 7f5d891e 01fc1d78 001ea1da 9971d833 53d6d7b6 c794c83f
+cab ON t(c DESC, a, b)  a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 04184631 aa26989e 04184631 aa26989e f84ef906 4831cea5 c794c83f
+cab ON t(c DESC, a, b)  a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] c794c83f
+cab ON t(c DESC, a, b)  a=2 AND b IN (SELECT y FROM u WHERE x>1): b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=2: b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b>2: 7d9fdc62 7d9fdc62 a0279f81 2f7a7a18 3f09cc0a f0994a54 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: 0077fa5b 0077fa5b 7b21ac0f 48636ae6 2c35998b 670e169a 8c4904c9
+cab ON t(c DESC, a, b)  a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 96/2/3/0 60/2/3/0 104/2/3/1] 8c4904c9
+cab ON t(c DESC, a, b)  b IN (SELECT y FROM u WHERE x>1) AND c=1: 318d4d32 318d4d32 318d4d32 318d4d32 ad5b23cb 318d4d32 8c4904c9
+cab ON t(c DESC, a, b)  b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 22/6/2/1 133/6/2/1] [ 22/6/2/1 133/6/2/1] [ 22/6/2/1 133/6/2/1] [ 22/6/2/1 133/6/2/1] [ 133/6/2/1 22/6/2/1] [ 22/6/2/1 133/6/2/1] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [] [] [] [] [] [] 8c4904c9
+cab ON t(c DESC, a, b)  c IN (SELECT y FROM u WHERE x>1) AND a=1: [ 94/1/0/2 134/1/0/2 19/1/1/2] [ 94/1/0/2 134/1/0/2 19/1/1/2] [ 19/1/1/2 134/1/0/2 94/1/0/2] [ 94/1/0/2 134/1/0/2 19/1/1/2] [ 19/1/1/2 94/1/0/2 134/1/0/2] [ 19/1/1/2 134/1/0/2 94/1/0/2] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] 8c4904c9
+cab ON t(c DESC, a, b)  a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] 8c4904c9
+cab ON t(c DESC, a, b)  a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: f9a55170 40431255 9c5f63ec 27b0c4bd 9971d833 107bc267 8c4904c9
+cab ON t(c DESC, a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] 8c4904c9
+cab ON t(c DESC, a, b)  a=2 AND b IN ('2',4.0,NULL): 3e12ba32 3e12ba32 6be5ef46 3438bdc1 dad34e5b 8fd505b7 a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b=2: 8836418d 123cee9f 8836418d 123cee9f 13976958 80575ef2 a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b>2: 7c2fbcb5 d3b9bce7 96e0e853 8c0c6732 8bee3901 df978d18 a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: 7bf5d84d cdc02141 2d8855d0 cb5e2f2b 56bf8b2b 71e10268 a85e8c4c
+cab ON t(c DESC, a, b)  a=1 AND b IN ('2',4.0,NULL) AND c=2: [] [] [] [] [] [] a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b=3 AND c<3: 8a2198a8 2d144c1b 8a2198a8 2d144c1b 2a4cf7cc a4ac5bfe a85e8c4c
+cab ON t(c DESC, a, b)  b IN ('2',4.0,NULL) AND c=1: e33f9c70 e33f9c70 df8dd294 e33f9c70 465602df e33f9c70 a85e8c4c
+cab ON t(c DESC, a, b)  b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 89/4/4/1 22/6/2/1 133/6/2/1] [ 89/4/4/1 22/6/2/1 133/6/2/1] [ 89/4/4/1 22/6/2/1 133/6/2/1] [ 89/4/4/1 22/6/2/1 133/6/2/1] [ 133/6/2/1 22/6/2/1 89/4/4/1] [ 89/4/4/1 22/6/2/1 133/6/2/1] a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 60a25828 e5fc2e62 d4666c9d 6dc93aa1 7e061ee0 82378584 a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 105/4/1/3 125/4/2/3] [ 105/4/1/3 125/4/2/3] [ 125/4/2/3 105/4/1/3] [ 105/4/1/3 125/4/2/3] [ 125/4/2/3 105/4/1/3] [ 105/4/1/3 125/4/2/3] a85e8c4c
+cab ON t(c DESC, a, b)  c IN ('2',4.0,NULL) AND a=1: c4c9225b c4c9225b 3ddb380c 64da9c9d 7693c17c 29c51673 a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b IS NULL: [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] a85e8c4c
+cab ON t(c DESC, a, b)  a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] a85e8c4c
+cab ON t(c DESC, a, b)  a=2 AND b IN ('2',4.0,NULL) OR c=0: 00aace49 9ad9bd21 2872c543 00904cf0 9971d833 3573c89f a85e8c4c
+cab ON t(c DESC, a, b)  a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): 8836418d 123cee9f 8836418d 123cee9f 13976958 80575ef2 a85e8c4c
+cab ON t(c DESC, a, b)  a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] a85e8c4c
+cab ON t(c DESC, a, b)  a=2 AND b IN (2): b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b=2: b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b>2: 7d9fdc62 7d9fdc62 a0279f81 2f7a7a18 3f09cc0a f0994a54 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b BETWEEN 1 AND 4 AND c>1: 0077fa5b 0077fa5b 7b21ac0f 48636ae6 2c35998b 670e169a 8c4904c9
+cab ON t(c DESC, a, b)  a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b=3 AND c<3: [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 104/2/3/1 60/2/3/0 96/2/3/0] [ 96/2/3/0 60/2/3/0 104/2/3/1] 8c4904c9
+cab ON t(c DESC, a, b)  b IN (2) AND c=1: 318d4d32 318d4d32 318d4d32 318d4d32 ad5b23cb 318d4d32 8c4904c9
+cab ON t(c DESC, a, b)  b IN (2) AND c=1 AND a>2: [ 22/6/2/1 133/6/2/1] [ 22/6/2/1 133/6/2/1] [ 22/6/2/1 133/6/2/1] [ 22/6/2/1 133/6/2/1] [ 133/6/2/1 22/6/2/1] [ 22/6/2/1 133/6/2/1] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b IN (2): b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b IN (1,2) AND c=3: [] [] [] [] [] [] 8c4904c9
+cab ON t(c DESC, a, b)  c IN (2) AND a=1: [ 94/1/0/2 134/1/0/2 19/1/1/2] [ 94/1/0/2 134/1/0/2 19/1/1/2] [ 19/1/1/2 134/1/0/2 94/1/0/2] [ 94/1/0/2 134/1/0/2 19/1/1/2] [ 19/1/1/2 134/1/0/2 94/1/0/2] [ 94/1/0/2 134/1/0/2 19/1/1/2] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b IS NULL: [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] [ 39/2/N/4] 8c4904c9
+cab ON t(c DESC, a, b)  a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b=2 AND d='a': [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] [ 55/2/2/2] 8c4904c9
+cab ON t(c DESC, a, b)  a=2 AND b IN (2) OR c=0: f9a55170 40431255 9c5f63ec 27b0c4bd 9971d833 107bc267 8c4904c9
+cab ON t(c DESC, a, b)  a IN (2) AND b=(SELECT max(x) FROM u): b730d317 b730d317 b730d317 b730d317 b730d317 984e5257 8c4904c9
+cab ON t(c DESC, a, b)  a NOT IN (2) AND b=2: c4269393 28c975d8 c4269393 28c975d8 cb01fde5 c43809e5 8c4904c9
+cab ON t(c DESC, a, b)  SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+cab ON t(c DESC, a, b)  SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/8 2/10
+cab ON t(c DESC, a, b)  SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+cab ON t(c DESC, a, b)  SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/2 4/4/1
+cab ON t(c DESC, a, b)  UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 7 6321420ea1a8fdcdca66807d4b12cf5d
+cab ON t(c DESC, a, b)  UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 8 fc59de973a8bcbfefe326d90a0a4c4f8
+cab ON t(c DESC, a, b)  DELETE FROM t WHERE a IN (1,4) AND b>3: 17 eee2051d343c2c87031615d80378380c
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (3,1,5): 0a8bc343 0a8bc343 52d5ae2f 4c653a6a 9e7db3d5 d256b263 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b=2: a695427a 5b503f77 a695427a 5b503f77 ee383bfe 5d14e870 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b>2: 68798706 ae69b859 78e50ac1 c1af085c 3a3f376c ac612ad9 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: b63911a7 5ada9498 27054a1a 35fdf26a e4a853cd b8f9c271 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b IN (3,1,5) AND c=2: [] [] [] [] [] [] ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b=3 AND c<3: [ 149/3/3/2 25/3/3/1] [ 149/3/3/2 25/3/3/1] [ 149/3/3/2 25/3/3/1] [ 149/3/3/2 25/3/3/1] [ 149/3/3/2 25/3/3/1] [ 25/3/3/1 149/3/3/2] ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE b IN (3,1,5) AND c=1: 973835e0 973835e0 2149785e 973835e0 16a14fd7 973835e0 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE b IN (3,1,5) AND c=1 AND a>2: 1c330bdf 1c330bdf d543224c 1c330bdf 16a14fd7 1c330bdf ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b IN (3,1,5): c4dac7ae 0b053f6e 3335acde 443b5f99 d8a2a7b7 839f0847 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b IN (1,2) AND c=3: [ 3/3/2/3 132/5/2/3] [ 3/3/2/3 132/5/2/3] [ 132/5/2/3 3/3/2/3] [ 3/3/2/3 132/5/2/3] [ 132/5/2/3 3/3/2/3] [ 3/3/2/3 132/5/2/3] ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE c IN (3,1,5) AND a=1: fc8a7b82 fc8a7b82 7dc95507 9793cd03 eb5bff8d 84acc8bf ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b IS NULL: [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b=2 AND d='a': [ 3/3/2/3 145/3/2/0] [ 3/3/2/3 145/3/2/0] [ 3/3/2/3 145/3/2/0] [ 3/3/2/3 145/3/2/0] [ 3/3/2/3 145/3/2/0] [ 145/3/2/0 3/3/2/3] ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (3,1,5) OR c=0: 3d206726 efa3d20e e8b4f7c5 ad455002 a254a0ad 9c5b9c11 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a IN (3,1,5) AND b=(SELECT max(x) FROM u): a695427a 5b503f77 a695427a 5b503f77 ee383bfe 5d14e870 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a NOT IN (3,1,5) AND b=2: 2e0c3dbb 1aa51d36 2e0c3dbb 1aa51d36 b48838d6 0eddea72 ac9cecf7
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (SELECT x FROM u): ca02f8b5 ca02f8b5 1145ca01 cae00592 0109f72a 60a58c1b c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b=2: 552321c0 6a0b5204 552321c0 6a0b5204 ef2f83ca f7c81246 c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b>2: 2bc88536 2bc48fa6 887404b1 2c856bdc 78931b32 31756f3a c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: 18b9a2fb 016033ed 2f832287 1e90d802 6d7de50a b1c75e8e c09b6480
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b IN (SELECT x FROM u) AND c=2: [] [] [] [] [] [] c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b=3 AND c<3: [ 149/3/3/2 74/2/3/1 25/3/3/1] [ 74/2/3/1 149/3/3/2 25/3/3/1] [ 149/3/3/2 74/2/3/1 25/3/3/1] [ 74/2/3/1 149/3/3/2 25/3/3/1] [ 149/3/3/2 25/3/3/1 74/2/3/1] [ 25/3/3/1 74/2/3/1 149/3/3/2] c09b6480
+cab ON t(c DESC, a, b) ANALYZE b IN (SELECT x FROM u) AND c=1: 3da4a4a9 3da4a4a9 6b527402 3da4a4a9 78d92c0c 3da4a4a9 c09b6480
+cab ON t(c DESC, a, b) ANALYZE b IN (SELECT x FROM u) AND c=1 AND a>2: 73fedbb5 73fedbb5 d9fb4ba1 73fedbb5 bfe340c0 73fedbb5 c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): c5a904a0 25f42bea 84d2b42f 392599b6 7318625a 9f08a770 c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: [ 45/2/2/3 72/2/2/3 3/3/2/3] [ 45/2/2/3 72/2/2/3 3/3/2/3] [ 3/3/2/3 72/2/2/3 45/2/2/3] [ 45/2/2/3 72/2/2/3 3/3/2/3] [ 3/3/2/3 72/2/2/3 45/2/2/3] [ 45/2/2/3 72/2/2/3 3/3/2/3] c09b6480
+cab ON t(c DESC, a, b) ANALYZE c IN (SELECT x FROM u) AND a=1: f02ba121 f02ba121 2194920d 3d20b0ec 6a7a0221 b0d38a7a c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b IS NULL: [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] [ 103/3/N/0] c09b6480
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b=2 AND d='a': 1da95e6b 5ec684a8 1da95e6b 5ec684a8 43f5248e f055d05f c09b6480
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (SELECT x FROM u) OR c=0: 6626550c 1a34e2f9 1bc580c7 826818b1 a254a0ad 5adf6f75 c09b6480
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 552321c0 6a0b5204 552321c0 6a0b5204 ef2f83ca f7c81246 c09b6480
+cab ON t(c DESC, a, b) ANALYZE a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] c09b6480
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1): 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2: 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b>2: 5437403e 5437403e 447afa21 02106c77 3beee519 7e5a0b4a ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: f556dc96 f556dc96 e5f1d035 f556dc96 3cfd6d1a 4666bdf9 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [ 45/2/2/3 72/2/2/3] [ 45/2/2/3 72/2/2/3] [ 72/2/2/3 45/2/2/3] [ 45/2/2/3 72/2/2/3] [ 72/2/2/3 45/2/2/3] [ 45/2/2/3 72/2/2/3] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE c IN (SELECT y FROM u WHERE x>1) AND a=1: [ 6/1/4/2 113/1/4/2 141/1/6/2] [ 6/1/4/2 113/1/4/2 141/1/6/2] [ 141/1/6/2 113/1/4/2 6/1/4/2] [ 6/1/4/2 113/1/4/2 141/1/6/2] [ 141/1/6/2 6/1/4/2 113/1/4/2] [ 141/1/6/2 113/1/4/2 6/1/4/2] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 23/2/2/2 72/2/2/3] [ 23/2/2/2 72/2/2/3] [ 23/2/2/2 72/2/2/3] [ 23/2/2/2 72/2/2/3] [ 23/2/2/2 72/2/2/3] [ 23/2/2/2 72/2/2/3] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 566be00c 8f26dfbd 252eb15a f32bcbe0 a254a0ad b0e3b956 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN ('2',4.0,NULL): 0f568ccb 0f568ccb b36fb2a7 0f568ccb d700bf4a 4ca255ec cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b=2: c40a94b2 116a3121 c40a94b2 116a3121 5df8ed57 d949fa4d cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b>2: 29a8ffc0 102ce5d4 0ce3e75a e3b4c0e3 48512a9a fa2c4292 cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: bb1fc887 645b3ee0 4d869796 4f967df3 c5b4b7c3 7d4e3040 cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b IN ('2',4.0,NULL) AND c=2: [ 6/1/4/2 113/1/4/2] [ 6/1/4/2 113/1/4/2] [ 113/1/4/2 6/1/4/2] [ 6/1/4/2 113/1/4/2] [ 113/1/4/2 6/1/4/2] [ 6/1/4/2 113/1/4/2] cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b=3 AND c<3: [ 43/4/3/2 74/2/3/1] [ 74/2/3/1 43/4/3/2] [ 43/4/3/2 74/2/3/1] [ 74/2/3/1 43/4/3/2] [ 43/4/3/2 74/2/3/1] [ 74/2/3/1 43/4/3/2] cb49a25a
+cab ON t(c DESC, a, b) ANALYZE b IN ('2',4.0,NULL) AND c=1: 415411d1 415411d1 cc5c82dd 415411d1 4ac980cc 415411d1 cb49a25a
+cab ON t(c DESC, a, b) ANALYZE b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 62/3/4/1 78/4/4/1 92/4/4/1] [ 62/3/4/1 78/4/4/1 92/4/4/1] [ 62/3/4/1 78/4/4/1 92/4/4/1] [ 62/3/4/1 78/4/4/1 92/4/4/1] [ 92/4/4/1 78/4/4/1 62/3/4/1] [ 62/3/4/1 78/4/4/1 92/4/4/1] cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 80c003ac af2a989a 659aa0b3 6b812755 434d00e9 e700b2da cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: d2e153c4 d2e153c4 a443fa3f d2e153c4 a443fa3f d2e153c4 cb49a25a
+cab ON t(c DESC, a, b) ANALYZE c IN ('2',4.0,NULL) AND a=1: 34cf9761 34cf9761 ce590401 83fd5c2c c78a67b3 068f9580 cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b IS NULL: [] [] [] [] [] [] cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 23/2/2/2 72/2/2/3 75/4/2/3] [ 23/2/2/2 72/2/2/3 75/4/2/3] [ 23/2/2/2 72/2/2/3 75/4/2/3] [ 23/2/2/2 72/2/2/3 75/4/2/3] [ 75/4/2/3 23/2/2/2 72/2/2/3] [ 23/2/2/2 75/4/2/3 72/2/2/3] cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN ('2',4.0,NULL) OR c=0: c1428c27 bdb88c8d 49e934a1 d08e6c06 a254a0ad e96df3b6 cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): c40a94b2 116a3121 c40a94b2 116a3121 5df8ed57 d949fa4d cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] cb49a25a
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (2): 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b=2: 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b>2: 5437403e 5437403e 447afa21 02106c77 3beee519 7e5a0b4a ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b BETWEEN 1 AND 4 AND c>1: f556dc96 f556dc96 e5f1d035 f556dc96 3cfd6d1a 4666bdf9 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b=3 AND c<3: [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] [ 74/2/3/1] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE b IN (2) AND c=1: [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] [ 44/N/2/1] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE b IN (2) AND c=1 AND a>2: [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b IN (2): 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b IN (1,2) AND c=3: [ 45/2/2/3 72/2/2/3] [ 45/2/2/3 72/2/2/3] [ 72/2/2/3 45/2/2/3] [ 45/2/2/3 72/2/2/3] [ 72/2/2/3 45/2/2/3] [ 45/2/2/3 72/2/2/3] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE c IN (2) AND a=1: [ 6/1/4/2 113/1/4/2 141/1/6/2] [ 6/1/4/2 113/1/4/2 141/1/6/2] [ 141/1/6/2 113/1/4/2 6/1/4/2] [ 6/1/4/2 113/1/4/2 141/1/6/2] [ 141/1/6/2 113/1/4/2 6/1/4/2] [ 6/1/4/2 113/1/4/2 141/1/6/2] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b IS NULL: [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b=2 AND d='a': [ 72/2/2/3 23/2/2/2] [ 72/2/2/3 23/2/2/2] [ 72/2/2/3 23/2/2/2] [ 72/2/2/3 23/2/2/2] [ 72/2/2/3 23/2/2/2] [ 23/2/2/2 72/2/2/3] ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a=2 AND b IN (2) OR c=0: 566be00c 8f26dfbd 252eb15a f32bcbe0 a254a0ad b0e3b956 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a IN (2) AND b=(SELECT max(x) FROM u): 5140ef33 5140ef33 5140ef33 5140ef33 3cfd6d1a eaf6af05 ae6d3805
+cab ON t(c DESC, a, b) ANALYZE a NOT IN (2) AND b=2: 447a485d 6500aa3c 447a485d 6500aa3c f043fbcd 4e59b09a ae6d3805
+cab ON t(c DESC, a, b) ANALYZE SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+cab ON t(c DESC, a, b) ANALYZE SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/9 2/10
+cab ON t(c DESC, a, b) ANALYZE SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+cab ON t(c DESC, a, b) ANALYZE SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/N 4/4/4
+cab ON t(c DESC, a, b) ANALYZE UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 3 39b6c31f6f6614ff71c86684a0d5ed0a
+cab ON t(c DESC, a, b) ANALYZE UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 5 1a0f10c0ff7839c6247b25f753c57623
+cab ON t(c DESC, a, b) ANALYZE DELETE FROM t WHERE a IN (1,4) AND b>3: 23 695a2b9fd9b65108944fd54ab4166332
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (3,1,5): 43263f23 43263f23 66a0a45b 43263f23 68855ed6 f00f2dc1 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b=2: a9411cc6 2fdac1aa a9411cc6 2fdac1aa 0a90fdec a9411cc6 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b>2: ce3efbb7 ce3efbb7 64f880b2 ce3efbb7 280cee99 6a6e1648 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 99bd8798 99bd8798 2fd48e66 99bd8798 903eee12 2cc9b163 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b IN (3,1,5) AND c=2: [ 55/1/1/2 41/1/5/2] [ 55/1/1/2 41/1/5/2] [ 41/1/5/2 55/1/1/2] [ 55/1/1/2 41/1/5/2] [ 41/1/5/2 55/1/1/2] [ 55/1/1/2 41/1/5/2] f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b=3 AND c<3: c8bcfa0b 3759f942 c8bcfa0b 3759f942 07ebdf06 c8bcfa0b f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (3,1,5) AND c=1: e2b21a37 e5cb419a aeede926 ed49462b dc282c95 e2b21a37 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (3,1,5) AND c=1 AND a>2: 7f569b1e b73ddbfd 9d08bd61 bf9a740f dc282c95 7f569b1e f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b IN (3,1,5): 92c475a8 197ed6db cd253e21 197ed6db b7bf393a a7c9d911 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b IN (1,2) AND c=3: [ 13/3/1/3 33/3/2/3] [ 13/3/1/3 33/3/2/3] [ 33/3/2/3 13/3/1/3] [ 13/3/1/3 33/3/2/3] [ 33/3/2/3 13/3/1/3] [ 13/3/1/3 33/3/2/3] f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  c IN (3,1,5) AND a=1: 71a9c22e 71a9c22e f18e4ea6 71a9c22e f18e4ea6 71a9c22e f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b IS NULL: 93c241e7 bb89d45a 93c241e7 bb89d45a aaed68d7 93c241e7 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b=2 AND d='a': 178ddc88 178ddc88 178ddc88 178ddc88 9d3688e7 75bb843f f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (3,1,5) OR c=0: 6bd9ab6e a0589937 ac2f9d0a a0589937 dee3850d 99d7f1b4 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (3,1,5) AND b=(SELECT max(x) FROM u): a9411cc6 2fdac1aa a9411cc6 2fdac1aa 0a90fdec a9411cc6 f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a NOT IN (3,1,5) AND b=2: 19895b8d b51c3693 19895b8d b51c3693 a71b4559 19895b8d f2972b31
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (SELECT x FROM u): 1ce54701 1ce54701 f330a459 1ce54701 407077d1 81501fb5 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b=2: a5d23d4c ab2e092f a5d23d4c ab2e092f ab336afd a5d23d4c 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b>2: b8b0405e b8b0405e baaca510 b8b0405e 972c2858 4f80f2b8 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: d7281a02 d7281a02 2b5e8343 d7281a02 343d21f7 e9127595 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b IN (SELECT x FROM u) AND c=2: [ 55/1/1/2] [ 55/1/1/2] [ 55/1/1/2] [ 55/1/1/2] [ 55/1/1/2] [ 55/1/1/2] 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b=3 AND c<3: b539de86 de04751c b539de86 de04751c 35238175 b539de86 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (SELECT x FROM u) AND c=1: 546c3b2f 24950d73 1afcdbfd 24950d73 65761428 546c3b2f 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (SELECT x FROM u) AND c=1 AND a>2: 5b4ff33a 255c8272 c110cfde 255c8272 033ab873 5b4ff33a 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): e6bde4dc 06b9bedf 2f26db07 06b9bedf 3cbe038e 47292f8d 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: d29a1920 0240e8d3 e93552e0 0240e8d3 07deb221 d29a1920 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  c IN (SELECT x FROM u) AND a=1: cd143916 cd143916 42ea6cff cd143916 ff9aa6b6 e1dd7788 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b IS NULL: 48ac9284 ef808518 48ac9284 ef808518 3c543f35 48ac9284 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b=2 AND d='a': c9e3aecf c9e3aecf c9e3aecf c9e3aecf 6202bf36 bdc62f37 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (SELECT x FROM u) OR c=0: 8b97250e 9a970e32 3164414c 9a970e32 dee3850d 35a6c261 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): a5d23d4c ab2e092f a5d23d4c ab2e092f ab336afd a5d23d4c 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] 6a0b0f74
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (SELECT y FROM u WHERE x>1): [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=2: [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b>2: 05eefe77 05eefe77 dd12dd6c 05eefe77 1cfb63b1 fd18bde7 b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: fa63a2e3 fa63a2e3 35aa9a27 fa63a2e3 35aa9a27 4f88e047 b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 20/4/2/1 78/2/2/1] [ 78/2/2/1 20/4/2/1] [ 78/2/2/1 20/4/2/1] [ 78/2/2/1 20/4/2/1] [ 20/4/2/1 78/2/2/1] [ 20/4/2/1 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [ 54/2/1/3 76/2/1/3] [ 54/2/1/3 76/2/1/3] [ 76/2/1/3 54/2/1/3] [ 54/2/1/3 76/2/1/3] [ 54/2/1/3 76/2/1/3] [ 54/2/1/3 76/2/1/3] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  c IN (SELECT y FROM u WHERE x>1) AND a=1: 4e26bf97 4e26bf97 58125b22 4e26bf97 58125b22 4e26bf97 b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 88693bb8 ec04b689 f6aac776 ec04b689 dee3850d ffc38f3e b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN ('2',4.0,NULL): [ 78/2/2/1 112/2/4/3] [ 78/2/2/1 112/2/4/3] [ 112/2/4/3 78/2/2/1] [ 78/2/2/1 112/2/4/3] [ 112/2/4/3 78/2/2/1] [ 78/2/2/1 112/2/4/3] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b=2: 6623c32d 39b610fe 6623c32d 39b610fe 89958aa6 6623c32d 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b>2: 92a8e87b 92a8e87b dd4d0b6a 92a8e87b c52e5ca9 06562a9b 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: f7d43dca f7d43dca 1a1d8449 f7d43dca b4dfa4e3 b73411f1 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b IN ('2',4.0,NULL) AND c=2: [ 69/1/4/2] [ 69/1/4/2] [ 69/1/4/2] [ 69/1/4/2] [ 69/1/4/2] [ 69/1/4/2] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b=3 AND c<3: [ 27/2/3/0 73/4/3/2 131/2/3/2] [ 27/2/3/0 131/2/3/2 73/4/3/2] [ 27/2/3/0 73/4/3/2 131/2/3/2] [ 27/2/3/0 131/2/3/2 73/4/3/2] [ 73/4/3/2 27/2/3/0 131/2/3/2] [ 27/2/3/0 73/4/3/2 131/2/3/2] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN ('2',4.0,NULL) AND c=1: efc341c1 d995e3d4 d88a5a5a 9db53179 fbb8ef73 efc341c1 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 20/4/2/1 1/4/4/1 57/4/4/1] [ 57/4/4/1 1/4/4/1 20/4/2/1] [ 57/4/4/1 1/4/4/1 20/4/2/1] [ 20/4/2/1 57/4/4/1 1/4/4/1] [ 1/4/4/1 57/4/4/1 20/4/2/1] [ 20/4/2/1 1/4/4/1 57/4/4/1] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 4604aa9c 421a449e 37bddd54 421a449e a6c0aab2 640bc688 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 54/2/1/3 76/2/1/3] [ 54/2/1/3 76/2/1/3] [ 76/2/1/3 54/2/1/3] [ 54/2/1/3 76/2/1/3] [ 76/2/1/3 54/2/1/3] [ 54/2/1/3 76/2/1/3] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  c IN ('2',4.0,NULL) AND a=1: 1bf9351b 1bf9351b d19fc68f 1bf9351b 04dd8f3e 514816d3 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b IS NULL: [ 44/2/N/0 28/2/N/4] [ 28/2/N/4 44/2/N/0] [ 44/2/N/0 28/2/N/4] [ 28/2/N/4 44/2/N/0] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN ('2',4.0,NULL) OR c=0: b01fd17d 2c988778 95a75314 2c988778 dee3850d 08cd8a42 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): 6623c32d 39b610fe 6623c32d 39b610fe 89958aa6 6623c32d 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] 52f47be3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (2): [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b=2: [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b>2: 05eefe77 05eefe77 dd12dd6c 05eefe77 1cfb63b1 fd18bde7 b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b BETWEEN 1 AND 4 AND c>1: fa63a2e3 fa63a2e3 35aa9a27 fa63a2e3 35aa9a27 4f88e047 b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b=3 AND c<3: [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] [ 27/2/3/0 131/2/3/2] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (2) AND c=1: [ 20/4/2/1 78/2/2/1] [ 78/2/2/1 20/4/2/1] [ 20/4/2/1 78/2/2/1] [ 78/2/2/1 20/4/2/1] [ 20/4/2/1 78/2/2/1] [ 20/4/2/1 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  b IN (2) AND c=1 AND a>2: [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] [ 20/4/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b IN (2): [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b IN (1,2) AND c=3: [ 54/2/1/3 76/2/1/3] [ 54/2/1/3 76/2/1/3] [ 76/2/1/3 54/2/1/3] [ 54/2/1/3 76/2/1/3] [ 76/2/1/3 54/2/1/3] [ 54/2/1/3 76/2/1/3] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  c IN (2) AND a=1: 4e26bf97 4e26bf97 58125b22 4e26bf97 58125b22 4e26bf97 b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b IS NULL: [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] [ 44/2/N/0 28/2/N/4] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b=2 AND d='a': [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a=2 AND b IN (2) OR c=0: 88693bb8 ec04b689 f6aac776 ec04b689 dee3850d ffc38f3e b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a IN (2) AND b=(SELECT max(x) FROM u): [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] [ 78/2/2/1] b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  a NOT IN (2) AND b=2: 4f255280 1632b7b5 4f255280 1632b7b5 a71b4559 4f255280 b109a82d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/6 2/7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/3 4/4/1
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 5 ef04b2e3c74d28352e4b2885d070652c
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 5 e8b518f4e4e2e94109e2744a83f7dc5d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b)  DELETE FROM t WHERE a IN (1,4) AND b>3: 18 63b28327a3921e2f0569e191fe196718
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (3,1,5): 0f94dd37 0f94dd37 d1428174 0f94dd37 1393c3b8 af2528e4 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b=2: cfefdec1 0b72302e cfefdec1 0b72302e 49cdd3e7 cfefdec1 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b>2: dfda925a a51368ee 2d9e0c74 a51368ee 115c6523 2f45ae31 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 9d98ccb5 b099cab2 11496584 b099cab2 4d00136a 6aaa5dcd 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b IN (3,1,5) AND c=2: [ 19/1/5/2] [ 19/1/5/2] [ 19/1/5/2] [ 19/1/5/2] [ 19/1/5/2] [ 19/1/5/2] 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b=3 AND c<3: 07e7ad20 22f6b111 07e7ad20 22f6b111 0046c080 07e7ad20 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (3,1,5) AND c=1: e85a294b ccfc68ed d9dd7c19 17c12193 d1c544ce e85a294b 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (3,1,5) AND c=1 AND a>2: d1c544ce 600c782a 600c782a 600c782a d1c544ce d1c544ce 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b IN (3,1,5): 16c427fe 523e9988 ce3e46e5 523e9988 00221ff8 99648cf9 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b IN (1,2) AND c=3: [ 8/5/1/3 46/5/1/3 108/1/2/3] [ 108/1/2/3 46/5/1/3 8/5/1/3] [ 108/1/2/3 46/5/1/3 8/5/1/3] [ 108/1/2/3 46/5/1/3 8/5/1/3] [ 8/5/1/3 46/5/1/3 108/1/2/3] [ 8/5/1/3 46/5/1/3 108/1/2/3] 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE c IN (3,1,5) AND a=1: 9f00ace2 9f00ace2 4618f8af 9f00ace2 9a57271d 7445018a 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b IS NULL: 43259bf7 8f71ba09 43259bf7 8f71ba09 91d44aba 43259bf7 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b=2 AND d='a': [] [] [] [] [] [] 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (3,1,5) OR c=0: ed647ed6 6a21284d 9c9a7857 6a21284d d1383312 450807c1 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (3,1,5) AND b=(SELECT max(x) FROM u): cfefdec1 0b72302e cfefdec1 0b72302e 49cdd3e7 cfefdec1 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a NOT IN (3,1,5) AND b=2: 41ecb99f 2e64cc24 41ecb99f 2e64cc24 97601e2c 41ecb99f 0d13fda2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (SELECT x FROM u): bcc3bb22 bcc3bb22 8a216b9f bcc3bb22 358ea43b ff2ae4d7 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b=2: 25c3d8ee 1d66dc97 25c3d8ee 1d66dc97 f4462891 25c3d8ee 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b>2: 1ad9ddd0 e93e245c 1cbe7065 e93e245c c57d5ee1 743728fe 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: a037f8f6 c87d341c 60851d54 c87d341c d9790235 0c530f91 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b IN (SELECT x FROM u) AND c=2: [] [] [] [] [] [] 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b=3 AND c<3: b2be4472 596a0e8d b2be4472 596a0e8d 8e64294c b2be4472 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (SELECT x FROM u) AND c=1: eabd47d3 97c6789a 82796148 97c6789a 1192ebb5 eabd47d3 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (SELECT x FROM u) AND c=1 AND a>2: [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): 4a53dccd 7af00785 fd62afcb 7af00785 d85272c4 1f3edfa7 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: [ 108/1/2/3] [ 108/1/2/3] [ 108/1/2/3] [ 108/1/2/3] [ 108/1/2/3] [ 108/1/2/3] 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE c IN (SELECT x FROM u) AND a=1: 7ad38c7d 7ad38c7d c13e5b01 7ad38c7d 46248a4c 33b0cd44 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b IS NULL: da124cf3 b6a07d05 da124cf3 b6a07d05 d8967d21 da124cf3 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b=2 AND d='a': [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (SELECT x FROM u) OR c=0: c7b13a54 883d40bf b73d855e 883d40bf d1383312 475cc57f 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 25c3d8ee 1d66dc97 25c3d8ee 1d66dc97 f4462891 25c3d8ee 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] 528f21d7
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1): [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 137/2/2/4 135/2/2/0 103/2/2/0] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 137/2/2/4 135/2/2/0 103/2/2/0] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2: [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b>2: 4535dc6b 4535dc6b d16851f3 4535dc6b 3e4a7dab 7332e0a9 f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: 30dcdfc2 30dcdfc2 4b3d4fd2 30dcdfc2 4b3d4fd2 3372ee79 f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 80/6/2/1 122/0/2/1] [ 122/0/2/1 80/6/2/1] [ 122/0/2/1 80/6/2/1] [ 122/0/2/1 80/6/2/1] [ 80/6/2/1 122/0/2/1] [ 80/6/2/1 122/0/2/1] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 137/2/2/4 135/2/2/0 103/2/2/0] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 137/2/2/4 135/2/2/0 103/2/2/0] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [] [] [] [] [] [] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE c IN (SELECT y FROM u WHERE x>1) AND a=1: [ 19/1/5/2 124/1/6/2] [ 19/1/5/2 124/1/6/2] [ 124/1/6/2 19/1/5/2] [ 19/1/5/2 124/1/6/2] [ 124/1/6/2 19/1/5/2] [ 19/1/5/2 124/1/6/2] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 104/2/N/2 47/2/N/4 84/2/N/4] [ 104/2/N/2 47/2/N/4 84/2/N/4] [ 104/2/N/2 47/2/N/4 84/2/N/4] [ 104/2/N/2 47/2/N/4 84/2/N/4] [ 104/2/N/2 47/2/N/4 84/2/N/4] [ 104/2/N/2 47/2/N/4 84/2/N/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 86925b9c f7887bdc 62b0d746 f7887bdc d1383312 9d3f207d f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN ('2',4.0,NULL): 63cf8783 63cf8783 093d6208 63cf8783 1b94daa0 f5e4778b 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b=2: 2d704e15 b8a5dc1d 2d704e15 b8a5dc1d 5510f500 2d704e15 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b>2: 51beca8d a0d74a57 1e520c66 a0d74a57 3b049eb2 ee266f4f 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: d5a6f6dd d2aa0c5a b5cece7f d2aa0c5a 351224c7 b5b636b1 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b IN ('2',4.0,NULL) AND c=2: [] [] [] [] [] [] 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b=3 AND c<3: [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN ('2',4.0,NULL) AND c=1: ca69f5a5 c1ee972f ce90a326 d97c18e1 5229cf71 ca69f5a5 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 7fc9141c 1690c247 4ae2d36b 1690c247 e677e1e5 c74b161a 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [] [] [] [] [] [] 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE c IN ('2',4.0,NULL) AND a=1: 14519f78 14519f78 5764eab0 14519f78 1924da84 09c48891 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b IS NULL: 567fdd4b 605429fb 567fdd4b 605429fb d497e289 567fdd4b 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN ('2',4.0,NULL) OR c=0: 35c516f8 90a556e8 404e3551 90a556e8 d1383312 6758a049 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): 2d704e15 b8a5dc1d 2d704e15 b8a5dc1d 5510f500 2d704e15 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] 24e8dfdc
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (2): [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b=2: [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b>2: 59c65165 59c65165 9bf8d10c 59c65165 80270470 7332e0a9 f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b BETWEEN 1 AND 4 AND c>1: 30dcdfc2 30dcdfc2 4b3d4fd2 30dcdfc2 4b3d4fd2 3372ee79 f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b=3 AND c<3: [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] [ 141/2/3/0 127/2/3/2] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (2) AND c=1: [ 80/6/2/1 122/0/2/1] [ 122/0/2/1 80/6/2/1] [ 80/6/2/1 122/0/2/1] [ 122/0/2/1 80/6/2/1] [ 80/6/2/1 122/0/2/1] [ 80/6/2/1 122/0/2/1] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE b IN (2) AND c=1 AND a>2: [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] [ 80/6/2/1] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b IN (2): [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b IN (1,2) AND c=3: [] [] [] [] [] [] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE c IN (2) AND a=1: [ 19/1/5/2 124/1/6/2] [ 19/1/5/2 124/1/6/2] [ 124/1/6/2 19/1/5/2] [ 19/1/5/2 124/1/6/2] [ 124/1/6/2 19/1/5/2] [ 19/1/5/2 124/1/6/2] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b IS NULL: [ 47/2/N/4 84/2/N/4 104/2/N/2] [ 47/2/N/4 84/2/N/4 104/2/N/2] [ 47/2/N/4 84/2/N/4 104/2/N/2] [ 47/2/N/4 84/2/N/4 104/2/N/2] [ 47/2/N/4 84/2/N/4 104/2/N/2] [ 104/2/N/2 47/2/N/4 84/2/N/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b=2 AND d='a': [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] [ 103/2/2/0] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a=2 AND b IN (2) OR c=0: 86925b9c f7887bdc 62b0d746 f7887bdc d1383312 9d3f207d f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a IN (2) AND b=(SELECT max(x) FROM u): [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] [ 103/2/2/0 135/2/2/0 137/2/2/4] f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE a NOT IN (2) AND b=2: 4a94eafe acc8e3b5 4a94eafe acc8e3b5 0719a595 4a94eafe f0f6a11b
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/5 2/6
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/1 4/4/2
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 4 52eb4a340e555e9e8366a0efdfe56a20
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 5 c57b24d1bf9e921638d3c2cbe019361d
+bca ON t(b, c, a DESC); CREATE INDEX ab ON t(a, b) ANALYZE DELETE FROM t WHERE a IN (1,4) AND b>3: 26 d9793c66b16eab6e8825198c2c5a0eb2
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (3,1,5): ea589a8e ea589a8e 70575af4 247450d3 70575af4 26b90446 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b=2: 2a20594b 6857f5c9 2a20594b 6857f5c9 8753ad12 f47bdade 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b>2: 4879be0e 27d70b44 75a3d24c a880947f 97dd8253 af4d053f 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 29419b2c 29419b2c 21cf4164 29419b2c 6bae1ffa 30033691 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a=1 AND b IN (3,1,5) AND c=2: [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] [ 105/1/3/2 65/1/5/2] [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b=3 AND c<3: ceff4663 f343b55d ceff4663 f343b55d e1c8cfbe e1c8cfbe 7ab84f8b
+ab ON t(a, b) WHERE c > 1  b IN (3,1,5) AND c=1: 108accd8 16e412fd 26c6bc99 16e412fd 83d2c958 108accd8 7ab84f8b
+ab ON t(a, b) WHERE c > 1  b IN (3,1,5) AND c=1 AND a>2: d153fb72 4cc89807 c6b683ff 4cc89807 83d2c958 d153fb72 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b IN (3,1,5): 1e4bfe9c ee3e52fa 8b9c90f4 67ff8776 a9c158cd 6087e222 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b IN (1,2) AND c=3: 5e9a06e5 69e79f05 5e9a06e5 69e79f05 b582f867 5e9a06e5 7ab84f8b
+ab ON t(a, b) WHERE c > 1  c IN (3,1,5) AND a=1: 931e39c2 931e39c2 00a52149 cfa5c7ff 9cf360d0 71c29b62 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b IS NULL: 81ed1d72 abaacac8 81ed1d72 abaacac8 85738350 a4f38fb7 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b=2 AND d='a': [ 117/3/2/3 123/3/2/3] [ 117/3/2/3 123/3/2/3] [ 117/3/2/3 123/3/2/3] [ 117/3/2/3 123/3/2/3] [ 117/3/2/3 123/3/2/3] [ 117/3/2/3 123/3/2/3] 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (3,1,5) OR c=0: 8f884b8f 8f32edc8 abf807c4 1b499846 3b5a63d9 0ce9eeba 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a IN (3,1,5) AND b=(SELECT max(x) FROM u): 2a20594b 6857f5c9 2a20594b 6857f5c9 8753ad12 f47bdade 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a NOT IN (3,1,5) AND b=2: 0d3c368b 17a74fb1 0d3c368b 17a74fb1 17809174 20c8594c 7ab84f8b
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (SELECT x FROM u): 134956dd 134956dd a12d8e1f ca015706 ee3b9ae8 4815c9a3 d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b=2: e95f4247 8e181526 e95f4247 8e181526 4dc7dc6a 70ca7c76 d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b>2: ddc5b3a6 3f36d95b e8e48b42 3b421d5d cd868775 60d21cab d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: 43b3b1a2 43b3b1a2 11bd815f 43b3b1a2 f9e29794 1600c78e d40c1e38
+ab ON t(a, b) WHERE c > 1  a=1 AND b IN (SELECT x FROM u) AND c=2: [ 105/1/3/2] [ 105/1/3/2] [ 105/1/3/2] [ 105/1/3/2] [ 105/1/3/2] [ 105/1/3/2] d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b=3 AND c<3: [ 105/1/3/2 116/2/3/2 118/3/3/1] [ 105/1/3/2 116/2/3/2 118/3/3/1] [ 105/1/3/2 116/2/3/2 118/3/3/1] [ 105/1/3/2 116/2/3/2 118/3/3/1] [ 118/3/3/1 116/2/3/2 105/1/3/2] [ 118/3/3/1 105/1/3/2 116/2/3/2] d40c1e38
+ab ON t(a, b) WHERE c > 1  b IN (SELECT x FROM u) AND c=1: 5f1eb096 2e4f6ae7 cfb3e6e3 7fe91706 2ac63bc3 5f1eb096 d40c1e38
+ab ON t(a, b) WHERE c > 1  b IN (SELECT x FROM u) AND c=1 AND a>2: ba558f51 d08ae9ed daa2a7fb 69d12ad6 2ac63bc3 ba558f51 d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): 0c4a7601 ef23b27f d3015496 e1443f28 a7e654b4 7d59d1c0 d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: 437b7b38 a3070cf5 2eaaa9c5 b08223f8 f65bf43d 437b7b38 d40c1e38
+ab ON t(a, b) WHERE c > 1  c IN (SELECT x FROM u) AND a=1: 42d14135 42d14135 863522b1 b94b85ef 4d6b1ea9 9bec09f8 d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b IS NULL: [ 19/3/N/4 106/2/N/2 107/3/N/3] [ 106/2/N/2 19/3/N/4 107/3/N/3] [ 19/3/N/4 106/2/N/2 107/3/N/3] [ 106/2/N/2 19/3/N/4 107/3/N/3] [ 19/3/N/4 107/3/N/3 106/2/N/2] [ 106/2/N/2 107/3/N/3 19/3/N/4] d40c1e38
+ab ON t(a, b) WHERE c > 1  a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b=2 AND d='a': [ 64/2/2/3 117/3/2/3 123/3/2/3] [ 64/2/2/3 117/3/2/3 123/3/2/3] [ 64/2/2/3 117/3/2/3 123/3/2/3] [ 64/2/2/3 117/3/2/3 123/3/2/3] [ 117/3/2/3 123/3/2/3 64/2/2/3] [ 64/2/2/3 117/3/2/3 123/3/2/3] d40c1e38
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (SELECT x FROM u) OR c=0: ff0c480f fa6b35c8 c2bc7254 bf98f1e8 3b5a63d9 9f1e1cc3 d40c1e38
+ab ON t(a, b) WHERE c > 1  a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): e95f4247 8e181526 e95f4247 8e181526 4dc7dc6a 70ca7c76 d40c1e38
+ab ON t(a, b) WHERE c > 1  a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] d40c1e38
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (SELECT y FROM u WHERE x>1): [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b=2: [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b>2: 9b260a9f 9b260a9f 44f9c86d c6081efb f09136dd 54987567 ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: 450699d5 450699d5 6d3d2f9a 450699d5 00f49722 3fcc1a4e ba01adc5
+ab ON t(a, b) WHERE c > 1  a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] ba01adc5
+ab ON t(a, b) WHERE c > 1  b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] ba01adc5
+ab ON t(a, b) WHERE c > 1  b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 104/2/1/3 138/2/1/3 64/2/2/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] ba01adc5
+ab ON t(a, b) WHERE c > 1  c IN (SELECT y FROM u WHERE x>1) AND a=1: [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] [ 105/1/3/2 65/1/5/2] [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] ba01adc5
+ab ON t(a, b) WHERE c > 1  a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] ba01adc5
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: d798ec7b 8c31d810 c9651e75 e1c996e0 3b5a63d9 4c7b5ee2 ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] ba01adc5
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN ('2',4.0,NULL): 7930ae0f 7930ae0f 192d32a9 1f16b275 7c89752f 4a39bc86 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b=2: 23b49007 792c67b1 23b49007 792c67b1 74c761b4 9f6ac564 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b>2: 0523eb2a 0bf1f266 f50cb80f 48a4bfda ba32c210 344ef7b4 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: 1fa819d8 1fa819d8 c860d9bb 1fa819d8 1d984a0e 4e0897d8 4d76089b
+ab ON t(a, b) WHERE c > 1  a=1 AND b IN ('2',4.0,NULL) AND c=2: [] [] [] [] [] [] 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b=3 AND c<3: fc8829a3 eb7df47e fc8829a3 eb7df47e 7eeabebe 7eeabebe 4d76089b
+ab ON t(a, b) WHERE c > 1  b IN ('2',4.0,NULL) AND c=1: 8c8efe76 2b924bea 2ffbea1c 2b924bea abde68e4 8c8efe76 4d76089b
+ab ON t(a, b) WHERE c > 1  b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 16/4/2/1 36/5/4/1] [ 16/4/2/1 36/5/4/1] [ 36/5/4/1 16/4/2/1] [ 16/4/2/1 36/5/4/1] [ 36/5/4/1 16/4/2/1] [ 16/4/2/1 36/5/4/1] 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): f5475633 8401c97e e0d9d759 618bc405 c64552e0 3733f4eb 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: 3c16a580 498857d6 84c1674f f30a3b95 ead2f4c8 3c16a580 4d76089b
+ab ON t(a, b) WHERE c > 1  c IN ('2',4.0,NULL) AND a=1: 5c390d17 5c390d17 d91d50e8 cd84e336 9cac1f7d 86d0070e 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b IS NULL: [ 7/4/N/2 106/2/N/2] [ 106/2/N/2 7/4/N/2] [ 7/4/N/2 106/2/N/2] [ 106/2/N/2 7/4/N/2] [ 7/4/N/2 106/2/N/2] [ 7/4/N/2 106/2/N/2] 4d76089b
+ab ON t(a, b) WHERE c > 1  a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 38/4/2/2 64/2/2/3] [ 64/2/2/3 38/4/2/2] [ 38/4/2/2 64/2/2/3] [ 64/2/2/3 38/4/2/2] [ 38/4/2/2 64/2/2/3] [ 38/4/2/2 64/2/2/3] 4d76089b
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN ('2',4.0,NULL) OR c=0: 157bbe82 f1e53fdf 18bf7bb1 072cbe7c 3b5a63d9 3d343d16 4d76089b
+ab ON t(a, b) WHERE c > 1  a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): 23b49007 792c67b1 23b49007 792c67b1 74c761b4 9f6ac564 4d76089b
+ab ON t(a, b) WHERE c > 1  a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] 4d76089b
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (2): [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b=2: [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b>2: 9b260a9f 9b260a9f 44f9c86d c6081efb f09136dd 54987567 ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b BETWEEN 1 AND 4 AND c>1: 450699d5 450699d5 6d3d2f9a 450699d5 00f49722 3fcc1a4e ba01adc5
+ab ON t(a, b) WHERE c > 1  a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b=3 AND c<3: [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] [ 116/2/3/2] ba01adc5
+ab ON t(a, b) WHERE c > 1  b IN (2) AND c=1: [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] ba01adc5
+ab ON t(a, b) WHERE c > 1  b IN (2) AND c=1 AND a>2: [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] [ 16/4/2/1] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b IN (2): [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b IN (1,2) AND c=3: [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 104/2/1/3 138/2/1/3 64/2/2/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] [ 64/2/2/3 104/2/1/3 138/2/1/3] ba01adc5
+ab ON t(a, b) WHERE c > 1  c IN (2) AND a=1: [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] [ 105/1/3/2 65/1/5/2] [ 65/1/5/2 105/1/3/2] [ 65/1/5/2 105/1/3/2] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b IS NULL: [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] [ 106/2/N/2] ba01adc5
+ab ON t(a, b) WHERE c > 1  a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b=2 AND d='a': [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] [ 64/2/2/3] ba01adc5
+ab ON t(a, b) WHERE c > 1  a=2 AND b IN (2) OR c=0: d798ec7b 8c31d810 c9651e75 e1c996e0 3b5a63d9 4c7b5ee2 ba01adc5
+ab ON t(a, b) WHERE c > 1  a IN (2) AND b=(SELECT max(x) FROM u): [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] [ 8/2/2/0 64/2/2/3 88/2/2/4] ba01adc5
+ab ON t(a, b) WHERE c > 1  a NOT IN (2) AND b=2: 0d8dcd53 2012870a 0d8dcd53 2012870a ca1e049e 95d68b10 ba01adc5
+ab ON t(a, b) WHERE c > 1  SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+ab ON t(a, b) WHERE c > 1  SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/6 2/10
+ab ON t(a, b) WHERE c > 1  SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+ab ON t(a, b) WHERE c > 1  SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/2 4/4/4
+ab ON t(a, b) WHERE c > 1  UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 5 58d12f60d221dde195dc4c4244bc1b32
+ab ON t(a, b) WHERE c > 1  UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 8 9923fb8f870df8ab2248e2c0e5076d2e
+ab ON t(a, b) WHERE c > 1  DELETE FROM t WHERE a IN (1,4) AND b>3: 13 3545ddf99ff2e90e264dce40c2106848
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (3,1,5): 52a21fd7 52a21fd7 1116cfaa e09d6f4b 38b62e0a dd9d8c5d f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b=2: b528d6e5 2990c30f b528d6e5 2990c30f f9ebbd23 b3398be8 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b>2: 2d11906a 5a87d0d4 b69eca4f 8da57b8e af631c45 20ee2cdf f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: c43a28e1 c43a28e1 ec13872b c43a28e1 e9eac73f 1c179c2d f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b IN (3,1,5) AND c=2: [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b=3 AND c<3: 4fea0b94 79d1debc 4fea0b94 79d1debc ea54d2eb 10dce426 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (3,1,5) AND c=1: bef5d6f9 f223b85d cf5968ce f223b85d 451921eb bef5d6f9 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (3,1,5) AND c=1 AND a>2: 3cccd3d0 3d3848b8 8ae54dea 3d3848b8 451921eb 3cccd3d0 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b IN (3,1,5): 6cea7a3a f1f7a7b9 97966b54 528caae8 7188b46a 4d5dbf9c f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b IN (1,2) AND c=3: [ 109/1/1/3 113/5/1/3 130/3/2/3] [ 109/1/1/3 130/3/2/3 113/5/1/3] [ 130/3/2/3 109/1/1/3 113/5/1/3] [ 109/1/1/3 130/3/2/3 113/5/1/3] [ 113/5/1/3 130/3/2/3 109/1/1/3] [ 109/1/1/3 113/5/1/3 130/3/2/3] f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE c IN (3,1,5) AND a=1: 032df2c9 032df2c9 da8eeafa 60003bbb da8eeafa cceddd84 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b IS NULL: 30e89958 488502f4 30e89958 488502f4 49382490 4a06de55 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b=2 AND d='a': [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (3,1,5) OR c=0: 306e550f 98e333ee 389b0ac3 1688b8a9 dfde6c2b 2580a4f3 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (3,1,5) AND b=(SELECT max(x) FROM u): b528d6e5 2990c30f b528d6e5 2990c30f f9ebbd23 b3398be8 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a NOT IN (3,1,5) AND b=2: 7781e816 c5d14f59 7781e816 c5d14f59 a2db83f4 efadeb80 f78efc2c
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (SELECT x FROM u): b8aff056 b8aff056 2812ec27 13e60120 c657c181 76def3fe 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b=2: 8a6b0e41 f9ac1200 8a6b0e41 f9ac1200 bba59700 3b5b364d 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b>2: 109e2d90 14f5a3e2 1d553f69 6afbdfd6 5be526db a33aba3e 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: f9daa3ac f9daa3ac 12ac63ab f9daa3ac 16313de5 4b4cb2cf 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b IN (SELECT x FROM u) AND c=2: [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] [ 40/1/3/2] 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b=3 AND c<3: 13c9d646 73a097df 13c9d646 73a097df abc094ee 2c51817e 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (SELECT x FROM u) AND c=1: 8f04672c 1538353e f9c1869a 1538353e 02313bb5 8f04672c 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (SELECT x FROM u) AND c=1 AND a>2: 7433e1dd ac966cf4 725921aa ac966cf4 02313bb5 7433e1dd 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): 46e8175c 4c300c81 006010bc 425e1091 faa43298 3770f47b 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: [ 109/1/1/3 130/3/2/3] [ 109/1/1/3 130/3/2/3] [ 130/3/2/3 109/1/1/3] [ 109/1/1/3 130/3/2/3] [ 130/3/2/3 109/1/1/3] [ 109/1/1/3 130/3/2/3] 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE c IN (SELECT x FROM u) AND a=1: 7c827185 7c827185 eab5b072 0a53aed4 c24f6c4a 450ee59f 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b IS NULL: 3f62050c fbd1a9cd 3f62050c fbd1a9cd 840fb548 69bfda57 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b=2 AND d='a': [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] [ 130/3/2/3] 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (SELECT x FROM u) OR c=0: 9e1fe6a7 f75b1900 90420bbe fd53f5fd dfde6c2b 3df26afc 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 8a6b0e41 f9ac1200 8a6b0e41 f9ac1200 bba59700 3b5b364d 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] 927afbfe
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1): [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2: [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b>2: e313d0f7 e313d0f7 077736aa 7fff4b11 c2870530 7c561587 f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: [ 24/2/2/4 11/2/3/3 143/2/4/2] [ 24/2/2/4 11/2/3/3 143/2/4/2] [ 143/2/4/2 11/2/3/3 24/2/2/4] [ 24/2/2/4 11/2/3/3 143/2/4/2] [ 143/2/4/2 11/2/3/3 24/2/2/4] [ 143/2/4/2 11/2/3/3 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 55/2/3/0 21/2/3/1] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 51/3/2/1 83/0/2/1 121/3/2/1] [ 83/0/2/1 51/3/2/1 121/3/2/1] [ 51/3/2/1 83/0/2/1 121/3/2/1] [ 83/0/2/1 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1 83/0/2/1] [ 51/3/2/1 83/0/2/1 121/3/2/1] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE c IN (SELECT y FROM u WHERE x>1) AND a=1: 3cefb864 3cefb864 1d7e9e24 4b9ac920 1d7e9e24 3cefb864 f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 1cdc609d 25a8803f 5303b95b b43e18a5 dfde6c2b 5809e307 f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN ('2',4.0,NULL): 39fbfa64 39fbfa64 126986b2 39fbfa64 126986b2 126986b2 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b=2: [ 18/4/2/3 24/2/2/4 134/4/2/0] [ 24/2/2/4 18/4/2/3 134/4/2/0] [ 18/4/2/3 24/2/2/4 134/4/2/0] [ 24/2/2/4 18/4/2/3 134/4/2/0] [ 18/4/2/3 134/4/2/0 24/2/2/4] [ 134/4/2/0 18/4/2/3 24/2/2/4] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b>2: 086cd66b 5160e9ae 9102eea2 47b58588 c106d9e4 c476a7fc 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: f1be235b f1be235b df258640 f1be235b d94ee789 0ea58fb0 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b IN ('2',4.0,NULL) AND c=2: [ 7/1/4/2] [ 7/1/4/2] [ 7/1/4/2] [ 7/1/4/2] [ 7/1/4/2] [ 7/1/4/2] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b=3 AND c<3: 1cf468d7 215faacf 1cf468d7 215faacf a6f50c25 8b32f55a 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN ('2',4.0,NULL) AND c=1: 0e529ed7 14b6cf50 d68227a7 4384a637 585a88fb 0e529ed7 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN ('2',4.0,NULL) AND c=1 AND a>2: a8f09f01 693134a9 edd04a00 bc740a0f 585a88fb a8f09f01 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 6e01cc0e 0df1d744 1dd971df bb4e4591 cb88b823 5d2019b9 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 18/4/2/3] [ 18/4/2/3] [ 18/4/2/3] [ 18/4/2/3] [ 18/4/2/3] [ 18/4/2/3] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE c IN ('2',4.0,NULL) AND a=1: b9907a61 b9907a61 2a500893 4dd24ac7 d4472787 709191b3 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b IS NULL: [ 84/2/N/4 102/4/N/3] [ 84/2/N/4 102/4/N/3] [ 84/2/N/4 102/4/N/3] [ 84/2/N/4 102/4/N/3] [ 102/4/N/3 84/2/N/4] [ 102/4/N/3 84/2/N/4] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b=2 AND d='a': [] [] [] [] [] [] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN ('2',4.0,NULL) OR c=0: 52ef9c8e 3cf9e3c7 f73f6191 c24114aa dfde6c2b 5026e77d 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): [ 18/4/2/3 24/2/2/4 134/4/2/0] [ 24/2/2/4 18/4/2/3 134/4/2/0] [ 18/4/2/3 24/2/2/4 134/4/2/0] [ 24/2/2/4 18/4/2/3 134/4/2/0] [ 18/4/2/3 134/4/2/0 24/2/2/4] [ 134/4/2/0 18/4/2/3 24/2/2/4] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] 25567e18
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (2): [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b=2: [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b>2: e313d0f7 e313d0f7 077736aa 7fff4b11 c2870530 7c561587 f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b BETWEEN 1 AND 4 AND c>1: [ 24/2/2/4 11/2/3/3 143/2/4/2] [ 24/2/2/4 11/2/3/3 143/2/4/2] [ 143/2/4/2 11/2/3/3 24/2/2/4] [ 24/2/2/4 11/2/3/3 143/2/4/2] [ 143/2/4/2 11/2/3/3 24/2/2/4] [ 143/2/4/2 11/2/3/3 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b=3 AND c<3: [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 21/2/3/1 55/2/3/0] [ 15/2/3/0 55/2/3/0 21/2/3/1] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (2) AND c=1: [ 51/3/2/1 83/0/2/1 121/3/2/1] [ 83/0/2/1 51/3/2/1 121/3/2/1] [ 51/3/2/1 83/0/2/1 121/3/2/1] [ 83/0/2/1 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1 83/0/2/1] [ 51/3/2/1 83/0/2/1 121/3/2/1] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE b IN (2) AND c=1 AND a>2: [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] [ 51/3/2/1 121/3/2/1] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b IN (2): [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b IN (1,2) AND c=3: [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE c IN (2) AND a=1: 3cefb864 3cefb864 1d7e9e24 4b9ac920 1d7e9e24 3cefb864 f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b IS NULL: [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] [ 84/2/N/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b=2 AND d='a': [] [] [] [] [] [] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a=2 AND b IN (2) OR c=0: 1cdc609d 25a8803f 5303b95b b43e18a5 dfde6c2b 5809e307 f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a IN (2) AND b=(SELECT max(x) FROM u): [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] [ 24/2/2/4] f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE a NOT IN (2) AND b=2: 2a646139 33af4d91 2a646139 33af4d91 b601abe6 192452c6 f670d3ff
+ab ON t(a, b) WHERE c > 1 ANALYZE SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+ab ON t(a, b) WHERE c > 1 ANALYZE SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/9 2/6
+ab ON t(a, b) WHERE c > 1 ANALYZE SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+ab ON t(a, b) WHERE c > 1 ANALYZE SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/N 4/4/3
+ab ON t(a, b) WHERE c > 1 ANALYZE UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 7 b9c3c5b4fad381625c79d3af2d67344b
+ab ON t(a, b) WHERE c > 1 ANALYZE UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 8 0f651965d54990f0c613f4f15bd4acf9
+ab ON t(a, b) WHERE c > 1 ANALYZE DELETE FROM t WHERE a IN (1,4) AND b>3: 21 8493ab75923a467bc2b77223ac2e37f1
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (3,1,5): a4342518 a4342518 42b6687b a4342518 9618057a 4daa217f 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b=2: fdbf0c26 fdbf0c26 fdbf0c26 fdbf0c26 fcdfc7cb 77220732 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b>2: 4ead282b 4ead282b bfd812c5 4ead282b 62de563b 531caf3a 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 478d7ba2 478d7ba2 d7d6e961 478d7ba2 5c3d70d3 043b7689 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b IN (3,1,5) AND c=2: [ 34/1/5/2] [ 34/1/5/2] [ 34/1/5/2] [ 34/1/5/2] [ 34/1/5/2] [ 34/1/5/2] 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b=3 AND c<3: [ 68/1/3/0 36/5/3/0] [ 68/1/3/0 36/5/3/0] [ 68/1/3/0 36/5/3/0] [ 68/1/3/0 36/5/3/0] [ 36/5/3/0 68/1/3/0] [ 68/1/3/0 36/5/3/0] 09965846
+abd ON t(a, b, d COLLATE NOCASE)  b IN (3,1,5) AND c=1: 1632ee7e da011152 e3a0b908 da011152 57f84684 1632ee7e 09965846
+abd ON t(a, b, d COLLATE NOCASE)  b IN (3,1,5) AND c=1 AND a>2: cab6aba2 cab6aba2 81ee1688 cab6aba2 68957b57 cab6aba2 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b IN (3,1,5): 4af6bab8 4af6bab8 a840b011 4af6bab8 83eae582 f121d026 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b IN (1,2) AND c=3: b94019f1 b94019f1 4c2dc4ba b94019f1 ba6dd1b6 b94019f1 09965846
+abd ON t(a, b, d COLLATE NOCASE)  c IN (3,1,5) AND a=1: 48fb17cd 48fb17cd 53c6363f 48fb17cd 82e6a1cc ee0b9f0a 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b IS NULL: 1914c7b4 1914c7b4 1914c7b4 1914c7b4 1f1737dd c147eba1 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b=2 AND d='a': [ 33/1/2/N 118/3/2/3 94/5/2/2] [ 33/1/2/N 118/3/2/3 94/5/2/2] [ 33/1/2/N 118/3/2/3 94/5/2/2] [ 33/1/2/N 118/3/2/3 94/5/2/2] [ 94/5/2/2 118/3/2/3 33/1/2/N] [ 33/1/2/N 94/5/2/2 118/3/2/3] 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (3,1,5) OR c=0: 985eeaff c49b78dc 3d12499f c49b78dc c25fdd97 fc7735e4 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a IN (3,1,5) AND b=(SELECT max(x) FROM u): fdbf0c26 fdbf0c26 fdbf0c26 fdbf0c26 fcdfc7cb 77220732 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a NOT IN (3,1,5) AND b=2: d9269e99 a37afcc8 d9269e99 a37afcc8 44d7b097 f310e26d 09965846
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (SELECT x FROM u): 6059ade4 6059ade4 2ce5796b 6059ade4 71291a47 7f3edd9d cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b=2: 4fb642ba 4fb642ba 4fb642ba 4fb642ba 85a97442 478b1289 cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b>2: 47168766 47168766 6857afc2 47168766 4ec073c7 1191af56 cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: 894e2347 894e2347 26b2fb6e 894e2347 89d73c27 c7256606 cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b IN (SELECT x FROM u) AND c=2: [] [] [] [] [] [] cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b=3 AND c<3: [ 68/1/3/0] [ 68/1/3/0] [ 68/1/3/0] [ 68/1/3/0] [ 68/1/3/0] [ 68/1/3/0] cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  b IN (SELECT x FROM u) AND c=1: 146b8c1d c852cb4c cd4990a2 c852cb4c 839a7cba 146b8c1d cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  b IN (SELECT x FROM u) AND c=1 AND a>2: [ 150/4/3/1 78/5/1/1 88/6/2/1] [ 150/4/3/1 78/5/1/1 88/6/2/1] [ 150/4/3/1 88/6/2/1 78/5/1/1] [ 150/4/3/1 78/5/1/1 88/6/2/1] [ 88/6/2/1 78/5/1/1 150/4/3/1] [ 150/4/3/1 78/5/1/1 88/6/2/1] cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): 1a4ff14d 1a4ff14d d26ebfc9 1a4ff14d 5859e68c 8bde11bf cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: f1b15877 f1b15877 f1b15877 f1b15877 170d5dd5 f1b15877 cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  c IN (SELECT x FROM u) AND a=1: e5e60c55 e5e60c55 c9448bb1 e5e60c55 a1888869 18736e6a cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b IS NULL: f4bf2eb6 f4bf2eb6 f4bf2eb6 f4bf2eb6 f8477cdb c3e4416a cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b=2 AND d='a': [ 33/1/2/N 104/2/2/3 118/3/2/3] [ 33/1/2/N 104/2/2/3 118/3/2/3] [ 33/1/2/N 104/2/2/3 118/3/2/3] [ 33/1/2/N 104/2/2/3 118/3/2/3] [ 118/3/2/3 104/2/2/3 33/1/2/N] [ 33/1/2/N 104/2/2/3 118/3/2/3] cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (SELECT x FROM u) OR c=0: a7424bcb 164bd213 1a69d24f 164bd213 c25fdd97 a3d02b06 cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 4fb642ba 4fb642ba 4fb642ba 4fb642ba 85a97442 478b1289 cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] cebdb43c
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (SELECT y FROM u WHERE x>1): [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 49/2/2/3 104/2/2/3] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b=2: [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 49/2/2/3 104/2/2/3] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b>2: 610aabf0 610aabf0 870b6c64 610aabf0 852baaf5 38dfccaa 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: [ 104/2/2/3 49/2/2/3 132/2/3/3] [ 104/2/2/3 49/2/2/3 132/2/3/3] [ 132/2/3/3 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3 132/2/3/3] [ 132/2/3/3 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3 132/2/3/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [] [] [] [] [] [] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  b IN (SELECT y FROM u WHERE x>1) AND c=1: [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 49/2/2/3 104/2/2/3] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [ 104/2/2/3 49/2/2/3] [ 104/2/2/3 49/2/2/3] [ 104/2/2/3 49/2/2/3] [ 104/2/2/3 49/2/2/3] [ 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  c IN (SELECT y FROM u WHERE x>1) AND a=1: 3c991f33 3c991f33 b496d3db 3c991f33 b496d3db 3c991f33 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: 779ca434 e44abfe5 05fd01ce e44abfe5 c25fdd97 33d2ad76 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 49/2/2/3 104/2/2/3] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN ('2',4.0,NULL): bd514224 bd514224 516e0626 bd514224 516e0626 e5e8b06a 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b=2: 60aed57a 60aed57a 60aed57a 60aed57a aa1e7c04 c05cb6ff 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b>2: 8c00f487 8c00f487 038fc145 8c00f487 98bb4ab8 2b39d404 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: be64ad5a be64ad5a de4b02c3 be64ad5a d2ab69c6 2bbcd59b 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b IN ('2',4.0,NULL) AND c=2: [ 91/1/4/2] [ 91/1/4/2] [ 91/1/4/2] [ 91/1/4/2] [ 91/1/4/2] [ 91/1/4/2] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b=3 AND c<3: [ 150/4/3/1] [ 150/4/3/1] [ 150/4/3/1] [ 150/4/3/1] [ 150/4/3/1] [ 150/4/3/1] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  b IN ('2',4.0,NULL) AND c=1: e0a03c15 e2a76cba 0668ac68 e2a76cba 30ad274c e0a03c15 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  b IN ('2',4.0,NULL) AND c=1 AND a>2: [ 88/6/2/1 102/6/4/1] [ 88/6/2/1 102/6/4/1] [ 102/6/4/1 88/6/2/1] [ 88/6/2/1 102/6/4/1] [ 102/6/4/1 88/6/2/1] [ 88/6/2/1 102/6/4/1] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 29ee2c98 29ee2c98 70358dc3 29ee2c98 e35e49fb a7966464 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 104/2/2/3 49/2/2/3] [ 104/2/2/3 49/2/2/3] [ 104/2/2/3 49/2/2/3] [ 104/2/2/3 49/2/2/3] [ 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  c IN ('2',4.0,NULL) AND a=1: 38b2cfbe 38b2cfbe f05d6bc4 38b2cfbe caa7baf6 6ef19363 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b IS NULL: [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN ('2',4.0,NULL) OR c=0: 779ca434 e44abfe5 05fd01ce e44abfe5 c25fdd97 33d2ad76 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): 60aed57a 60aed57a 60aed57a 60aed57a aa1e7c04 c05cb6ff 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] 52f0267c
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (2): [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b=2: [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b>2: 610aabf0 610aabf0 870b6c64 610aabf0 852baaf5 38dfccaa 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b BETWEEN 1 AND 4 AND c>1: [ 104/2/2/3 49/2/2/3 132/2/3/3] [ 104/2/2/3 49/2/2/3 132/2/3/3] [ 132/2/3/3 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3 132/2/3/3] [ 132/2/3/3 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3 132/2/3/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b=3 AND c<3: [] [] [] [] [] [] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  b IN (2) AND c=1: [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  b IN (2) AND c=1 AND a>2: [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] [ 88/6/2/1] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b IN (2): [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b IN (1,2) AND c=3: [ 104/2/2/3 49/2/2/3] [ 104/2/2/3 49/2/2/3] [ 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3] [ 49/2/2/3 104/2/2/3] [ 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  c IN (2) AND a=1: 3c991f33 3c991f33 b496d3db 3c991f33 b496d3db 3c991f33 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b IS NULL: [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] [ 29/2/N/1] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b=2 AND d='a': [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] [ 104/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a=2 AND b IN (2) OR c=0: 779ca434 e44abfe5 05fd01ce e44abfe5 c25fdd97 33d2ad76 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a IN (2) AND b=(SELECT max(x) FROM u): [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 104/2/2/3 49/2/2/3 103/2/2/N] [ 103/2/2/N 104/2/2/3 49/2/2/3] 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  a NOT IN (2) AND b=2: 958e143f c3022e89 958e143f c3022e89 fa403388 48c47e0c 3ac7b4ec
+abd ON t(a, b, d COLLATE NOCASE)  SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+abd ON t(a, b, d COLLATE NOCASE)  SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/10 2/9
+abd ON t(a, b, d COLLATE NOCASE)  SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+abd ON t(a, b, d COLLATE NOCASE)  SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/4/0 4/4/2
+abd ON t(a, b, d COLLATE NOCASE)  UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 2 9c12716b7ae6aeb526cabd7bf8d11b00
+abd ON t(a, b, d COLLATE NOCASE)  UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 4 3f97e4dcabfbc328ec033b3ac5fd1ef2
+abd ON t(a, b, d COLLATE NOCASE)  DELETE FROM t WHERE a IN (1,4) AND b>3: 18 7b2ad775f65efc2cbb08fb67ca10d1af
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (3,1,5): 9c0ffad5 9c0ffad5 b91ce6a6 9c0ffad5 5fb7d363 88def1d0 a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b=2: e0d754fe e0d754fe e0d754fe e0d754fe b12902ee c5c5393a a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b>2: 2d771364 2d771364 c1a72e85 2d771364 44fc92a5 1aad68eb a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b BETWEEN 1 AND 4 AND c>1: 2ee67be2 2ee67be2 8d1c0490 2ee67be2 e457351f a5aab6bf a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b IN (3,1,5) AND c=2: [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b=3 AND c<3: 94d8137d 94d8137d 94d8137d 94d8137d 0ef79d2c fedafb41 a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (3,1,5) AND c=1: 00658873 5aef7c64 06422e73 5aef7c64 e7a5ac9a 00658873 a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (3,1,5) AND c=1 AND a>2: [ 123/3/3/1 147/3/5/1 111/5/3/1] [ 123/3/3/1 147/3/5/1 111/5/3/1] [ 147/3/5/1 123/3/3/1 111/5/3/1] [ 123/3/3/1 147/3/5/1 111/5/3/1] [ 111/5/3/1 147/3/5/1 123/3/3/1] [ 123/3/3/1 147/3/5/1 111/5/3/1] a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b IN (3,1,5): fe6e3ae3 fe6e3ae3 86fc1e01 fe6e3ae3 f602ecff 2719f6cc a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b IN (1,2) AND c=3: [ 16/1/2/3 71/3/1/3] [ 16/1/2/3 71/3/1/3] [ 16/1/2/3 71/3/1/3] [ 16/1/2/3 71/3/1/3] [ 71/3/1/3 16/1/2/3] [ 16/1/2/3 71/3/1/3] a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE c IN (3,1,5) AND a=1: e34ca44e e34ca44e 22a628e4 e34ca44e dd92c265 cfb9e477 a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b IS NULL: a3890af0 a3890af0 a3890af0 a3890af0 fdbf8852 e1f81815 a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b=2 AND d IN (3,1,5): [] [] [] [] [] [] a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b=2 AND d='a': 0a7d5c30 0a7d5c30 0a7d5c30 0a7d5c30 75b6c7d5 7b08acab a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (3,1,5) OR c=0: 2cb71490 1bfb2a00 740e87d5 1bfb2a00 0621fb6e 0574bcb8 a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (3,1,5) AND b=(SELECT max(x) FROM u): e0d754fe e0d754fe e0d754fe e0d754fe b12902ee c5c5393a a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a NOT IN (3,1,5) AND b=2: ad1da7d2 ad1da7d2 ad1da7d2 ad1da7d2 a2e80b0d 6f5ffa85 a5ae65d8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (SELECT x FROM u): ca96fb12 ca96fb12 912268b4 ca96fb12 c8b941ae 37647e7d 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b=2: 07f7c2ff 1983cba5 07f7c2ff 1983cba5 94ee9952 410d9c65 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b>2: 7bd522cd ace52dfc 14df010e ace52dfc f405c906 38e4d5be 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b BETWEEN 1 AND 4 AND c>1: ba61fa6d deb6b0b7 6412a678 deb6b0b7 bf46b56e c547cb55 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b IN (SELECT x FROM u) AND c=2: [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] [ 18/1/3/2] 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b=3 AND c<3: e415dad8 e415dad8 e415dad8 e415dad8 76d5935d df926eb6 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (SELECT x FROM u) AND c=1: 1380563e 7eebfe1c 4e3b1595 7eebfe1c 6175c776 1380563e 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (SELECT x FROM u) AND c=1 AND a>2: 77440362 77440362 8986f5ba 77440362 6175c776 77440362 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b IN (SELECT x FROM u): f93c68de 4aa6978e c261b64c 4aa6978e 333b32ae dea83e1a 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b IN (1,2) AND c=3: 4fb663f1 ec34195b 4fb663f1 ec34195b dbfbd642 4fb663f1 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE c IN (SELECT x FROM u) AND a=1: e1f8451f e1f8451f fa0d1e70 e1f8451f 1c6e735c 2a2c95c4 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b IS NULL: [ 37/3/N/4 64/1/N/0] [ 64/1/N/0 37/3/N/4] [ 37/3/N/4 64/1/N/0] [ 64/1/N/0 37/3/N/4] [ 37/3/N/4 64/1/N/0] [ 64/1/N/0 37/3/N/4] 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b=2 AND d IN (SELECT x FROM u): [] [] [] [] [] [] 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b=2 AND d='a': c711df0c 5b03d62b 5b03d62b 5b03d62b 6712ed56 5b26e8a4 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (SELECT x FROM u) OR c=0: aa3f1dd9 8e70b308 5d0c539e 8e70b308 0621fb6e 83f3a67d 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT x FROM u) AND b=(SELECT max(x) FROM u): 07f7c2ff 1983cba5 07f7c2ff 1983cba5 94ee9952 410d9c65 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a NOT IN (SELECT x FROM u) AND b=2: [] [] [] [] [] [] 89cf0ac1
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1): [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2: [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b>2: a7030d4c d73e32aa c1296068 d73e32aa 3ec30a33 224d4daf 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b BETWEEN 1 AND 4 AND c>1: 6381fd73 f94da899 42774cb8 f94da899 8c23e7f5 dc1403e7 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b IN (SELECT y FROM u WHERE x>1) AND c=2: [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=3 AND c<3: [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1: 8bd47e6b ddcf57f7 8bd47e6b ddcf57f7 28e7db3b 8bd47e6b 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (SELECT y FROM u WHERE x>1) AND c=1 AND a>2: [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 17/5/2/1 108/4/2/1 142/4/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (SELECT y FROM u WHERE x>1): [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IN (1,2) AND c=3: [ 52/2/2/3 58/2/1/3] [ 58/2/1/3 52/2/2/3] [ 52/2/2/3 58/2/1/3] [ 58/2/1/3 52/2/2/3] [ 52/2/2/3 58/2/1/3] [ 52/2/2/3 58/2/1/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE c IN (SELECT y FROM u WHERE x>1) AND a=1: 9615104f 9615104f 1e99cb22 9615104f 1e99cb22 9615104f 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b IS NULL: [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b=2 AND d IN (SELECT y FROM u WHERE x>1): [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=2 AND d='a': [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (SELECT y FROM u WHERE x>1) OR c=0: d47ca682 ba1c0ebf 49a15c26 ba1c0ebf 0621fb6e 2e77a1b5 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (SELECT y FROM u WHERE x>1) AND b=(SELECT max(x) FROM u): [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a NOT IN (SELECT y FROM u WHERE x>1) AND b=2: [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN ('2',4.0,NULL): [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] [ 80/2/2/1 52/2/2/3] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b=2: 5928c008 5928c008 5928c008 5928c008 89ce6a3b b77fd977 abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b>2: d66ff081 d66ff081 86085218 d66ff081 9875350c 2ccc58ef abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b BETWEEN 1 AND 4 AND c>1: f4140715 f4140715 cbc297dc f4140715 e0564870 8dd791a0 abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b IN ('2',4.0,NULL) AND c=2: [ 23/1/4/2 118/1/4/2] [ 23/1/4/2 118/1/4/2] [ 118/1/4/2 23/1/4/2] [ 23/1/4/2 118/1/4/2] [ 118/1/4/2 23/1/4/2] [ 23/1/4/2 118/1/4/2] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b=3 AND c<3: [] [] [] [] [] [] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN ('2',4.0,NULL) AND c=1: 3d0d1fff 86c09ed2 1f2fc1f7 86c09ed2 8e7c28ca 3d0d1fff abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN ('2',4.0,NULL) AND c=1 AND a>2: d1ff8686 d1ff8686 a82d83e4 d1ff8686 8e7c28ca d1ff8686 abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b IN ('2',4.0,NULL): 459e9584 459e9584 6a2e5f05 459e9584 0b377f80 f2345a68 abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b IN (1,2) AND c=3: [ 58/2/1/3 52/2/2/3] [ 58/2/1/3 52/2/2/3] [ 52/2/2/3 58/2/1/3] [ 58/2/1/3 52/2/2/3] [ 52/2/2/3 58/2/1/3] [ 58/2/1/3 52/2/2/3] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE c IN ('2',4.0,NULL) AND a=1: 0d2be7d7 0d2be7d7 370f62bf 0d2be7d7 6eeac585 6fbecd56 abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b IS NULL: [] [] [] [] [] [] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b=2 AND d IN ('2',4.0,NULL): [] [] [] [] [] [] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b=2 AND d='a': [ 39/4/2/2] [ 39/4/2/2] [ 39/4/2/2] [ 39/4/2/2] [ 39/4/2/2] [ 39/4/2/2] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN ('2',4.0,NULL) OR c=0: d47ca682 ba1c0ebf 49a15c26 ba1c0ebf 0621fb6e 2e77a1b5 abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN ('2',4.0,NULL) AND b=(SELECT max(x) FROM u): 5928c008 5928c008 5928c008 5928c008 89ce6a3b b77fd977 abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a NOT IN ('2',4.0,NULL) AND b=2: [] [] [] [] [] [] abf79dc5
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (2): [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b=2: [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b>2: d73e32aa d73e32aa e6c444c3 d73e32aa 3ec30a33 ca6b4962 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b BETWEEN 1 AND 4 AND c>1: f94da899 f94da899 fd10c0bd f94da899 8c23e7f5 f4a6b280 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b IN (2) AND c=2: [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b=3 AND c<3: [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (2) AND c=1: ddcf57f7 ddcf57f7 ddcf57f7 ddcf57f7 28e7db3b ddcf57f7 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE b IN (2) AND c=1 AND a>2: [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] [ 17/5/2/1 108/4/2/1 142/4/2/1] [ 142/4/2/1 108/4/2/1 17/5/2/1] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b IN (2): [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b IN (1,2) AND c=3: [ 58/2/1/3 52/2/2/3] [ 58/2/1/3 52/2/2/3] [ 52/2/2/3 58/2/1/3] [ 58/2/1/3 52/2/2/3] [ 52/2/2/3 58/2/1/3] [ 58/2/1/3 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE c IN (2) AND a=1: 9615104f 9615104f 1e99cb22 9615104f 1e99cb22 9615104f 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b IS NULL: [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=1 AND b=2 AND d IN (2): [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b=2 AND d='a': [] [] [] [] [] [] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a=2 AND b IN (2) OR c=0: d47ca682 ba1c0ebf 49a15c26 ba1c0ebf 0621fb6e 2e77a1b5 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a IN (2) AND b=(SELECT max(x) FROM u): [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 52/2/2/3 80/2/2/1] [ 80/2/2/1 52/2/2/3] 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE a NOT IN (2) AND b=2: 12f53b06 12f53b06 12f53b06 12f53b06 46a22927 3486c351 1d1f3844
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE SELECT DISTINCT a FROM t WHERE a IN (1,3) AND b>2: 1 3
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE SELECT b, count(*) FROM t WHERE a IN (3,1,2) AND b IN (1,2) GROUP BY b: 1/7 2/8
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE SELECT max(b) FROM t WHERE a IN (1,2) AND b<5: 4
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE SELECT a, max(b), c FROM t WHERE a IN (4,2) AND b<5 GROUP BY a: 2/3/4 4/4/0
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE UPDATE t SET c=c+1 WHERE a IN (1,2) AND b=3: 10 ddb6802976652836f12e58e0497e7d1d
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE UPDATE t SET b=b+1 WHERE a=1 AND b IN (SELECT x FROM u): 10 1a32f5a37f6fa76058c0a04561e7a528
+abd ON t(a, b, d COLLATE NOCASE) ANALYZE DELETE FROM t WHERE a IN (1,4) AND b>3: 23 6fcef911032916a3fcf1c1a363f6f995

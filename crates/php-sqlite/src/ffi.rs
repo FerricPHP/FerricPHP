@@ -8912,7 +8912,9 @@ impl RawStatement {
                 Err(e) => return self.refused(e),
             }
         }
-        if self.state.get() == StepState::Ready && self.as_written && is_checkpoint(self.text()) {
+        // (A query is none of the statements that come here.)
+        let is_other = self.as_written && !self.is_query;
+        if self.state.get() == StepState::Ready && is_other && is_checkpoint(self.text()) {
             let row = self.conn.wal_checkpoint(self.text()).and_then(|[b, l, c]| {
                 let row = format!("SELECT {b} AS busy, {l} AS log, {c} AS checkpointed");
                 let row = self.conn.prepare_internal(&row);
@@ -8923,7 +8925,7 @@ impl RawStatement {
                 Err(e) => return self.refused(e),
             }
         }
-        if self.state.get() == StepState::Ready && self.as_written && is_data_version(self.text()) {
+        if self.state.get() == StepState::Ready && is_other && is_data_version(self.text()) {
             let schema = pragma_name(self.text()).map_or(String::new(), |(schema, _)| schema);
             let made = self.conn.data_version(&schema).and_then(|n| {
                 self.conn
@@ -9000,8 +9002,9 @@ impl RawStatement {
         }
         let mut begun = None;
         if self.state.get() == StepState::Ready {
-            let files = self.opens.is_some() || starts_with_keyword(self.text(), b"vacuum");
-            if self.as_written {
+            let files =
+                self.opens.is_some() || (is_other && starts_with_keyword(self.text(), b"vacuum"));
+            if is_other || files {
                 let ran = if files {
                     let opens = self.opens.as_ref();
                     self.conn.run_on_file(stmt, self.text(), opens)
@@ -9039,7 +9042,7 @@ impl RawStatement {
                 }
             }
         }
-        let rec_dml = if self.state.get() == StepState::Ready {
+        let rec_dml = if self.state.get() == StepState::Ready && !self.is_query {
             match self.conn.pre_dml_recursive(self.text()) {
                 Ok(r) => r,
                 Err((code, message)) => {
