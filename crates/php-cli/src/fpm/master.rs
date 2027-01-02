@@ -60,7 +60,7 @@ fn oldest_idle_child(p: &PoolRt) -> Option<usize> {
     p.children
         .iter()
         .enumerate()
-        .filter(|(_, c)| p.scoreboard.proc(c.slot).stage == Some(Stage::Accepting))
+        .filter(|(_, c)| p.scoreboard.stage(c.slot) == Some(Stage::Accepting))
         .min_by_key(|(_, c)| c.started)
         .map(|(ci, _)| ci)
 }
@@ -870,7 +870,9 @@ impl Master {
                 continue;
             }
             for c in &mut p.children {
-                let proc = p.scoreboard.proc(c.slot);
+                let Some(proc) = p.scoreboard.try_proc(c.slot) else {
+                    continue;
+                };
                 if c.slow_logged != 0 && c.slow_logged != proc.accepted_us {
                     c.slow_logged = 0;
                 }
@@ -945,7 +947,7 @@ impl Master {
                 // `last_idle_child`: the idle child started first, whose
                 // last activity is then compared with the timeout.
                 if let Some(ci) = oldest_idle_child(p) {
-                    let pr = p.scoreboard.proc(p.children[ci].slot);
+                    let pr = p.scoreboard.read(p.children[ci].slot);
                     let since = if pr.accepted_us == 0 {
                         u64::try_from(pr.start_epoch).unwrap_or(0) * 1_000_000
                     } else {

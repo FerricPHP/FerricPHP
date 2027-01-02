@@ -158,13 +158,17 @@ impl Scoreboard {
         &self.mem[HEADER + slot * SLOT + w]
     }
 
+    fn try_lock(&self, slot: usize) -> bool {
+        self.word(slot, S_LOCK)
+            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// Waits for the slot. Only a worker may: one that is killed while it has the slot keeps it
+    /// until the master frees it.
     fn lock(&self, slot: usize) {
-        let l = self.word(slot, S_LOCK);
-        while l
-            .compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            std::hint::spin_loop();
+        while !self.try_lock(slot) {
+            std::thread::yield_now();
         }
     }
 
@@ -206,28 +210,30 @@ impl Scoreboard {
     pub fn alloc(&self, pid: i32) -> Option<usize> {
         for i in 0..self.nprocs {
             if self.word(i, S_PID).load(Ordering::Relaxed) == 0 {
-                self.lock(i);
-                for w in 1..SLOT {
-                    self.word(i, w).store(0, Ordering::Relaxed);
-                }
+                self.clear(i);
                 self.word(i, S_PID)
                     .store(u64::from(pid.unsigned_abs()), Ordering::Relaxed);
                 self.word(i, S_START_EPOCH).store(
                     u64::try_from(super::os::now().0).unwrap_or(0),
                     Ordering::Relaxed,
                 );
-                self.unlock(i);
                 return Some(i);
             }
         }
         None
     }
 
-    /// `fpm_scoreboard_proc_free()`.
+    /// `fpm_scoreboard_proc_free()`: the slot of a worker that is gone. It may have been killed
+    /// while it had the lock, so that is not waited for.
     pub fn free(&self, slot: usize) {
-        self.lock(slot);
-        self.word(slot, S_PID).store(0, Ordering::Relaxed);
-        self.unlock(slot);
+        self.clear(slot);
+    }
+
+    /// Empties a slot that no worker has, its lock too.
+    fn clear(&self, slot: usize) {
+        for w in 0..SLOT {
+            self.word(slot, w).store(0, Ordering::Release);
+        }
     }
 
     /// Re-records the child's PID once it is known (the parent's side).
@@ -311,9 +317,32 @@ impl Scoreboard {
         self.mem[H_MEMORY_PEAK].fetch_max(memory, Ordering::Relaxed);
     }
 
-    /// A worker's slot.
+    /// A worker's slot, for another worker.
     pub fn proc(&self, slot: usize) -> Proc {
         self.lock(slot);
+        let p = self.read(slot);
+        self.unlock(slot);
+        p
+    }
+
+    /// A worker's slot, for the master, which doesn't wait: none while the worker writes to it.
+    pub fn try_proc(&self, slot: usize) -> Option<Proc> {
+        if !self.try_lock(slot) {
+            return None;
+        }
+        let p = self.read(slot);
+        self.unlock(slot);
+        Some(p)
+    }
+
+    /// What a worker does, as `fpm_request_is_idle()` looks at it: without the lock.
+    pub fn stage(&self, slot: usize) -> Option<Stage> {
+        let stage = self.word(slot, S_STAGE).load(Ordering::Relaxed);
+        (self.word(slot, S_PID).load(Ordering::Relaxed) != 0).then(|| Stage::from_u64(stage))
+    }
+
+    /// The slot as it is, whether or not a worker writes to it.
+    pub fn read(&self, slot: usize) -> Proc {
         let w = |i| self.word(slot, i).load(Ordering::Relaxed);
         let pid = w(S_PID);
         let mut p = Proc {
@@ -334,7 +363,6 @@ impl Scoreboard {
         p.query = self.get_str(slot, S_QUERY);
         p.script = self.get_str(slot, S_SCRIPT);
         p.user = self.get_str(slot, S_USER);
-        self.unlock(slot);
         p
     }
 
@@ -438,5 +466,21 @@ mod tests {
         assert_eq!(p.stage, Some(Stage::Executing));
         sb.free(s);
         assert!(sb.procs().is_empty());
+    }
+
+    /// SIGTERM can end a worker while it writes to its slot. The master then neither waits for the
+    /// slot nor leaves it locked for the next worker.
+    #[test]
+    fn a_worker_killed_with_the_lock_leaves_it_to_nobody() {
+        let sb = Scoreboard::new(1).expect("shm");
+        let s = sb.alloc(42).expect("slot");
+        sb.lock(s);
+        assert!(sb.try_proc(s).is_none());
+        assert_eq!(sb.stage(s), Some(Stage::Creating));
+        assert_eq!(sb.read(s).pid, 42);
+        sb.free(s);
+        assert_eq!(sb.alloc(43), Some(s));
+        sb.accepting(s);
+        assert_eq!(sb.proc(s).pid, 43);
     }
 }
