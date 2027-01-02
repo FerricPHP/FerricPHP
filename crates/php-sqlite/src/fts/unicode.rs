@@ -23,6 +23,7 @@ pub(super) enum Condition {
 
 /// Letters with a diacritic: times 8, and how many follow.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static DIACRITICS: [u16; 126] = [
     0, 1797, 1848, 1859, 1891, 1928, 1940, 1995, 2024, 2040, 2060, 2110,
     2168, 2206, 2264, 2286, 2344, 2383, 2472, 2488, 2516, 2596, 2668, 2732,
@@ -39,6 +40,7 @@ pub(super) static DIACRITICS: [u16; 126] = [
 
 /// The letter without it, and 128 if only `remove_diacritics=2` takes it away.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static LETTERS: [u8; 126] = [
     0, 97, 99, 101, 105, 110, 111, 117, 121, 121, 97, 99, 100, 101, 101, 103,
     104, 105, 106, 107, 108, 110, 111, 114, 115, 116, 117, 117, 119, 121, 122, 111,
@@ -52,6 +54,7 @@ pub(super) static LETTERS: [u8; 126] = [
 
 /// Letters with a small one: the first, which rule, and how many.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static FOLDS: [(u16, u8, u8); 163] = [
     (65, 14, 26), (181, 64, 1), (192, 14, 23), (216, 14, 7), (256, 1, 48), (306, 1, 6),
     (313, 1, 16), (330, 1, 46), (376, 116, 1), (377, 1, 6), (383, 104, 1), (385, 50, 1),
@@ -85,6 +88,7 @@ pub(super) static FOLDS: [(u16, u8, u8); 163] = [
 
 /// What the rules add.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static OFFSETS: [u16; 77] = [
     1, 2, 8, 15, 16, 26, 28, 32, 37, 38, 40, 48,
     63, 64, 69, 71, 79, 80, 116, 202, 203, 205, 206, 207,
@@ -97,6 +101,7 @@ pub(super) static OFFSETS: [u16; 77] = [
 
 /// Where the entries of each plane begin.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static BLOCKS: [u16; 17] = [
     0, 1471, 1753, 1760, 1760, 1760, 1760, 1760, 1760, 1760, 1760, 1760,
     1760, 1760, 1760, 1763, 1765,
@@ -104,6 +109,7 @@ pub(super) static BLOCKS: [u16; 17] = [
 
 /// The first character of each range.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static RANGES: [u16; 1765] = [
     0, 32, 33, 36, 37, 40, 41, 42, 43, 44, 45, 46,
     48, 58, 60, 63, 65, 91, 92, 93, 94, 95, 96, 97,
@@ -257,6 +263,7 @@ pub(super) static RANGES: [u16; 1765] = [
 
 /// How many characters it has, times 32, and their category.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static CATEGORIES: [u16; 1765] = [
     1025, 61, 117, 55, 117, 54, 50, 53, 57, 53, 49, 85,
     333, 85, 121, 85, 841, 54, 53, 50, 56, 48, 56, 837,
@@ -410,6 +417,7 @@ pub(super) static CATEGORIES: [u16; 1765] = [
 
 /// For FTS3: characters that are no letters and no digits, times 1024, and how many follow.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static NO_LETTERS: [u32; 406] = [
     48, 59399, 93190, 125999, 175111, 184321, 186371, 191489,
     195585, 220161, 252929, 722948, 739342, 758791, 766977, 769153,
@@ -466,12 +474,14 @@ pub(super) static NO_LETTERS: [u32; 406] = [
 
 /// The same of ASCII, a bit for each.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static NO_LETTERS_ASCII: [u32; 4] = [
     4294967295, 4227923967, 4160749569, 4160749569,
 ];
 
 /// Step 4 of the Porter stemmer: an ending, what it becomes, and when.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static STEP_4: [(&str, &str, Condition); 19] = [
     ("al", "", Condition::More1),
     ("ance", "", Condition::More1),
@@ -496,6 +506,7 @@ pub(super) static STEP_4: [(&str, &str, Condition); 19] = [
 
 /// Step 1B2 of the Porter stemmer: an ending, what it becomes, and when.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static STEP_1B2: [(&str, &str, Condition); 3] = [
     ("at", "ate", Condition::None),
     ("bl", "ble", Condition::None),
@@ -504,6 +515,7 @@ pub(super) static STEP_1B2: [(&str, &str, Condition); 3] = [
 
 /// Step 2 of the Porter stemmer: an ending, what it becomes, and when.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static STEP_2: [(&str, &str, Condition); 21] = [
     ("ational", "ate", Condition::More0),
     ("tional", "tion", Condition::More0),
@@ -530,6 +542,7 @@ pub(super) static STEP_2: [(&str, &str, Condition); 21] = [
 
 /// Step 3 of the Porter stemmer: an ending, what it becomes, and when.
 #[rustfmt::skip]
+#[allow(clippy::unreadable_literal)] // a table as it is in C
 pub(super) static STEP_3: [(&str, &str, Condition); 7] = [
     ("ical", "ic", Condition::More0),
     ("ness", "", Condition::More0),

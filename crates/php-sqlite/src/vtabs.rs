@@ -14,11 +14,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use turso_core as tc;
 use turso_core::ast::{
-    As, Expr, FromClause, FunctionTail, InsertBody, JoinConstraint, JoinOperator, JoinType,
-    JoinedSelectTable, LikeOperator, Literal, Name, OneSelect, QualifiedName, ResultColumn, Select,
-    SelectTable, Stmt, TriggerCmd, UnaryOperator,
+    As, Expr, InsertBody, Literal, Name, OneSelect, QualifiedName, ResultColumn, Select, Stmt,
+    TriggerCmd, UnaryOperator,
 };
-use turso_core::Value;
 
 /// Supported virtual table module kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

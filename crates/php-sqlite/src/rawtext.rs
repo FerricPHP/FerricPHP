@@ -481,17 +481,6 @@ fn compared(mut pattern: &[u32], mut text: &[u32], kind: Pattern) -> Match {
     }
 }
 
-/// Uppercase hexadecimal string for raw bytes.
-pub(crate) fn upper_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
